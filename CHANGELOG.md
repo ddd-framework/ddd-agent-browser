@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.0
+
+Breaking: the tool package class is renamed.
+
+- `BrowserSessionMCPPackage` → `AgentWebBrowserMCPPackage`, named by its skill `Agent.Web.Browser` (`renames.json`).
+- `Agent.Web.BrowserDesign` is a sub-skill of `Agent.Web.Search` and `Agent.Web.Browser`; the browser skill is a
+  sub-skill of `Agent.Web.Search` (with `mgamadeus/ddd-agents` ^0.12.0).
+
+### What an application changes
+
+- Replace `BrowserSessionMCPPackage` in `skillPackages.php`, overrides and subclasses.
+
 ## 0.5.3
 
 - The content of 0.5.2 (session table conditions for ddd-agents' installation check), released again with the
