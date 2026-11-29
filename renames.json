@@ -4,11 +4,11 @@
     "package": "mgamadeus/ddd-agent-browser",
     "renames": [
         {
-            "version": "0.5.3",
+            "version": "0.6.0",
             "kind": "class",
             "old": "DDD\\Presentation\\Mcp\\Client\\Browser\\BrowserSessionMCPPackage",
             "new": "DDD\\Presentation\\Mcp\\Client\\Browser\\AgentWebBrowserMCPPackage",
-            "note": "class named by its skill Agent.Web.Browser; version is a placeholder (the version of composer.json, the schema allows no \"unreleased\"); the DDD Core Orchestrator sets the release version (skill-landscape rebuild)"
+            "note": "class named by its skill Agent.Web.Browser"
         }
     ]
 }
