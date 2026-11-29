@@ -9,6 +9,13 @@
             "old": "DDD\\Presentation\\Mcp\\Client\\Browser\\BrowserSessionMCPPackage",
             "new": "DDD\\Presentation\\Mcp\\Client\\Browser\\AgentWebBrowserMCPPackage",
             "note": "class named by its skill Agent.Web.Browser"
+        },
+        {
+            "version": "0.7.0",
+            "kind": "packageId",
+            "old": "agent.web.browserDesignAssets",
+            "new": "agent.web.browserDesign.assets",
+            "note": "package id after <provider>.<topic>.<feature>; hosts that bind by class are not affected"
         }
     ]
 }

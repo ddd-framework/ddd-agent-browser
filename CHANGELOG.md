@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.7.0
+
+Breaking: `BrowserFileSink` gains `findStoredFiles()` and `findFileStates()`; the package id
+`agent.web.browserDesignAssets` is now `agent.web.browserDesign.assets` (no alias, `renames.json`). Needs
+`mgamadeus/ddd-agents` 0.13 and, with a drive, `mgamadeus/ddd-clouddrive` 0.8. The PHP needs the renderer image 0.7.0.
+
+- **Web downloads.** `saveWebPage`, `saveWebSite` (crawl with page and depth caps and a path prefix), `saveWebFile`
+  and `getWebDownload` (skill `Agent.Web.Downloads`, package id `agent.web.downloads`, `AgentWebDownloadsMCPPackage`)
+  store pages, sites and files into the host's file sink: inline or as a background job (`BrowserDownload`,
+  `BrowserDownloadPage`, `BrowserDownloadFile`; `BrowserDownloadMessage` with one time slice per message, resume at
+  the page and the file offset, slice retries after 60 s / 5 min / 15 min, then FAILED). Folders and names,
+  `manifest.json`, `page.md`, screenshot parts; dedupe by the sink's hash without fetching; 404, 500 and quarantine
+  keep the job going; file states `scanPending`, `locked` and `quarantined`. A host without a file sink is not offered
+  the tools.
+- **Admin.** Download routes in `BrowserSessionsControllerTrait` (`GET /downloads`, `GET /downloads/{id}`,
+  `GET /downloads/{id}/files`, `POST …/stop`, `POST …/resume`; a wrong state answers 409) and the screens
+  `BrowserDownloadsScreen` and `BrowserDownloadDetailScreen`; `i18n/server-messages.json`.
+- **Renderer (contract 0.7.0).** `capture` (text, HTML, screenshot parts, logo and image list, kept under an id),
+  `files`, a streamed `fetch` with an offset, `features` in `/healthz`, `capture-select`; the entrypoint clears a stale
+  Xvfb lock; Chrome runs without the back-forward cache. PHP: streaming fetch into a file with constant memory.
+- Purge: `BrowserPurgeSessions` marks stalled jobs and deletes ended jobs after the retention period.
+- `app:agent:check-installation` requires the three download tables while `Agent.Web.Downloads` is bound.
+
+What an application changes:
+- A host `BrowserFileSink` implements `findStoredFiles(BrowserFilesToStore, …)` and `findFileStates(BrowserStoredFiles, …)`
+  (the clouddrive sink does from 0.8.0).
+- A host that binds `agent.web.browserDesignAssets` by id binds `agent.web.browserDesign.assets`.
+- To offer the downloads: bind `Agent.Web.Downloads`, create the tables `BrowserDownloads`, `BrowserDownloadPages`,
+  `BrowserDownloadFiles`, route `BrowserDownloadMessage` to its own transport with `max_retries: 0` (the handler never
+  rethrows) and run a consumer, and run the renderer image 0.7.0 first.
+
 ## 0.6.1
 
 - Release of 0.6.0 on npm and as renderer image as well: the tag v0.6.0 did not publish them (`renderer/package.json`
