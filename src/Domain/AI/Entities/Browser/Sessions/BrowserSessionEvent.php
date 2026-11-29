@@ -37,6 +37,9 @@ class BrowserSessionEvent extends Entity
     public const string EVENT_SUBMISSION_RELEASED = 'SUBMISSION_RELEASED';
     public const string EVENT_REFUSED = 'REFUSED';
     public const string EVENT_ASSET_STORED = 'ASSET_STORED';
+
+    /** A page of the session saved into the drive (a download of the session's page) */
+    public const string EVENT_PAGE_SAVED = 'PAGE_SAVED';
     public const string EVENT_CLOSED = 'CLOSED';
     public const string EVENT_GONE = 'GONE';
 

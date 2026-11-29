@@ -1,8 +1,9 @@
 // Validation of the session routes' bodies: every field has a type, a range or a fixed set of values. Nothing a caller
 // sends reaches the page as code: actions are enums, elements are refs from the last snapshot.
 import { ASSET_KINDS } from '../analysis/assets.mjs';
+import { CAPTURE_PARTS, DEFAULT_CAPTURE_PARTS, IMAGE_SELECTIONS } from '../analysis/capture-select.mjs';
 
-export const SESSION_ACTIONS = ['open', 'navigate', 'snapshot', 'act', 'screenshot', 'tabs', 'analyse', 'log', 'close'];
+export const SESSION_ACTIONS = ['open', 'navigate', 'snapshot', 'act', 'screenshot', 'tabs', 'analyse', 'files', 'log', 'close'];
 export const ACT_KINDS = ['click', 'type', 'select', 'press', 'scroll'];
 export const KEYS = ['Enter', 'Tab', 'Shift+Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End', 'Backspace', 'Delete', 'Space'];
 export const MAX_TYPED_CHARS = 200;
@@ -35,6 +36,8 @@ const optionalString = (body, field, maximum, pattern = null) => {
 const SESSION_KEY = /^[0-9a-f]{32}$/;
 const REF = /^(f\d{1,4})?e\d{1,6}$/;
 const TAB = /^t\d{1,4}$/;
+const CAPTURE_ID = /^c\d{1,9}$/;
+const FILE_ID = /^f\d{1,7}$/;
 
 const url = (body, field, required) => {
   const value = body[field];
@@ -126,7 +129,7 @@ export const validateSessionRequest = (action, body) => {
       return { ...base, action: tabsAction, url: tabsAction === 'open' ? url(body, 'url', false) : null };
     }
     case 'analyse': {
-      const name = choice(body, 'name', null, ['design', 'inspect', 'assets']);
+      const name = choice(body, 'name', null, ['design', 'inspect', 'assets', 'capture']);
       const request = { ...base, name, ref: optionalString(body, 'ref', 12, REF) };
       if (name === 'inspect' && !request.ref) throw badRequest('ref is required for inspect');
       if (name === 'inspect') {
@@ -139,7 +142,20 @@ export const validateSessionRequest = (action, body) => {
         if (!Array.isArray(kinds) || kinds.length === 0 || kinds.some(kind => !ASSET_KINDS.includes(kind))) throw badRequest(`kinds must be a list of ${ASSET_KINDS.join(', ')}`);
         request.kinds = [...new Set(kinds)];
       }
+      if (name === 'capture') {
+        const parts = body.parts ?? DEFAULT_CAPTURE_PARTS;
+        if (!Array.isArray(parts) || parts.length === 0 || parts.some(part => !CAPTURE_PARTS.includes(part))) throw badRequest(`parts must be a list of ${CAPTURE_PARTS.join(', ')}`);
+        request.parts = [...new Set(parts)];
+        request.images = choice(body, 'images', 'content', IMAGE_SELECTIONS);
+      }
       return request;
+    }
+    case 'files': {
+      const captureId = optionalString(body, 'captureId', 10, CAPTURE_ID);
+      if (!captureId) throw badRequest('captureId is required');
+      const fileIds = body.fileIds;
+      if (!Array.isArray(fileIds) || fileIds.length === 0 || fileIds.length > 5000 || fileIds.some(fileId => typeof fileId !== 'string' || !FILE_ID.test(fileId))) throw badRequest('fileIds must be a list of file ids of the capture');
+      return { ...base, captureId, fileIds: [...new Set(fileIds)] };
     }
     case 'log':
       return { ...base, since: integer(body, 'since', 0, 0, 1_000_000_000) };

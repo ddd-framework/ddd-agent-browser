@@ -19,4 +19,7 @@ class BrowserAISkill
 
     /** @var string A website's design read in the browser session (sub-skill of {@see self::AGENT_WEB_BROWSER}) */
     public const string AGENT_WEB_BROWSER_DESIGN = 'Agent.Web.BrowserDesign';
+
+    /** @var string Pages, whole sites and files saved into the own drive (sub-skill of the web search and of {@see self::AGENT_WEB_BROWSER}) */
+    public const string AGENT_WEB_DOWNLOADS = 'Agent.Web.Downloads';
 }

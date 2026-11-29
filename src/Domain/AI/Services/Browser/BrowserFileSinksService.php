@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace DDD\Domain\AI\Services\Browser;
 
 use DDD\Domain\AI\Entities\Browser\Files\BrowserFileSinkContext;
+use DDD\Domain\AI\Entities\Browser\Files\BrowserFilesToStore;
 use DDD\Domain\AI\Entities\Browser\Files\BrowserFileToStore;
 use DDD\Domain\AI\Entities\Browser\Files\BrowserStoredFile;
+use DDD\Domain\AI\Entities\Browser\Files\BrowserStoredFiles;
 use DDD\Infrastructure\Services\DDDService;
 use DDD\Infrastructure\Services\Service;
 use DDD\Infrastructure\Untrusted\RasterImageDecoder;
@@ -64,6 +66,87 @@ class BrowserFileSinksService extends Service
             $this->logFileSinkFailure($throwable);
             return BrowserStoredFile::refused('the file could not be stored');
         }
+    }
+
+    /**
+     * The files the drive holds already under the hashes of the given files; empty without a sink or when the sink
+     * fails (the files are then fetched and stored, the drive deduplicates their bytes itself).
+     * @param BrowserFilesToStore $browserFilesToStore
+     * @param BrowserFileSinkContext $browserFileSinkContext
+     * @return BrowserStoredFiles
+     */
+    public function findStoredFiles(BrowserFilesToStore $browserFilesToStore, BrowserFileSinkContext $browserFileSinkContext): BrowserStoredFiles
+    {
+        $browserFileSink = $this->findFileSink();
+        if ($browserFileSink === null || $browserFilesToStore->count() === 0) {
+            return new BrowserStoredFiles();
+        }
+        try {
+            return $browserFileSink->findStoredFiles($browserFilesToStore, $browserFileSinkContext);
+        } catch (Throwable $throwable) {
+            $this->logFileSinkFailure($throwable);
+            return new BrowserStoredFiles();
+        }
+    }
+
+    /**
+     * The current state of stored files by path (the drive's scan decides later); empty without a sink or when the
+     * sink fails (the rows keep their state and are asked again later).
+     */
+    public function findFileStates(BrowserStoredFiles $browserStoredFiles, BrowserFileSinkContext $browserFileSinkContext): BrowserStoredFiles
+    {
+        $browserFileSink = $this->findFileSink();
+        if ($browserFileSink === null || $browserStoredFiles->count() === 0) {
+            return new BrowserStoredFiles();
+        }
+        try {
+            return $browserFileSink->findFileStates($browserStoredFiles, $browserFileSinkContext);
+        } catch (Throwable $throwable) {
+            $this->logFileSinkFailure($throwable);
+            return new BrowserStoredFiles();
+        }
+    }
+
+    /**
+     * The folder of one downloaded page below its site folder: the path of the page's final URL, segments joined
+     * with `-`, the start page `index`; a query adds `-q<8 hex of its hash>`. Lower case, letters, digits and `-`,
+     * at most 120 characters (a longer path keeps its start and a hash).
+     * @param string $pageUrl
+     * @return string e.g. `produkte-trekkingrad-tour-7`
+     */
+    public function buildPageSlug(string $pageUrl): string
+    {
+        $path = (string)parse_url($pageUrl, PHP_URL_PATH);
+        $segments = array_values(array_filter(explode('/', rawurldecode($path)), static fn (string $segment): bool => $segment !== ''));
+        $slug = strtolower(implode('-', $segments));
+        $slug = strtr($slug, ['ä' => 'ae', 'ö' => 'oe', 'ü' => 'ue', 'ß' => 'ss']);
+        $slug = trim((string)preg_replace('/[^a-z0-9]+/', '-', $slug), '-');
+        $slug = $slug === '' ? 'index' : $slug;
+        $query = (string)parse_url($pageUrl, PHP_URL_QUERY);
+        if ($query !== '') {
+            $slug .= '-q' . substr(hash('sha256', $query), 0, 8);
+        }
+        if (strlen($slug) > 120) {
+            $slug = rtrim(substr($slug, 0, 110), '-') . '-' . substr(hash('sha256', $slug), 0, 8);
+        }
+        return $slug;
+    }
+
+    /**
+     * The name of a file of a site in `assets/`: its name with the first eight hex digits of its SHA-256 before the
+     * extension (`tour7-1600-3fa2b9c1.jpg`), so equal bytes are one file and new bytes under a known name a second one.
+     * @param string|null $fileName
+     * @param string $sha256
+     * @param string $fallbackFileName
+     * @return string
+     */
+    public function buildAssetFileName(?string $fileName, string $sha256, string $fallbackFileName): string
+    {
+        $safeName = $this->sanitizeFileName($fileName, $fallbackFileName);
+        $extensionPosition = strrpos($safeName, '.');
+        $stem = $extensionPosition !== false && $extensionPosition > 0 ? substr($safeName, 0, $extensionPosition) : $safeName;
+        $extension = $extensionPosition !== false && $extensionPosition > 0 ? substr($safeName, $extensionPosition) : '';
+        return mb_substr($stem, 0, 100) . '-' . substr($sha256, 0, 8) . $extension;
     }
 
     /** A sink that throws refuses the file; the reason goes to the log, never to the model */

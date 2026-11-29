@@ -4,9 +4,10 @@
 //
 // RENDER_ROLE decides what the process serves, so one image runs as two deployments:
 //   stateless (default)   POST /webPageRenderer/screenshot
-//   session               POST /browser/session/<action>   (open, navigate, snapshot, act, screenshot, tabs, analyse, log, close)
+//   session               POST /browser/session/<action>   (open, navigate, snapshot, act, screenshot, tabs, analyse, files, log, close)
 //   all                   both (local runs and tests)
-// GET /healthz                 {status, contractVersion, chromeVersion, role}: 200 once Chrome runs, else 503 (no auth)
+// Both roles: POST /browser/fetch   one public URL as a byte stream (downloads), continued at an offset
+// GET /healthz                 {status, contractVersion, chromeVersion, role, features}: 200 once Chrome runs, else 503 (no auth)
 // Every page outcome is HTTP 200 {status: 200, data: {reason, …}}; a renderer fault is {status: <code>, error}.
 import http from 'node:http';
 import fs from 'node:fs';
@@ -19,6 +20,7 @@ import { FIXTURE_HOSTS } from './lib/guard.mjs';
 import { launchChrome } from './lib/chrome.mjs';
 import { SessionManager } from './lib/session/manager.mjs';
 import { SESSION_ACTIONS, validateSessionRequest } from './lib/session/requests.mjs';
+import { guardedStream } from './lib/fetch.mjs';
 
 const integerFromEnv = (name, fallback) => {
   const value = Number.parseInt(process.env[name] ?? '', 10);
@@ -39,7 +41,11 @@ const REQUEST_TIMEOUT_MS = integerFromEnv('RENDER_REQUEST_TIMEOUT_MS', 60_000);
 const FALLBACK_EXTRA_MS = 30_000;
 const SCREENSHOT_ROUTE = '/webPageRenderer/screenshot';
 const SESSION_PREFIX = '/browser/session/';
-const SESSION_ACTION_TIMEOUT_MS = { navigate: 45_000, analyse: 60_000, tabs: 45_000, screenshot: 40_000 };
+const SESSION_ACTION_TIMEOUT_MS = { navigate: 45_000, analyse: 60_000, tabs: 45_000, screenshot: 40_000, files: 60_000 };
+/** A page capture scrolls the whole page and takes its screenshot parts. */
+const CAPTURE_TIMEOUT_MS = 180_000;
+const FETCH_ROUTE = '/browser/fetch';
+const FETCH_IDLE_TIMEOUT_MS = integerFromEnv('RENDER_FETCH_IDLE_TIMEOUT_MS', 30_000);
 
 const log = (level, message, fields = {}) =>
   process.stdout.write(JSON.stringify({ time: new Date().toISOString(), level, message, ...fields }) + '\n');
@@ -185,7 +191,7 @@ const handleSession = async (request, response, action) => {
       }
       session = found.session;
     }
-    const timeoutMs = SESSION_ACTION_TIMEOUT_MS[action] ?? 30_000;
+    const timeoutMs = action === 'analyse' && body.name === 'capture' ? CAPTURE_TIMEOUT_MS : (SESSION_ACTION_TIMEOUT_MS[action] ?? 30_000);
     const work = {
       open: async () => ({ reason: 'OK', limits: session.limitsView(), tabs: await session.tabList() }),
       navigate: () => session.navigateAction(body),
@@ -194,6 +200,7 @@ const handleSession = async (request, response, action) => {
       screenshot: () => session.screenshotAction(body),
       tabs: () => session.tabsAction(body),
       analyse: () => session.analyseAction(body),
+      files: async () => session.filesAction(body),
       log: async () => session.logAction(body),
       close: async () => {
         await sessions.closeSession(session, 'closed');
@@ -213,11 +220,81 @@ const handleSession = async (request, response, action) => {
   }
 };
 
+// ---- fetch: per class concurrent transfers (beyond them: 429 + Retry-After)
+const activeFetches = new Map();
+const fetchSlotsFor = callerClass => callers.limit(callerClass, 'MAX_FETCHES', 4, 2);
+
+const validateFetchRequest = body => {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw Object.assign(new Error('send a JSON object'), { statusCode: 400 });
+  let parsed;
+  try {
+    parsed = new URL(String(body.url ?? ''));
+  } catch {
+    throw Object.assign(new Error('url is not a URL'), { statusCode: 400 });
+  }
+  if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.href.length > 4096) throw Object.assign(new Error('url must be http or https, at most 4096 characters'), { statusCode: 400 });
+  const offset = body.offset ?? 0;
+  if (!Number.isSafeInteger(offset) || offset < 0) throw Object.assign(new Error('offset must be a whole number of bytes'), { statusCode: 400 });
+  const userAgent = typeof body.userAgent === 'string' && body.userAgent.length <= 400 ? body.userAgent : null;
+  const referer = typeof body.referer === 'string' && body.referer.length <= 2048 && /^https?:\/\//.test(body.referer) ? body.referer : null;
+  return { url: parsed.href, offset, userAgent, referer };
+};
+
+/**
+ * One public file as a byte stream. Outcome headers: X-Fetch-Reason OK, X-Fetch-Final-Url, X-Fetch-Status,
+ * X-Fetch-Content-Type (what the server claimed; the caller types by the bytes), X-Fetch-Offset, X-Fetch-Total-Size
+ * (when the server named it). Every other outcome is the usual JSON {status: 200, data: {reason, …}}.
+ */
+const handleFetch = async (request, response) => {
+  const callerClass = callers.resolve(request);
+  if (!callerClass) return sendError(response, 401, 'missing or unknown X-Render-Token');
+  const active = activeFetches.get(callerClass) ?? 0;
+  if (active >= fetchSlotsFor(callerClass)) return sendError(response, 429, 'all transfers of this caller are running', { 'Retry-After': '10' });
+  activeFetches.set(callerClass, active + 1);
+  const startedAt = Date.now();
+  let job = null;
+  let reason = null;
+  let bytes = 0;
+  try {
+    job = validateFetchRequest(await readJson(request));
+    const headers = {};
+    if (job.userAgent) headers['User-Agent'] = job.userAgent;
+    if (job.referer) headers['Referer'] = job.referer;
+    const answer = await guardedStream(job.url, { offset: job.offset, idleTimeoutMs: FETCH_IDLE_TIMEOUT_MS, headers });
+    reason = answer.reason;
+    if (answer.reason !== 'OK') return sendJson(response, 200, { status: 200, data: { reason: answer.reason, url: job.url, finalUrl: answer.finalUrl ?? null, statusCode: answer.statusCode ?? null } });
+    response.writeHead(200, {
+      'Content-Type': 'application/octet-stream',
+      'X-Fetch-Reason': 'OK',
+      'X-Fetch-Final-Url': encodeURI(answer.finalUrl),
+      'X-Fetch-Status': String(answer.statusCode),
+      'X-Fetch-Content-Type': String(answer.contentType ?? '').slice(0, 200).replace(/[^\x20-\x7e]/g, ''),
+      'X-Fetch-Offset': String(job.offset),
+      ...(answer.totalSize !== null ? { 'X-Fetch-Total-Size': String(answer.totalSize) } : {}),
+    });
+    await new Promise(resolve => {
+      answer.stream.on('data', chunk => { bytes += chunk.length; });
+      answer.stream.on('error', () => { reason = 'FETCH_INTERRUPTED'; response.destroy(); resolve(); });
+      response.on('close', () => { answer.abort(); resolve(); });
+      answer.stream.on('end', resolve);
+      answer.stream.pipe(response);
+    });
+  } catch (error) {
+    const statusCode = error.statusCode ?? 500;
+    reason = `HTTP_${statusCode}`;
+    if (!response.headersSent) sendError(response, statusCode, String(error.message ?? error).split('\n')[0]);
+  } finally {
+    activeFetches.set(callerClass, (activeFetches.get(callerClass) ?? 1) - 1);
+    log('info', 'fetch', { callerClass, reason, host: job ? hostOf(job.url) : null, offset: job?.offset ?? null, bytes, totalMs: Date.now() - startedAt });
+  }
+};
+
 const health = () => ({
   status: renderer.isReady() ? 'ok' : 'starting',
   contractVersion: CONTRACT_VERSION,
   chromeVersion: renderer.isReady() ? renderer.chrome.version() : null,
   role: ROLE,
+  features: [...(SERVES_SESSIONS ? ['pageCapture'] : []), 'fileFetch'],
   ...(sessions ? { sessions: sessions.openByClass() } : {}),
 });
 
@@ -228,6 +305,9 @@ const server = http.createServer((request, response) => {
   }
   if (SERVES_SCREENSHOTS && request.method === 'POST' && (url.pathname === SCREENSHOT_ROUTE || url.pathname === '/api/batch' + SCREENSHOT_ROUTE)) {
     return void handleScreenshot(request, response);
+  }
+  if (request.method === 'POST' && url.pathname === FETCH_ROUTE) {
+    return void handleFetch(request, response);
   }
   if (SERVES_SESSIONS && request.method === 'POST' && url.pathname.startsWith(SESSION_PREFIX)) {
     const action = url.pathname.slice(SESSION_PREFIX.length);

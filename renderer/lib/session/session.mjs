@@ -14,6 +14,8 @@ import { changedLines, collectRefs, findByRef, flattenLines, interactiveView, ou
 import { extractDesign } from '../analysis/design.mjs';
 import { inspectElement } from '../analysis/inspect.mjs';
 import { exportAssets } from '../analysis/assets.mjs';
+import { capturePage, loadLazyContent } from '../analysis/capture.mjs';
+import { CaptureStore } from './capture-store.mjs';
 
 export const SESSION_LIMITS = {
   maxTabs: 3,
@@ -105,6 +107,7 @@ export class BrowserSession {
     this.queue = Promise.resolve();
     this.queued = 0;
     this.context = null;
+    this.captureStore = new CaptureStore();
   }
 
   // ---- lifecycle
@@ -144,6 +147,7 @@ export class BrowserSession {
     if (this.closed) return;
     this.closed = { cause, at: Date.now() };
     this.event('close', { cause });
+    this.captureStore.drop();
     this.log('info', 'session closed', { callerClass: this.callerClass, cause, ageSeconds: Math.round((Date.now() - this.createdAt) / 1000), navigations: this.navigationCount, transferMb: Math.round(this.transferBytes / 1e5) / 10 });
     await this.context?.close().catch(() => {});
   }
@@ -231,7 +235,7 @@ export class BrowserSession {
     await cdp.send('Network.enable', { maxTotalBufferSize: 30_000_000, maxResourceBufferSize: 10_000_000 });
     cdp.on('Network.dataReceived', event => this.countTransfer(event.encodedDataLength ?? 0));
     cdp.on('Network.responseReceived', event => {
-      tab.responses.set(event.response.url, { requestId: event.requestId, mimeType: event.response.mimeType, type: event.type });
+      tab.responses.set(event.response.url, { requestId: event.requestId, mimeType: event.response.mimeType, type: event.type, status: event.response.status });
       if (tab.responses.size > 1500) tab.responses.delete(tab.responses.keys().next().value);
     });
     tab.mainFrameId = (await cdp.send('Page.getFrameTree')).frameTree.frame.id;
@@ -718,7 +722,7 @@ export class BrowserSession {
     return list;
   }
 
-  async analyseAction({ tab: tabId, name, ref, properties, kinds }) {
+  async analyseAction({ tab: tabId, name, ref, properties, kinds, parts, images }) {
     const tab = this.tab(tabId);
     if (!tab) return outcome('NO_SUCH_TAB');
     if (tab.page.url() === 'about:blank') return outcome('NO_PAGE', { message: 'navigate first' });
@@ -748,18 +752,28 @@ export class BrowserSession {
       return { tab: tab.id, url: tab.page.url(), ...result };
     }
     const userAgent = await tab.page.evaluate(() => navigator.userAgent).catch(() => '');
-    const result = await exportAssets({
-      page: tab.page, cdp: tab.cdp, mainFrameId: tab.mainFrameId, kinds, userAgent,
-      responseBody: async url => {
-        const entry = tab.responses.get(url);
-        if (!entry) return null;
-        const body = await tab.cdp.send('Network.getResponseBody', { requestId: entry.requestId }).catch(() => null);
-        if (!body) return null;
-        return { body: Buffer.from(body.body, body.base64Encoded ? 'base64' : 'utf8'), mimeType: entry.mimeType };
-      },
-    });
+    const responseBody = async url => {
+      const entry = tab.responses.get(url);
+      if (!entry) return null;
+      const body = await tab.cdp.send('Network.getResponseBody', { requestId: entry.requestId }).catch(() => null);
+      if (!body) return null;
+      return { body: Buffer.from(body.body, body.base64Encoded ? 'base64' : 'utf8'), mimeType: entry.mimeType };
+    };
+    if (name === 'capture') {
+      const captured = await capturePage({ page: tab.page, cdp: tab.cdp, mainFrameId: tab.mainFrameId, responses: tab.responses, responseBody, store: this.captureStore, parts, images, userAgent });
+      this.event('pageCaptured', { tab: tab.id, url: clip(tab.page.url(), 200), captureId: captured.captureId, files: captured.files.length, held: captured.files.filter(file => file.held).length, skipped: captured.skipped.length });
+      return { tab: tab.id, url: tab.page.url(), ...captured };
+    }
+    const result = await exportAssets({ page: tab.page, cdp: tab.cdp, mainFrameId: tab.mainFrameId, kinds, userAgent, responseBody });
     this.event('assetsExported', { tab: tab.id, files: result.files.map(file => ({ kind: file.kind, name: file.name, size: file.size, sourceUrl: clip(file.sourceUrl, 200) })) });
     return { tab: tab.id, url: tab.page.url(), ...result };
+  }
+
+  /** The held bytes of the last capture, one packet per call (`remaining` names what the next call gets). */
+  filesAction({ captureId, fileIds }) {
+    const packet = this.captureStore.packet(captureId, fileIds);
+    if (packet.reason !== 'OK') return outcome(packet.reason, { captureId, message: 'the capture was replaced or the session closed: capture the page again' });
+    return outcome('OK', { captureId, ...packet });
   }
 
   logAction({ since }) {
@@ -785,18 +799,4 @@ const findMain = tree => {
   };
   tree.forEach(visit);
   return main;
-};
-
-/** Scrolls down once so lazy images load, then back. */
-const loadLazyContent = async (page, limit) => {
-  await page.evaluate(async maximum => {
-    const step = Math.max(200, Math.floor(window.innerHeight * 0.9));
-    const bottom = Math.min(maximum, Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight ?? 0));
-    for (let offset = 0; offset < bottom; offset += step) {
-      window.scrollTo(0, offset);
-      await new Promise(resolve => setTimeout(resolve, 120));
-    }
-    window.scrollTo(0, 0);
-    await new Promise(resolve => setTimeout(resolve, 200));
-  }, limit).catch(() => {});
 };

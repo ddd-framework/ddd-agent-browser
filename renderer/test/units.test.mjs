@@ -8,6 +8,7 @@ import { OWN_CONSENT_RULES } from '../lib/consent-rules.mjs';
 import { ConsentHandler } from '../lib/consent.mjs';
 import { validateScreenshotJob } from '../lib/job.mjs';
 import { HostPacer } from '../lib/pacer.mjs';
+import { chromeArguments } from '../lib/chrome-arguments.mjs';
 import { buildMobileUserAgent, isRenderableContentType, reasonForNavigationError } from '../lib/renderer.mjs';
 
 test('public and non-public addresses', () => {
@@ -149,4 +150,13 @@ test('consent: a reported opt-out without a reload is rejected', async () => {
     [{ type: 'init' }, { type: 'popupFound', cmp: 'Example' }, { type: 'optOutResult', cmp: 'Example', result: true }, { type: 'autoconsentDone', cmp: 'Example' }],
   ]);
   assert.deepEqual(await new ConsentHandler(page, 'reject', evaluate).settle(3000), { cmp: 'Example', action: 'REJECTED' });
+});
+
+test('chrome flags: one --disable-features (a second would replace it), site isolation and the back-forward cache off', () => {
+  const args = chromeArguments({ noSandbox: false });
+  const disabledFeatureFlags = args.filter(arg => arg.startsWith('--disable-features='));
+  assert.equal(disabledFeatureFlags.length, 1);
+  const disabledFeatures = disabledFeatureFlags[0].slice('--disable-features='.length).split(',');
+  for (const feature of ['IsolateOrigins', 'site-per-process', 'BackForwardCache']) assert.ok(disabledFeatures.includes(feature), feature);
+  assert.ok(chromeArguments({ noSandbox: true }).includes('--no-sandbox'));
 });

@@ -1,0 +1,65 @@
+{
+    "generatedBy": "ddd-server-messages build — keys generated from src/, hints written by hand and kept",
+    "format": 1,
+    "package": "mgamadeus/ddd-agent-browser",
+    "scanDirectories": [],
+    "excludedFiles": [],
+    "keys": [
+        {
+            "key": "A browser session belongs to an agent conversation; this call has none.",
+            "text": "A browser session belongs to an agent conversation; this call has none.",
+            "hint": "AI agent browser tools (the agent opens web pages in a headless browser and saves pages and files into the cloud drive): error answer when a browser tool is called outside an agent conversation, so no browser session can be found or opened.",
+            "origins": [
+                "BrowserAgentSessionsService::findSessionOfCall"
+            ]
+        },
+        {
+            "key": "A download needs a URL, or an open browser session for its page.",
+            "text": "A download needs a URL, or an open browser session for its page.",
+            "hint": "AI agent browser tools (the agent opens web pages in a headless browser and saves pages and files into the cloud drive): error answer when the agent starts a download without giving a URL and without an open browser page to take it from.",
+            "origins": [
+                "BrowserDownloadsService::createJob"
+            ]
+        },
+        {
+            "key": "Interactive browsing is for staff only: nothing was opened. Use the page tools (markdown, screenshot) instead.",
+            "text": "Interactive browsing is for staff only: nothing was opened. Use the page tools (markdown, screenshot) instead.",
+            "hint": "AI agent browser tools (the agent opens web pages in a headless browser and saves pages and files into the cloud drive): error answer when a non-staff user's agent tries to click or type in a browser page; it may only read pages as text or screenshot. Keep 'markdown' and 'screenshot' as tool words.",
+            "origins": [
+                "BrowserAgentSessionsService::requireInteractiveBrowsing"
+            ]
+        },
+        {
+            "key": "Interactive browsing is switched off on this platform (AI.Browser.sessions.enabled).",
+            "text": "Interactive browsing is switched off on this platform (AI.Browser.sessions.enabled).",
+            "hint": "AI agent browser tools (the agent opens web pages in a headless browser and saves pages and files into the cloud drive): error answer when interactive browser sessions are switched off in the configuration; 'AI.Browser.sessions.enabled' is a config key, keep it as is.",
+            "origins": [
+                "BrowserAgentSessionsService::requireInteractiveBrowsing"
+            ]
+        },
+        {
+            "key": "No browser session is open in this conversation: open a page with browserNavigate first.",
+            "text": "No browser session is open in this conversation: open a page with browserNavigate first.",
+            "hint": "AI agent browser tools (the agent opens web pages in a headless browser and saves pages and files into the cloud drive): error answer when a browser action needs an open page but none is open; 'browserNavigate' is a tool name, keep it as is.",
+            "origins": [
+                "BrowserAgentSessionsService::findSessionOfCall"
+            ]
+        },
+        {
+            "key": "Only a stopped or stalled download job can be resumed.",
+            "text": "Only a stopped or stalled download job can be resumed.",
+            "hint": "Admin browser downloads screen (download jobs of the AI agent: pages, sites and files saved into the cloud drive in the background): error message from the server, shown in a toast when an operator resumes a job that is running, done or failed.",
+            "origins": [
+                "BrowserDownloadsAdminService::resumeDownload"
+            ]
+        },
+        {
+            "key": "The download job is not running.",
+            "text": "The download job is not running.",
+            "hint": "Admin browser downloads screen (download jobs of the AI agent: pages, sites and files saved into the cloud drive in the background): error message from the server, shown in a toast when an operator stops a job that already ended or was stopped.",
+            "origins": [
+                "BrowserDownloadsAdminService::stopDownload"
+            ]
+        }
+    ]
+}

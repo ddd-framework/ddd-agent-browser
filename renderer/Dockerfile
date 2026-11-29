@@ -53,7 +53,7 @@ RUN mkdir -p /app/lists \
 COPY server.mjs docker-entrypoint.sh ./
 COPY lib ./lib
 COPY test ./test
-RUN mv /chrome-version.txt /app/chrome-version.txt && node --test test/units.test.mjs test/browser.test.mjs && chmod +x /app/docker-entrypoint.sh
+RUN mv /chrome-version.txt /app/chrome-version.txt && chmod +x /app/docker-entrypoint.sh && node --test test/units.test.mjs test/capture.test.mjs test/browser.test.mjs test/entrypoint.test.mjs
 
 # uid/gid 1000 (the image's `node` user); works with readOnlyRootFilesystem when /tmp and /dev/shm are writable emptyDirs
 USER 1000:1000

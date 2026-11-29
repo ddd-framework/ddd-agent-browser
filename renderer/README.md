@@ -31,10 +31,11 @@ A route of the other role answers `404`.
 | | |
 |---|---|
 | Port | `PORT` (8080) |
-| `GET /healthz` | `200 {"status":"ok","contractVersion":"0.1.0","chromeVersion":"…","role":"session","sessions":{"prod":1}}` once Chrome runs, `503 {"status":"starting",…}` before; no auth |
+| `GET /healthz` | `200 {"status":"ok","contractVersion":"0.1.0","chromeVersion":"…","role":"session","features":["pageCapture","fileFetch"],"sessions":{"prod":1}}` once Chrome runs, `503 {"status":"starting",…}` before; no auth |
 | Contract version | the `version` of `package.json`, which the release workflow sets to the release tag. Within one major the contract only grows |
+| Features | `features` in `/healthz`: `pageCapture` (the `capture` analysis and the `files` action, role `session` or `all`), `fileFetch` (`POST /browser/fetch`, every role). A caller offers a download only when the renderer names it |
 | Auth | header `X-Render-Token`. Every `RENDER_TOKENS_<CLASS>` variable defines a caller class (comma-separated tokens): `RENDER_TOKENS_PROD`, `RENDER_TOKENS_DEV`, or named callers such as `RENDER_TOKENS_ACME_PROD` (class `acme-prod`). Unknown or missing token: `401`. Without any token variable auth is off and every caller is `dev` (local runs only) |
-| Limits per class | `RENDER_MAX_PAGES_<CLASS>` parallel screenshots, `RENDER_MAX_SESSIONS_<CLASS>` open sessions. Defaults 2 / 3 for a class whose name ends in `prod`, 1 / 1 otherwise. Full: `429` with `Retry-After` |
+| Limits per class | `RENDER_MAX_PAGES_<CLASS>` parallel screenshots, `RENDER_MAX_SESSIONS_<CLASS>` open sessions, `RENDER_MAX_FETCHES_<CLASS>` parallel transfers of `/browser/fetch`. Defaults 2 / 3 / 4 for a class whose name ends in `prod`, 1 / 1 / 2 otherwise. Full: `429` with `Retry-After` |
 | Page outcomes | HTTP 200 `{"status":200,"data":{"reason":"OK"|…}}` |
 | Renderer faults | `{"status":<code>,"error":"…"}` with that HTTP status: 400 (invalid field, named), 401, 404, 413 (body over 64 KB), 429, 500, 503 (Chrome not ready), 504 |
 | Logs | JSON lines on stdout (`time`, `level`, `message`, fields). Never images, typed text or page content |
@@ -77,7 +78,7 @@ caller can never address another caller's session. The renderer never learns who
 
 **Limits:** 3 tabs; idle close after 5 minutes (15 minutes while a submission waits for a release); at most 30
 minutes; 60 navigations; 200 MB transfer; one action at a time per session (up to 3 queued, then `BUSY`); 1 s between
-two navigations of a session. Each action has a deadline (navigate 45 s, analyse 60 s, others 30–40 s): `TIMEOUT`.
+two navigations of a session. Each action has a deadline (navigate 45 s, analyse 60 s, capture 180 s, files 60 s, others 30–40 s): `TIMEOUT`.
 
 Every route is `POST /browser/session/<action>` with a JSON body. `sessionKey` is required except for `open` and for
 a `navigate` that opens a session. `tab` (`t1`, `t2`, …) defaults to the active tab. Every answer carries `sessionKey`
@@ -92,7 +93,8 @@ transferLimit, shutdown, unknown): navigate again.
 | `act` | `action` (click\|type\|select\|press\|scroll), `ref`, `text` (type, ≤ 200), `submit` (type: Enter after), `values` (select: values or labels the page offers), `key` (press), `direction` (scroll: up\|down\|top\|bottom), `releaseToken` | `url`, `title`, `navigated`, `changed` (new lines of the snapshot, ≤ 1,500 characters; for scroll the elements now in view), `newTabs[]`, `dialogs[]`, `released[]`, `releaseUsed`, and `submissions[]` with `CONSENT_REQUIRED` |
 | `screenshot` | `target` (viewport\|element\|fullPage), `ref`, `fromY`, `height` (≤ 20,000), `format` (png\|jpeg), `quality` | `content` (base64), `format`, `width`, `height`, `fromY`, `truncated`, `pageHeight` |
 | `tabs` | `action` (list\|open\|select\|close), `tab`, `url` (open) | `tabs[{tab, url, title, active}]` |
-| `analyse` | `name` (design\|inspect\|assets), `ref`, `properties` (inspect), `kinds` (assets) | see below |
+| `analyse` | `name` (design\|inspect\|assets\|capture), `ref`, `properties` (inspect), `kinds` (assets), `parts` and `images` (capture) | see below |
+| `files` | `captureId`, `fileIds[]` (≤ 5,000) | `files[{fileId, size, content (base64)}]` of at most 8 MB (one larger file goes alone), `remaining[]` for the next call, `missing[]` (not held); `CAPTURE_GONE` after a newer capture or the close |
 | `log` | `since` (event number) | `events[{seq, time, type, …}]`, `nextSeq`, `navigations`, `transferBytes` |
 | `close` | — | `reason: CLOSED` |
 
@@ -168,6 +170,35 @@ provider's frame: `FIELD_REFUSED`. Downloads, file choosers, dialogs (dismissed)
   a transparent canvas at 2× (RGBA, rounded corners transparent, no page pixels around it); `logo-original.<ext>` is a
   raster logo as served. Other names: `stylesheet-NN-<name>.css`, `screenshot-viewport.png`, `screenshot-page.jpg` (up to 8,000 px),
   `font-<name>`. The caller determines types from the bytes; the renderer's `mimeType` is a hint.
+- **`capture`** (`parts`: text, html, images, screenshots, logo, stylesheets, fonts, media, all; default the first
+  four; `images`: content (default) or all) → the page as files for a download, answered **without bytes**: scrolls
+  once for lazy pictures, then `captureId`, `page {url, statusCode, title, language, canonical, description,
+  headings[{level, text}], openGraph, jsonLdTypes[], links[{url, text, internal, rel}], wordCount}`, `files[{fileId,
+  role, name, mimeType (hint), sourceUrl, size, sha256, width, height, renderedWidth, renderedHeight, alt, usedAs[],
+  held}]`, `skipped[{role, name, reason}]`, `heldBytes`.
+  - Roles: `image` (img: the largest `srcset` candidate; in a `picture` the img's own source), `background` (computed
+    CSS backgrounds), `poster`, `socialPreview` (og/twitter image), `icon`, `logo` (the `assets` logo export),
+    `stylesheet` (linked and inline), `font`, `media` (video, audio), `script` and `other` (only with `all`),
+    `screenshot` (`screenshot-viewport.png`, `screenshot-page-NN.jpg` in parts of 2,000 px), `html` (`page.html` the
+    serialised DOM for text and html, `source.html` the document as served, html only).
+  - `content` pictures have a rendered shorter edge of at least 64 px; `all` takes every picture, also the other
+    candidates of a `picture`. A URL found in several places is one file with every use in `usedAs`.
+  - `held`: the session holds the bytes (from the tab's network buffer, data: URLs, or made here) in a store of
+    `RENDER_CAPTURE_STORE_BYTES` per session; the caller takes them with `files`. A file that is not held is fetched
+    by its `sourceUrl` with `POST /browser/fetch`. A made file that does not fit is `skipped` (`CAPTURE_STORE_FULL`).
+    One capture per session: the next one replaces it, the close drops it.
+
+## File fetch (`POST /browser/fetch`, every role)
+
+Body `url` (http/https), `offset` (bytes already received, default 0), optional `userAgent`, `referer`. The same
+guarded fetch as the analyses (every hop checked, the connect pinned to the checked public address, at most 5
+redirects), as a **stream without a size limit**: `200 application/octet-stream` with the headers `X-Fetch-Reason: OK`,
+`X-Fetch-Final-Url`, `X-Fetch-Status`, `X-Fetch-Content-Type` (what the server claimed), `X-Fetch-Offset`,
+`X-Fetch-Total-Size` (when the server named it). `offset` asks the server for the rest (`Range`); a server that
+answers the whole file has its first `offset` bytes skipped by the renderer, so the stream always starts at `offset`. A
+transfer without progress for `RENDER_FETCH_IDLE_TIMEOUT_MS` is cut off (the caller continues at its offset). Every
+other outcome is the usual JSON `{"status":200,"data":{"reason":"BLOCKED"|"UNRESOLVABLE"|"HTTP_ERROR"|"OUT_OF_RANGE"|
+"TIMEOUT"|"TOO_MANY_REDIRECTS"|"FETCH_FAILED", url, finalUrl, statusCode}}`.
 
 ## Environment
 
@@ -181,6 +212,10 @@ provider's frame: `FIELD_REFUSED`. Downloads, file choosers, dialogs (dismissed)
 | `RENDER_CHROME_NO_SANDBOX` | on | `0` keeps Chrome's sandbox (only under gVisor or with user namespaces) |
 | `RENDER_CAMOUFOX` | on | `0` disables the screenshot fallback |
 | `RENDER_BLOCKED_ADDRESSES` | — | further IPs/CIDRs the guard refuses (the cluster's own public addresses) |
+| `RENDER_MAX_FETCHES_<CLASS>` | 4 (`…prod`), 2 | parallel transfers of `/browser/fetch` per class |
+| `RENDER_CAPTURE_STORE_BYTES` | 96,000,000 | bytes a session's capture holds for `files` |
+| `RENDER_CAPTURE_MAX_SCREENSHOT_HEIGHT` | 200,000 | page height the screenshot parts of a capture cover |
+| `RENDER_FETCH_IDLE_TIMEOUT_MS` | 30,000 | a transfer without progress for this long is cut off |
 | `RENDER_TEST_FIXTURE_HOSTS` | — | tests only: host names under `.test` that pass the guard |
 
 ## Image and runtime

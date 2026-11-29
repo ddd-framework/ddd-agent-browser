@@ -9,9 +9,13 @@
 import { test, before, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import zlib from 'node:zlib';
-import { startFixtureServer } from './fixtures.mjs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { DOWNLOAD_SITE_FOLDERS, startFixtureServer } from './fixtures.mjs';
 
 const IMAGE = process.env.RENDER_IMAGE ?? 'ddd-browser-renderer:test';
 const TOKENS = { prod: 'integration-prod-token', dev: 'integration-dev-token' };
@@ -22,6 +26,10 @@ let fixtures;
 let containerId;
 let endpoint;
 let site;
+/** The download sites (test/fixtures/build-download-sites.py), built into a temp folder before the container starts. */
+const SITES_FOLDER = fs.mkdtempSync(path.join(os.tmpdir(), 'download-sites-'));
+const DOWNLOAD_HOSTS = Object.keys(DOWNLOAD_SITE_FOLDERS);
+let shop;
 
 const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8' }).trim();
 const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
@@ -88,17 +96,21 @@ const refOf = (text, pattern) => {
 };
 
 before(async () => {
-  fixtures = await startFixtureServer();
+  fixtures = await startFixtureServer({ sitesFolder: SITES_FOLDER });
+  execFileSync('python3', [fileURLToPath(new URL('../fixtures/build-download-sites.py', import.meta.url)), SITES_FOLDER,
+    '--large-media-megabytes', '24', '--sponsor-a-url', `http://kettenwerk.test:${fixtures.port}/`], { stdio: 'ignore' });
   containerId = docker('run', '-d', '--rm', '-p', '127.0.0.1::8080', '--shm-size=1g',
     '--add-host', 'fixtures.test:host-gateway', '--add-host', 'other.test:host-gateway',
+    ...DOWNLOAD_HOSTS.flatMap(host => ['--add-host', `${host}:host-gateway`]),
     '-e', 'RENDER_ROLE=all', '-e', `RENDER_TOKENS_PROD=${TOKENS.prod}`, '-e', `RENDER_TOKENS_DEV=${TOKENS.dev}`,
     '-e', 'RENDER_MAX_SESSIONS_PROD=2', '-e', 'RENDER_MAX_SESSIONS_DEV=1',
-    '-e', 'RENDER_TEST_FIXTURE_HOSTS=fixtures.test,other.test', '-e', 'RENDER_HOST_GAP_MS=0', '-e', 'RENDER_CAMOUFOX=0', IMAGE);
+    '-e', `RENDER_TEST_FIXTURE_HOSTS=${['fixtures.test', 'other.test', ...DOWNLOAD_HOSTS].join(',')}`, '-e', 'RENDER_HOST_GAP_MS=0', '-e', 'RENDER_CAMOUFOX=0', IMAGE);
   endpoint = `http://${docker('port', containerId, '8080/tcp').split('\n')[0]}`;
   // the IPv4 address (`hosts` may answer the IPv6 one first)
   const gateway = docker('exec', containerId, 'getent', 'ahostsv4', 'fixtures.test').split(/\s+/)[0];
   fixtures.setPrivateHost(gateway);
   site = `http://fixtures.test:${fixtures.port}`;
+  shop = `http://shop.test:${fixtures.port}`;
   for (let attempt = 0; attempt < 120; attempt++) {
     const health = await fetch(`${endpoint}/healthz`).then(response => (response.ok ? response.json() : null)).catch(() => null);
     if (health?.status === 'ok') return;
@@ -119,6 +131,7 @@ after(async () => {
     try { docker('rm', '-f', containerId); } catch { /* already gone */ }
   }
   fixtures?.server.close();
+  fs.rmSync(SITES_FOLDER, { recursive: true, force: true });
 });
 
 test('healthz reports the contract version from package.json, Chrome and the role', async () => {
@@ -340,3 +353,91 @@ test('tabs: a page that opens a window gets a guarded tab, listed and closable',
   assert.equal(closed.tabs.length, 1);
   await session('close', { sessionKey: key });
 });
+
+// ---- page downloads: capture, files, fetch
+
+const expected = () => JSON.parse(fs.readFileSync(path.join(SITES_FOLDER, 'EXPECTED.json'), 'utf8'));
+const takeAllFiles = async (sessionKey, captureId, fileIds) => {
+  const taken = new Map();
+  let open = fileIds;
+  for (let round = 0; open.length > 0 && round < 50; round++) {
+    const packet = await session('files', { sessionKey, captureId, fileIds: open });
+    assert.equal(packet.reason, 'OK');
+    assert.ok(packet.files.length > 0);
+    for (const file of packet.files) taken.set(file.fileId, Buffer.from(file.content, 'base64'));
+    assert.ok(packet.files.reduce((sum, file) => sum + file.size, 0) <= 8_000_000 || packet.files.length === 1, 'a packet holds at most 8 MB or one file');
+    open = packet.remaining;
+  }
+  return taken;
+};
+
+test('healthz names the download features', async () => {
+  const health = await fetch(`${endpoint}/healthz`).then(response => response.json());
+  assert.deepEqual(health.features, ['pageCapture', 'fileFetch']);
+});
+
+test('capture: the content pictures of a product page (largest srcset candidate, CSS background, og image), facts, DOM and screenshot parts; held bytes come back intact', async () => {
+  const opened = await session('navigate', { url: `${shop}/produkte/trekkingrad-tour-7/` });
+  assert.equal(opened.reason, 'OK');
+  const captured = await session('analyse', { sessionKey: opened.sessionKey, name: 'capture', parts: ['text', 'html', 'images', 'screenshots'] });
+  assert.equal(captured.reason, 'OK', JSON.stringify(captured));
+  const facts = expected().shop;
+  const pictures = captured.files.filter(file => ['image', 'background', 'socialPreview', 'poster'].includes(file.role));
+  assert.deepEqual(pictures.map(file => file.name).sort(), [...facts.contentImages].sort());
+  assert.ok(!captured.files.some(file => file.name === facts.logo), 'the logo strip is no content picture');
+  assert.deepEqual(pictures.filter(file => file.role === 'image' && file.alt === null).map(file => file.name).sort(), [...facts.imagesWithoutAlt].sort());
+  const social = pictures.find(file => file.name === 'tour7-social.jpg');
+  assert.equal(social.role, 'socialPreview');
+  assert.deepEqual(social.usedAs.sort(), ['og:image', 'twitter:image']);
+  assert.equal(captured.page.title, 'Trekkingrad Tour 7 – Radhaus Lindenau');
+  assert.equal(captured.page.statusCode, 200);
+  assert.deepEqual(captured.page.jsonLdTypes, ['Product']);
+  assert.ok(captured.page.links.some(link => link.url === `${shop}/service/` && link.internal));
+  assert.ok(captured.page.headings.some(heading => heading.level === 1 && heading.text === 'Trekkingrad Tour 7'));
+  for (const name of ['page.html', 'source.html', 'screenshot-viewport.png', 'screenshot-page-01.jpg']) {
+    assert.ok(captured.files.some(file => file.name === name && file.held), `${name} held`);
+  }
+  const held = captured.files.filter(file => file.held);
+  const taken = await takeAllFiles(opened.sessionKey, captured.captureId, held.map(file => file.fileId));
+  for (const file of held) {
+    assert.equal(crypto.createHash('sha256').update(taken.get(file.fileId)).digest('hex'), file.sha256, file.name);
+  }
+  const big = captured.files.find(file => file.name === 'tour7-1600.jpg');
+  if (big.held) assert.deepEqual(taken.get(big.fileId), fs.readFileSync(path.join(SITES_FOLDER, 'shop/assets/img/tour7-1600.jpg')));
+  // a new capture replaces the last one
+  const again = await session('analyse', { sessionKey: opened.sessionKey, name: 'capture', parts: ['text'] });
+  assert.equal((await session('files', { sessionKey: opened.sessionKey, captureId: captured.captureId, fileIds: ['f1'] })).reason, 'CAPTURE_GONE');
+  assert.notEqual(again.captureId, captured.captureId);
+});
+
+test('capture: images all takes every gallery picture; the logo part exports the inline SVG logo', async () => {
+  const gallery = await session('navigate', { url: `${shop}/galerie/` });
+  const all = await session('analyse', { sessionKey: gallery.sessionKey, name: 'capture', parts: ['images'], images: 'all' });
+  assert.equal(all.reason, 'OK');
+  assert.equal(all.files.filter(file => /^bild-\d{3}\.png$/.test(file.name)).length, expected().shop.galleryImages);
+  await session('close', { sessionKey: gallery.sessionKey });
+  const sponsor = await session('navigate', { url: `http://kettenwerk.test:${fixtures.port}/` });
+  const logo = await session('analyse', { sessionKey: sponsor.sessionKey, name: 'capture', parts: ['logo'] });
+  assert.equal(logo.reason, 'OK');
+  assert.ok(logo.files.some(file => file.role === 'logo' && file.name === 'logo.svg' && file.held), JSON.stringify(logo.skipped));
+  assert.ok(logo.files.some(file => file.role === 'logo' && file.name === 'logo.png'));
+});
+
+test('fetch: a large file streams whole and from an offset; a public page that redirects into a private address is refused', async () => {
+  const local = fs.readFileSync(path.join(SITES_FOLDER, 'shop/media/werkstatt-rundgang.mp4'));
+  const stream = async body => fetch(`${endpoint}/browser/fetch`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Render-Token': TOKENS.prod }, body: JSON.stringify(body) });
+  const whole = await stream({ url: `${shop}/media/werkstatt-rundgang.mp4` });
+  assert.equal(whole.headers.get('x-fetch-reason'), 'OK');
+  assert.equal(whole.headers.get('x-fetch-total-size'), String(local.length));
+  assert.equal(whole.headers.get('x-fetch-content-type'), 'video/mp4');
+  assert.deepEqual(Buffer.from(await whole.arrayBuffer()), local);
+  const rest = await stream({ url: `${shop}/media/werkstatt-rundgang.mp4`, offset: 10_000_000 });
+  assert.equal(rest.headers.get('x-fetch-offset'), '10000000');
+  assert.deepEqual(Buffer.from(await rest.arrayBuffer()), local.subarray(10_000_000));
+  const blocked = await stream({ url: `${shop}/weiter-intern/` });
+  assert.equal((await blocked.json()).data.reason, 'BLOCKED');
+  assert.equal(hitsFor('/private-hit-download').length, 0);
+  const unknown = await fetch(`${endpoint}/browser/fetch`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: `${shop}/` }) });
+  assert.equal(unknown.status, 401);
+});
+

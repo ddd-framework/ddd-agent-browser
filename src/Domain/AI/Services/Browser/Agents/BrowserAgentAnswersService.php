@@ -60,6 +60,8 @@ class BrowserAgentAnswersService extends Service
             BrowserRendererContract::REASON_OUT_OF_RANGE => 'OUT_OF_RANGE: that part or position is beyond the page. Use a smaller part number (part 1 is the top).',
             BrowserRendererContract::REASON_NO_PAGE => 'NO_PAGE: the tab shows no page yet. Open one with browserNavigate.',
             BrowserRendererContract::REASON_UNSUPPORTED_FRAME => 'UNSUPPORTED_FRAME: this analysis works only on the main page, not inside an embedded frame. Pick a ref without the frame prefix.',
+            BrowserRendererContract::REASON_CAPTURE_GONE => 'CAPTURE_GONE: the renderer no longer holds that capture (a newer one replaced it, or the session closed). Download the page again.',
+            BrowserRendererContract::REASON_HTTP_ERROR => 'HTTP_ERROR: the server answered with an error status. Say so; try the address once more only if the status was temporary.',
             BrowserRendererContract::REASON_BUSY => 'BUSY: the session is still working on earlier actions. Wait a few seconds, then try once more.',
             BrowserRendererContract::REASON_BLOCKED => 'BLOCKED: the address is not public (or a redirect led to one). Nothing was loaded; do not retry it.',
             BrowserRendererContract::REASON_UNRESOLVABLE => 'UNRESOLVABLE: the host name does not exist. Check the address for a typo; do not guess others.',

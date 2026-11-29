@@ -4,12 +4,46 @@
   "generatedBy": "scripts/build-i18n-manifest.mjs",
   "keys": [
     {
+      "key": "%count% files wait for the virus scan.",
+      "text": "%count% files wait for the virus scan.",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): callout title; %count% = number of files stored but not yet checked by the virus scanner, keep the placeholder."
+    },
+    {
+      "key": "A click on a page shows only its files.",
+      "text": "A click on a page shows only its files.",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): help text above the list of a job's pages: clicking a row filters the file list to that page."
+    },
+    {
+      "key": "A step failed again after every retry; the reason says why__browser-download-state",
+      "text": "A step failed again after every retry; the reason says why",
+      "context": "browser-download-state",
+      "files": [
+        "screen/format.ts"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): tooltip of the state 'Failed' of a job: a step kept failing after all automatic retries."
+    },
+    {
       "key": "AI.Browser.sessions.enabled is false: the agents cannot open new sessions. Older sessions are still listed.",
       "text": "AI.Browser.sessions.enabled is false: the agents cannot open new sessions. Older sessions are still listed.",
       "files": [
         "screen/BrowserSessionsScreen.tsx"
       ],
       "hint": "Browser admin screen (maintenance view of the browser sessions AI agents run in a headless browser renderer): warning text when interactive browsing is switched off; 'AI.Browser.sessions.enabled' is a config key, keep it as is."
+    },
+    {
+      "key": "Account__browser-download",
+      "text": "Account",
+      "context": "browser-download",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): column / field label: the user account the job ran for (shown as #id)."
     },
     {
       "key": "Account__browser-session",
@@ -26,9 +60,19 @@
       "text": "Actions",
       "context": "table-column",
       "files": [
+        "screen/BrowserDownloadsScreen.tsx",
         "screen/BrowserSessionsScreen.tsx"
       ],
       "hint": "Browser admin screen (maintenance view of the browser sessions AI agents run in a headless browser renderer): screen-reader name of the table column holding the row buttons."
+    },
+    {
+      "key": "Agent space__browser-download",
+      "text": "Agent space",
+      "context": "browser-download",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): field label: the agent space (workspace of an AI agent) the job belongs to."
     },
     {
       "key": "Agent space__browser-session",
@@ -40,6 +84,24 @@
       "hint": "Browser admin screen (maintenance view of the browser sessions AI agents run in a headless browser renderer): field label: the agent space (workspace of an AI agent) the session belongs to."
     },
     {
+      "key": "All__browser-download-file-filter",
+      "text": "All",
+      "context": "browser-download-file-filter",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): file state filter option: show files in every state."
+    },
+    {
+      "key": "All__browser-download-filter",
+      "text": "All",
+      "context": "browser-download-filter",
+      "files": [
+        "screen/BrowserDownloadsScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): job state filter option: show jobs in every state."
+    },
+    {
       "key": "All__browser-session-filter",
       "text": "All",
       "context": "browser-session-filter",
@@ -47,6 +109,33 @@
         "screen/BrowserSessionsScreen.tsx"
       ],
       "hint": "Browser admin screen (maintenance view of the browser sessions AI agents run in a headless browser renderer): status filter option: show sessions in every status."
+    },
+    {
+      "key": "Asked for__browser-download",
+      "text": "Asked for",
+      "context": "browser-download",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): section title: the parameters the agent gave the job (URLs, page and depth limits, parts)."
+    },
+    {
+      "key": "At most depth__browser-download-parameters",
+      "text": "At most depth",
+      "context": "browser-download-parameters",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): parameter label: the maximum link depth of a site crawl."
+    },
+    {
+      "key": "At most pages__browser-download-parameters",
+      "text": "At most pages",
+      "context": "browser-download-parameters",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): parameter label: the maximum number of pages of a site crawl."
     },
     {
       "key": "Browser session closed.",
@@ -71,6 +160,24 @@
         "screen/BrowserSessionsScreen.tsx"
       ],
       "hint": "Browser admin screen (maintenance view of the browser sessions AI agents run in a headless browser renderer): info callout title when no renderer is configured."
+    },
+    {
+      "key": "By URL__browser-download-via",
+      "text": "By URL",
+      "context": "browser-download-via",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): value of 'Taken': the pages were fetched by their URL (not from an open browser session)."
+    },
+    {
+      "key": "Captured__browser-download-page-state",
+      "text": "Captured",
+      "context": "browser-download-page-state",
+      "files": [
+        "screen/format.ts"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): state of one page of a job: the page was opened and its files are being stored."
     },
     {
       "key": "Check again__browser-renderer",
@@ -154,6 +261,16 @@
       "hint": "Browser admin screen (maintenance view of the browser sessions AI agents run in a headless browser renderer): label of the renderer's contract version (the API version between package and renderer)."
     },
     {
+      "key": "Conversation__browser-download",
+      "text": "Conversation",
+      "context": "browser-download",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx",
+        "screen/BrowserDownloadsScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): column / field label: the agent conversation that started the job (shown as #id link)."
+    },
+    {
       "key": "Conversation__browser-session",
       "text": "Conversation",
       "context": "browser-session",
@@ -162,6 +279,121 @@
         "screen/BrowserSessionsScreen.tsx"
       ],
       "hint": "Browser admin screen (maintenance view of the browser sessions AI agents run in a headless browser renderer): column / field label: the AI conversation that used the session (shown as #id)."
+    },
+    {
+      "key": "Depth__browser-download-page",
+      "text": "Depth",
+      "context": "browser-download-page",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): column label: how many links away from the start page this page is."
+    },
+    {
+      "key": "Device__browser-download-parameters",
+      "text": "Device",
+      "context": "browser-download-parameters",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): parameter label: the device the pages were rendered for (desktop or mobile)."
+    },
+    {
+      "key": "Done__browser-download-filter",
+      "text": "Done",
+      "context": "browser-download-filter",
+      "files": [
+        "screen/BrowserDownloadsScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): job state filter option: only finished jobs."
+    },
+    {
+      "key": "Done__browser-download-state",
+      "text": "Done",
+      "context": "browser-download-state",
+      "files": [
+        "screen/format.ts"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): state badge of a job: every page and file was handled."
+    },
+    {
+      "key": "Download resumed.",
+      "text": "Download resumed.",
+      "files": [
+        "screen/useBrowserDownloadActions.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): success toast after an operator resumed a stopped or stalled job."
+    },
+    {
+      "key": "Download state__browser-download-filter",
+      "text": "Download state",
+      "context": "browser-download-filter",
+      "files": [
+        "screen/BrowserDownloadsScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): screen-reader name of the job state filter."
+    },
+    {
+      "key": "Download stopped.",
+      "text": "Download stopped.",
+      "files": [
+        "screen/useBrowserDownloadActions.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): success toast after an operator stopped a running job."
+    },
+    {
+      "key": "Download__browser-download",
+      "text": "Download",
+      "context": "browser-download",
+      "files": [
+        "screen/BrowserDownloadsScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): column label: the job (its start URL and drive folder)."
+    },
+    {
+      "key": "Downloads__browser-download",
+      "text": "Downloads",
+      "context": "browser-download",
+      "files": [
+        "screen/BrowserDownloadsScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): page title and list label of the download jobs screen."
+    },
+    {
+      "key": "Drive folder__browser-download",
+      "text": "Drive folder",
+      "context": "browser-download",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): field label: the cloud drive folder the job writes into."
+    },
+    {
+      "key": "Drive folder__browser-download-page",
+      "text": "Drive folder",
+      "context": "browser-download-page",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): column label: the cloud drive folder a saved page went into."
+    },
+    {
+      "key": "Duplicate__browser-download-file-filter",
+      "text": "Duplicate",
+      "context": "browser-download-file-filter",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): file state filter option: files whose content was already stored."
+    },
+    {
+      "key": "Duplicate__browser-download-file-state",
+      "text": "Duplicate",
+      "context": "browser-download-file-state",
+      "files": [
+        "screen/format.ts"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): state badge of a file: the same content was already stored, nothing new was written."
     },
     {
       "key": "Ended by the agent, an operator or the purge__browser-session-status",
@@ -173,6 +405,15 @@
       "hint": "Browser admin screen (maintenance view of the browser sessions AI agents run in a headless browser renderer): tooltip of the Closed status: who can end a session (the purge is a cleanup job)."
     },
     {
+      "key": "Ended__browser-download",
+      "text": "Ended",
+      "context": "browser-download",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): field label: when the job ended."
+    },
+    {
       "key": "Ended__browser-session",
       "text": "Ended",
       "context": "browser-session",
@@ -180,6 +421,116 @@
         "screen/BrowserSessionDetailScreen.tsx"
       ],
       "hint": "Browser admin screen (maintenance view of the browser sessions AI agents run in a headless browser renderer): field label: when the session ended."
+    },
+    {
+      "key": "Every page and file was handled; the agent got the report__browser-download-state",
+      "text": "Every page and file was handled; the agent got the report",
+      "context": "browser-download-state",
+      "files": [
+        "screen/format.ts"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): tooltip of the state 'Done' of a job."
+    },
+    {
+      "key": "Failed__browser-download",
+      "text": "Failed",
+      "context": "browser-download",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx",
+        "screen/BrowserDownloadsScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): column / field label: number of pages and files of the job that failed."
+    },
+    {
+      "key": "Failed__browser-download-file-filter",
+      "text": "Failed",
+      "context": "browser-download-file-filter",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): file state filter option: files that could not be fetched or stored."
+    },
+    {
+      "key": "Failed__browser-download-file-state",
+      "text": "Failed",
+      "context": "browser-download-file-state",
+      "files": [
+        "screen/format.ts"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): state badge of a file: it could not be fetched or stored."
+    },
+    {
+      "key": "Failed__browser-download-filter",
+      "text": "Failed",
+      "context": "browser-download-filter",
+      "files": [
+        "screen/BrowserDownloadsScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): job state filter option: only failed jobs."
+    },
+    {
+      "key": "Failed__browser-download-page-state",
+      "text": "Failed",
+      "context": "browser-download-page-state",
+      "files": [
+        "screen/format.ts"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): state badge of a page: it could not be opened or saved."
+    },
+    {
+      "key": "Failed__browser-download-state",
+      "text": "Failed",
+      "context": "browser-download-state",
+      "files": [
+        "screen/format.ts"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): state badge of a job: it failed for good."
+    },
+    {
+      "key": "File state__browser-download-file-filter",
+      "text": "File state",
+      "context": "browser-download-file-filter",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): screen-reader name of the file state filter."
+    },
+    {
+      "key": "File__browser-download-file",
+      "text": "File",
+      "context": "browser-download-file",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): column label: the file name and its source URL."
+    },
+    {
+      "key": "Files__browser-download",
+      "text": "Files",
+      "context": "browser-download",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx",
+        "screen/BrowserDownloadsScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): column / field / section label: the job's files (done / total)."
+    },
+    {
+      "key": "Files__browser-download-kind",
+      "text": "Files",
+      "context": "browser-download-kind",
+      "files": [
+        "screen/BrowserDownloadsScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): kind badge of a job: a list of files (not pages) was downloaded."
+    },
+    {
+      "key": "From the open browser session__browser-download-via",
+      "text": "From the open browser session",
+      "context": "browser-download-via",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): value of 'Taken': the page was taken from the agent's open browser session."
     },
     {
       "key": "Gone__browser-session-filter",
@@ -198,6 +549,60 @@
         "screen/format.ts"
       ],
       "hint": "Browser admin screen (maintenance view of the browser sessions AI agents run in a headless browser renderer): status badge: the renderer no longer had the session (it restarted or the session idled out)."
+    },
+    {
+      "key": "HTTP__browser-download-page",
+      "text": "HTTP",
+      "context": "browser-download-page",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): column label: the HTTP status code the page answered with; keep 'HTTP'."
+    },
+    {
+      "key": "Images__browser-download-parameters",
+      "text": "Images",
+      "context": "browser-download-parameters",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): parameter label: which images of the pages were taken (a code value follows)."
+    },
+    {
+      "key": "In the drive and checked by the virus scan__browser-download-file-state",
+      "text": "In the drive and checked by the virus scan",
+      "context": "browser-download-file-state",
+      "files": [
+        "screen/format.ts"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): tooltip of the file state 'Stored'."
+    },
+    {
+      "key": "In the drive, but too large for the virus scan; it opens only after a scan with a higher limit__browser-download-file-state",
+      "text": "In the drive, but too large for the virus scan; it opens only after a scan with a higher limit",
+      "context": "browser-download-file-state",
+      "files": [
+        "screen/format.ts"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): tooltip of the file state 'Locked'."
+    },
+    {
+      "key": "In the drive; the virus scan has not answered yet, the file opens only after it__browser-download-file-state",
+      "text": "In the drive; the virus scan has not answered yet, the file opens only after it",
+      "context": "browser-download-file-state",
+      "files": [
+        "screen/format.ts"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): tooltip of the file state 'Scan pending'."
+    },
+    {
+      "key": "In the drive__browser-download-file",
+      "text": "In the drive",
+      "context": "browser-download-file",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): column label: the path of the stored file in the cloud drive."
     },
     {
       "key": "Interactive sessions are switched off",
@@ -226,12 +631,56 @@
       "hint": "Browser admin screen (maintenance view of the browser sessions AI agents run in a headless browser renderer): column / field label: when the agent last acted on the page."
     },
     {
+      "key": "Last progress__browser-download",
+      "text": "Last progress",
+      "context": "browser-download",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx",
+        "screen/BrowserDownloadsScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): column / field label: when the job last made progress."
+    },
+    {
       "key": "Loading the browser sessions",
       "text": "Loading the browser sessions",
       "files": [
         "screen/BrowserSessionsScreen.tsx"
       ],
       "hint": "Browser admin screen (maintenance view of the browser sessions AI agents run in a headless browser renderer): loading text of the session list."
+    },
+    {
+      "key": "Loading the downloads",
+      "text": "Loading the downloads",
+      "files": [
+        "screen/BrowserDownloadsScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): screen-reader text while the job list loads."
+    },
+    {
+      "key": "Loading the files",
+      "text": "Loading the files",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): screen-reader text while the file list of a job loads."
+    },
+    {
+      "key": "Locked__browser-download-file-filter",
+      "text": "Locked",
+      "context": "browser-download-file-filter",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): file state filter option: stored files too large for the virus scan, locked until a scan with a higher limit."
+    },
+    {
+      "key": "Locked__browser-download-file-state",
+      "text": "Locked",
+      "context": "browser-download-file-state",
+      "files": [
+        "screen/format.ts"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): state badge of a file: stored, but too large for the virus scan, so nobody can open it yet (not a virus find)."
     },
     {
       "key": "Navigations__browser-session",
@@ -248,9 +697,19 @@
       "text": "Newer",
       "context": "browser-pagination",
       "files": [
+        "screen/BrowserDownloadsScreen.tsx",
         "screen/BrowserSessionsScreen.tsx"
       ],
       "hint": "Browser admin screen (maintenance view of the browser sessions AI agents run in a headless browser renderer): pagination button: the previous page of newer sessions."
+    },
+    {
+      "key": "Next__browser-pagination",
+      "text": "Next",
+      "context": "browser-pagination",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): button: show the next page of files."
     },
     {
       "key": "No browser session yet: a session starts with an agent’s first navigation.",
@@ -259,6 +718,55 @@
         "screen/BrowserSessionsScreen.tsx"
       ],
       "hint": "Browser admin screen (maintenance view of the browser sessions AI agents run in a headless browser renderer): empty list text."
+    },
+    {
+      "key": "No download in this state.",
+      "text": "No download in this state.",
+      "files": [
+        "screen/BrowserDownloadsScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): empty list text when the state filter matches no job."
+    },
+    {
+      "key": "No download yet: a job starts when an agent saves a page, a site or files.",
+      "text": "No download yet: a job starts when an agent saves a page, a site or files.",
+      "files": [
+        "screen/BrowserDownloadsScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): empty list text when there is no job at all."
+    },
+    {
+      "key": "No file matches.",
+      "text": "No file matches.",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): empty list text when the file filters match no file."
+    },
+    {
+      "key": "No progress for a long time (worker gone); the job can be resumed__browser-download-state",
+      "text": "No progress for a long time (worker gone); the job can be resumed",
+      "context": "browser-download-state",
+      "files": [
+        "screen/format.ts"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): tooltip of the state 'Stalled' of a job."
+    },
+    {
+      "key": "No progress for a long time. Resume continues where the job stood.",
+      "text": "No progress for a long time. Resume continues where the job stood.",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): callout text of a stalled job without a recorded reason."
+    },
+    {
+      "key": "No reason was recorded.",
+      "text": "No reason was recorded.",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): callout text of a failed job without a recorded reason."
     },
     {
       "key": "No renderer deployment for the session routes is configured in this application (AI.Browser.renderer), so there is nothing to show.",
@@ -285,10 +793,29 @@
       "hint": "Browser admin screen (maintenance view of the browser sessions AI agents run in a headless browser renderer): empty list text while a status filter is set."
     },
     {
+      "key": "Not opened yet__browser-download-page-state",
+      "text": "Not opened yet",
+      "context": "browser-download-page-state",
+      "files": [
+        "screen/format.ts"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): tooltip of the page state 'Waiting'."
+    },
+    {
+      "key": "Not transferred yet__browser-download-file-state",
+      "text": "Not transferred yet",
+      "context": "browser-download-file-state",
+      "files": [
+        "screen/format.ts"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): tooltip of the file state 'Waiting'."
+    },
+    {
       "key": "Older__browser-pagination",
       "text": "Older",
       "context": "browser-pagination",
       "files": [
+        "screen/BrowserDownloadsScreen.tsx",
         "screen/BrowserSessionsScreen.tsx"
       ],
       "hint": "Browser admin screen (maintenance view of the browser sessions AI agents run in a headless browser renderer): pagination button: the next page of older sessions."
@@ -297,6 +824,7 @@
       "key": "Open the page in a new tab",
       "text": "Open the page in a new tab",
       "files": [
+        "screen/BrowserDownloadDetailScreen.tsx",
         "screen/BrowserSessionDetailScreen.tsx"
       ],
       "hint": "Browser admin screen (maintenance view of the browser sessions AI agents run in a headless browser renderer): accessible name of the icon link that opens the session's current page."
@@ -320,12 +848,47 @@
       "hint": "Browser admin screen (maintenance view of the browser sessions AI agents run in a headless browser renderer): status badge: the session is open and usable."
     },
     {
+      "key": "Opened; its files are being stored__browser-download-page-state",
+      "text": "Opened; its files are being stored",
+      "context": "browser-download-page-state",
+      "files": [
+        "screen/format.ts"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): tooltip of the page state 'Captured'."
+    },
+    {
       "key": "Package contract %version%, works with %minimum% or newer",
       "text": "Package contract %version%, works with %minimum% or newer",
       "files": [
         "screen/BrowserRendererCard.tsx"
       ],
       "hint": "Browser admin screen (maintenance view of the browser sessions AI agents run in a headless browser renderer): small text next to the renderer title; %version% and %minimum% are version numbers like 0.4.0."
+    },
+    {
+      "key": "Page: %name%",
+      "text": "Page: %name%",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): filter chip above the file list: only files of this page; %name% = page title or URL, keep the placeholder."
+    },
+    {
+      "key": "Page__browser-download-kind",
+      "text": "Page",
+      "context": "browser-download-kind",
+      "files": [
+        "screen/BrowserDownloadsScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): kind badge of a job: one single web page was saved."
+    },
+    {
+      "key": "Page__browser-download-page",
+      "text": "Page",
+      "context": "browser-download-page",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): column label: the page title and its URL."
     },
     {
       "key": "Page__browser-session",
@@ -338,6 +901,69 @@
       "hint": "Browser admin screen (maintenance view of the browser sessions AI agents run in a headless browser renderer): column / field label: the web page currently open in the session (URL)."
     },
     {
+      "key": "Pages, sites and files the agents save into the drive, as jobs in the background. Every file is stored, nothing is run; URLs are third-party text.",
+      "text": "Pages, sites and files the agents save into the drive, as jobs in the background. Every file is stored, nothing is run; URLs are third-party text.",
+      "files": [
+        "screen/BrowserDownloadsScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): page description of the download jobs screen."
+    },
+    {
+      "key": "Pages__browser-download",
+      "text": "Pages",
+      "context": "browser-download",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx",
+        "screen/BrowserDownloadsScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): column / field / section label: the job's pages (done / total)."
+    },
+    {
+      "key": "Parts__browser-download-parameters",
+      "text": "Parts",
+      "context": "browser-download-parameters",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): parameter label: which parts of a page were saved (text, images, assets …; code values follow)."
+    },
+    {
+      "key": "Path prefix__browser-download-parameters",
+      "text": "Path prefix",
+      "context": "browser-download-parameters",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): parameter label: a crawl only follows links below this URL path."
+    },
+    {
+      "key": "Previous__browser-pagination",
+      "text": "Previous",
+      "context": "browser-pagination",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): button: show the previous page of files."
+    },
+    {
+      "key": "Quarantined__browser-download-file-filter",
+      "text": "Quarantined",
+      "context": "browser-download-file-filter",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): file state filter option: files the virus scan locked."
+    },
+    {
+      "key": "Quarantined__browser-download-file-state",
+      "text": "Quarantined",
+      "context": "browser-download-file-state",
+      "files": [
+        "screen/format.ts"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): state badge of a file: the virus scan found something and locked it."
+    },
+    {
       "key": "Reason (optional)__browser-action",
       "text": "Reason (optional)",
       "context": "browser-action",
@@ -347,9 +973,29 @@
       "hint": "Browser admin screen (maintenance view of the browser sessions AI agents run in a headless browser renderer): label of the optional reason field in the close dialog; the reason is written into the session log."
     },
     {
+      "key": "Reason__browser-download-file",
+      "text": "Reason",
+      "context": "browser-download-file",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): column label: why a file failed or was quarantined."
+    },
+    {
+      "key": "Reason__browser-download-page",
+      "text": "Reason",
+      "context": "browser-download-page",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): column label: why a page failed or was skipped."
+    },
+    {
       "key": "Refresh",
       "text": "Refresh",
       "files": [
+        "screen/BrowserDownloadDetailScreen.tsx",
+        "screen/BrowserDownloadsScreen.tsx",
         "screen/BrowserSessionDetailScreen.tsx",
         "screen/BrowserSessionsScreen.tsx"
       ],
@@ -365,6 +1011,42 @@
       "hint": "Browser admin screen (maintenance view of the browser sessions AI agents run in a headless browser renderer): card title: the headless browser service that renders pages for the agents."
     },
     {
+      "key": "Repeated__browser-download-page-state",
+      "text": "Repeated",
+      "context": "browser-download-page-state",
+      "files": [
+        "screen/format.ts"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): state badge of a page: same text as a page saved before, not saved again."
+    },
+    {
+      "key": "Reported to the agent__browser-download",
+      "text": "Reported to the agent",
+      "context": "browser-download",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): field label: when the agent received the job's final report."
+    },
+    {
+      "key": "Resume download__browser-action",
+      "text": "Resume download",
+      "context": "browser-action",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx",
+        "screen/BrowserDownloadsScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): button: continue a stopped or stalled job where it stood."
+    },
+    {
+      "key": "Resume the download %name%",
+      "text": "Resume the download %name%",
+      "files": [
+        "screen/BrowserDownloadsScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): screen-reader label of the row's resume button; %name% = job URL or folder, keep the placeholder."
+    },
+    {
       "key": "Role__browser-renderer",
       "text": "Role",
       "context": "browser-renderer",
@@ -372,6 +1054,51 @@
         "screen/BrowserRendererCard.tsx"
       ],
       "hint": "Browser admin screen (maintenance view of the browser sessions AI agents run in a headless browser renderer): label of the renderer deployment's role (stateless, session or all; technical values shown as is)."
+    },
+    {
+      "key": "Running__browser-download-filter",
+      "text": "Running",
+      "context": "browser-download-filter",
+      "files": [
+        "screen/BrowserDownloadsScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): job state filter option: only running jobs."
+    },
+    {
+      "key": "Running__browser-download-state",
+      "text": "Running",
+      "context": "browser-download-state",
+      "files": [
+        "screen/format.ts"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): state badge of a job that is still working."
+    },
+    {
+      "key": "Saved__browser-download-page-state",
+      "text": "Saved",
+      "context": "browser-download-page-state",
+      "files": [
+        "screen/format.ts"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): state badge of a page: the page and its files are in the drive."
+    },
+    {
+      "key": "Scan pending__browser-download-file-filter",
+      "text": "Scan pending",
+      "context": "browser-download-file-filter",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): file state filter option: files still waiting for the virus scan."
+    },
+    {
+      "key": "Scan pending__browser-download-file-state",
+      "text": "Scan pending",
+      "context": "browser-download-file-state",
+      "files": [
+        "screen/format.ts"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): state badge of a file: stored, but the virus scan has not answered yet."
     },
     {
       "key": "Session log",
@@ -399,6 +1126,77 @@
       "hint": "Browser admin screen (maintenance view of the browser sessions AI agents run in a headless browser renderer): callout text; config key and environment variable stay as is."
     },
     {
+      "key": "Show the files of every page",
+      "text": "Show the files of every page",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): screen-reader label of the button that removes the page filter of the file list."
+    },
+    {
+      "key": "Site__browser-download-kind",
+      "text": "Site",
+      "context": "browser-download-kind",
+      "files": [
+        "screen/BrowserDownloadsScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): kind badge of a job: a whole website (several linked pages) was crawled."
+    },
+    {
+      "key": "Size__browser-download-file",
+      "text": "Size",
+      "context": "browser-download-file",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): column label: file size (and image dimensions)."
+    },
+    {
+      "key": "So far: %pages% pages and %files% files stored.",
+      "text": "So far: %pages% pages and %files% files stored.",
+      "files": [
+        "screen/useBrowserDownloadActions.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): text in the stop dialog; %pages% and %files% are numbers, keep the placeholders."
+    },
+    {
+      "key": "Stalled__browser-download-filter",
+      "text": "Stalled",
+      "context": "browser-download-filter",
+      "files": [
+        "screen/BrowserDownloadsScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): job state filter option: only stalled jobs."
+    },
+    {
+      "key": "Stalled__browser-download-state",
+      "text": "Stalled",
+      "context": "browser-download-state",
+      "files": [
+        "screen/format.ts"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): state badge of a job that made no progress for a long time."
+    },
+    {
+      "key": "Start URL__browser-download",
+      "text": "Start URL",
+      "context": "browser-download",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): field label: the URL the job started from."
+    },
+    {
+      "key": "Started__browser-download",
+      "text": "Started",
+      "context": "browser-download",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx",
+        "screen/BrowserDownloadsScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): column / field label: when the job started."
+    },
+    {
       "key": "Started__browser-session",
       "text": "Started",
       "context": "browser-session",
@@ -407,6 +1205,34 @@
         "screen/BrowserSessionsScreen.tsx"
       ],
       "hint": "Browser admin screen (maintenance view of the browser sessions AI agents run in a headless browser renderer): column / field label: when the session started."
+    },
+    {
+      "key": "State__browser-download",
+      "text": "State",
+      "context": "browser-download",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx",
+        "screen/BrowserDownloadsScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): column / field label: the job's state."
+    },
+    {
+      "key": "State__browser-download-file",
+      "text": "State",
+      "context": "browser-download-file",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): column label: the file's state."
+    },
+    {
+      "key": "State__browser-download-page",
+      "text": "State",
+      "context": "browser-download-page",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): column label: the page's state."
     },
     {
       "key": "Status__browser-renderer",
@@ -426,6 +1252,106 @@
         "screen/BrowserSessionsScreen.tsx"
       ],
       "hint": "Browser admin screen (maintenance view of the browser sessions AI agents run in a headless browser renderer): column / field label: the session's status (open, closed, gone)."
+    },
+    {
+      "key": "Stop download__browser-action",
+      "text": "Stop download",
+      "context": "browser-action",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx",
+        "screen/BrowserDownloadsScreen.tsx",
+        "screen/useBrowserDownloadActions.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): button / dialog confirm: stop a running job (stored files stay)."
+    },
+    {
+      "key": "Stop the download %name%",
+      "text": "Stop the download %name%",
+      "files": [
+        "screen/BrowserDownloadsScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): screen-reader label of the row's stop button; %name% = job URL or folder, keep the placeholder."
+    },
+    {
+      "key": "Stop the download %name%?",
+      "text": "Stop the download %name%?",
+      "files": [
+        "screen/useBrowserDownloadActions.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): stop dialog title; %name% = job URL or folder, keep the placeholder."
+    },
+    {
+      "key": "Stopped by the agent or an operator; what is stored stays and the job can be resumed__browser-download-state",
+      "text": "Stopped by the agent or an operator; what is stored stays and the job can be resumed",
+      "context": "browser-download-state",
+      "files": [
+        "screen/format.ts"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): tooltip of the state 'Stopped' of a job."
+    },
+    {
+      "key": "Stopped__browser-download-filter",
+      "text": "Stopped",
+      "context": "browser-download-filter",
+      "files": [
+        "screen/BrowserDownloadsScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): job state filter option: only stopped jobs."
+    },
+    {
+      "key": "Stopped__browser-download-state",
+      "text": "Stopped",
+      "context": "browser-download-state",
+      "files": [
+        "screen/format.ts"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): state badge of a job stopped by the agent or an operator."
+    },
+    {
+      "key": "Stopping…__browser-action",
+      "text": "Stopping…",
+      "context": "browser-action",
+      "files": [
+        "screen/useBrowserDownloadActions.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): button text while the stop request runs."
+    },
+    {
+      "key": "Stored__browser-download",
+      "text": "Stored",
+      "context": "browser-download",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx",
+        "screen/BrowserDownloadsScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): column / field label: total size of what the job stored."
+    },
+    {
+      "key": "Stored__browser-download-file-filter",
+      "text": "Stored",
+      "context": "browser-download-file-filter",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): file state filter option: files stored and checked."
+    },
+    {
+      "key": "Stored__browser-download-file-state",
+      "text": "Stored",
+      "context": "browser-download-file-state",
+      "files": [
+        "screen/format.ts"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): state badge of a file: stored in the drive and checked by the virus scan."
+    },
+    {
+      "key": "Taken__browser-download",
+      "text": "Taken",
+      "context": "browser-download",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): field label: how the pages were taken (by URL or from the open browser session)."
     },
     {
       "key": "The browser session could not be closed.",
@@ -450,6 +1376,114 @@
         "screen/BrowserSessionsScreen.tsx"
       ],
       "hint": "Browser admin screen (maintenance view of the browser sessions AI agents run in a headless browser renderer): error text when the list failed to load."
+    },
+    {
+      "key": "The bytes are being written into the drive__browser-download-file-state",
+      "text": "The bytes are being written into the drive",
+      "context": "browser-download-file-state",
+      "files": [
+        "screen/format.ts"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): tooltip of the file state 'Transferring'."
+    },
+    {
+      "key": "The download could not be loaded.",
+      "text": "The download could not be loaded.",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): error text when one job cannot be loaded."
+    },
+    {
+      "key": "The download could not be resumed.",
+      "text": "The download could not be resumed.",
+      "files": [
+        "screen/useBrowserDownloadActions.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): error toast when resuming a job fails."
+    },
+    {
+      "key": "The download could not be stopped.",
+      "text": "The download could not be stopped.",
+      "files": [
+        "screen/useBrowserDownloadActions.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): error toast when stopping a job fails."
+    },
+    {
+      "key": "The download failed.",
+      "text": "The download failed.",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): callout title of a failed job (the reason follows)."
+    },
+    {
+      "key": "The download stalled.",
+      "text": "The download stalled.",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): callout title of a stalled job (the reason follows)."
+    },
+    {
+      "key": "The download was stopped.",
+      "text": "The download was stopped.",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): callout title of a stopped job (the reason follows)."
+    },
+    {
+      "key": "The downloads could not be loaded.",
+      "text": "The downloads could not be loaded.",
+      "files": [
+        "screen/BrowserDownloadsScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): error text when the job list cannot be loaded."
+    },
+    {
+      "key": "The file could not be fetched or stored__browser-download-file-state",
+      "text": "The file could not be fetched or stored",
+      "context": "browser-download-file-state",
+      "files": [
+        "screen/format.ts"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): tooltip of the file state 'Failed'."
+    },
+    {
+      "key": "The files could not be loaded.",
+      "text": "The files could not be loaded.",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): error text when a job's file list cannot be loaded."
+    },
+    {
+      "key": "The job stops after the current step. Every page and file stored so far stays in the drive, and the job can be resumed later.",
+      "text": "The job stops after the current step. Every page and file stored so far stays in the drive, and the job can be resumed later.",
+      "files": [
+        "screen/useBrowserDownloadActions.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): stop dialog description."
+    },
+    {
+      "key": "The page and its files are in the drive__browser-download-page-state",
+      "text": "The page and its files are in the drive",
+      "context": "browser-download-page-state",
+      "files": [
+        "screen/format.ts"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): tooltip of the page state 'Saved'."
+    },
+    {
+      "key": "The page could not be opened or saved__browser-download-page-state",
+      "text": "The page could not be opened or saved",
+      "context": "browser-download-page-state",
+      "files": [
+        "screen/format.ts"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): tooltip of the page state 'Failed'."
     },
     {
       "key": "The pages the agents open in the browser renderer, one session per conversation. Titles and URLs are third-party text.",
@@ -494,6 +1528,24 @@
       "hint": "Browser admin screen (maintenance view of the browser sessions AI agents run in a headless browser renderer): tooltip of the Gone status."
     },
     {
+      "key": "The same bytes were already stored; the path points to that file__browser-download-file-state",
+      "text": "The same bytes were already stored; the path points to that file",
+      "context": "browser-download-file-state",
+      "files": [
+        "screen/format.ts"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): tooltip of the file state 'Duplicate'."
+    },
+    {
+      "key": "The same text as a page saved before; not saved again__browser-download-page-state",
+      "text": "The same text as a page saved before; not saved again",
+      "context": "browser-download-page-state",
+      "files": [
+        "screen/format.ts"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): tooltip of the page state 'Repeated'."
+    },
+    {
       "key": "The session log could not be loaded.",
       "text": "The session log could not be loaded.",
       "files": [
@@ -510,12 +1562,71 @@
       "hint": "Browser admin screen (maintenance view of the browser sessions AI agents run in a headless browser renderer): empty text of the session log."
     },
     {
+      "key": "The type the source claimed__browser-download-file",
+      "text": "The type the source claimed",
+      "context": "browser-download-file",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): tooltip of the second file type shown when the server's claimed type differs from the real one."
+    },
+    {
+      "key": "The virus scan found something; the file stays locked__browser-download-file-state",
+      "text": "The virus scan found something; the file stays locked",
+      "context": "browser-download-file-state",
+      "files": [
+        "screen/format.ts"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): tooltip of the file state 'Quarantined'."
+    },
+    {
+      "key": "The worker takes the pages and files slice by slice__browser-download-state",
+      "text": "The worker takes the pages and files slice by slice",
+      "context": "browser-download-state",
+      "files": [
+        "screen/format.ts"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): tooltip of the state 'Running' of a job."
+    },
+    {
+      "key": "They are in the drive and open only after the scan; the list below shows the result of each file.",
+      "text": "They are in the drive and open only after the scan; the list below shows the result of each file.",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): callout text about files still waiting for the virus scan."
+    },
+    {
       "key": "This browser session was not found.",
       "text": "This browser session was not found.",
       "files": [
         "screen/BrowserSessionDetailScreen.tsx"
       ],
       "hint": "Browser admin screen (maintenance view of the browser sessions AI agents run in a headless browser renderer): error callout title on the detail page for an unknown session."
+    },
+    {
+      "key": "This download was not found.",
+      "text": "This download was not found.",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): error title when a job id is unknown or not readable."
+    },
+    {
+      "key": "This job has no files yet.",
+      "text": "This job has no files yet.",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): empty list text of a job's file list."
+    },
+    {
+      "key": "This job has no pages.",
+      "text": "This job has no pages.",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): empty list text of a job's page list."
     },
     {
       "key": "Title__browser-session",
@@ -525,6 +1636,76 @@
         "screen/BrowserSessionDetailScreen.tsx"
       ],
       "hint": "Browser admin screen (maintenance view of the browser sessions AI agents run in a headless browser renderer): field label: the title of the web page open in the session."
+    },
+    {
+      "key": "Tool__browser-download",
+      "text": "Tool",
+      "context": "browser-download",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): field label: the name of the agent tool that started the job."
+    },
+    {
+      "key": "Transferring__browser-download-file-state",
+      "text": "Transferring",
+      "context": "browser-download-file-state",
+      "files": [
+        "screen/format.ts"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): state badge of a file being written into the drive."
+    },
+    {
+      "key": "Type__browser-download-file",
+      "text": "Type",
+      "context": "browser-download-file",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): column label: the file type (MIME type) read from the bytes."
+    },
+    {
+      "key": "URLs__browser-download-parameters",
+      "text": "URLs",
+      "context": "browser-download-parameters",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): parameter label: the URLs the agent asked for."
+    },
+    {
+      "key": "Waiting__browser-download-file-state",
+      "text": "Waiting",
+      "context": "browser-download-file-state",
+      "files": [
+        "screen/format.ts"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): state badge of a file not transferred yet."
+    },
+    {
+      "key": "Waiting__browser-download-page-state",
+      "text": "Waiting",
+      "context": "browser-download-page-state",
+      "files": [
+        "screen/format.ts"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): state badge of a page not opened yet."
+    },
+    {
+      "key": "What is stored stays. Resume continues where the job stood.",
+      "text": "What is stored stays. Resume continues where the job stood.",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): callout text of a stopped job without a recorded reason."
+    },
+    {
+      "key": "and %count% more",
+      "text": "and %count% more",
+      "files": [
+        "screen/BrowserDownloadDetailScreen.tsx"
+      ],
+      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): after a shortened URL list; %count% = number of URLs not shown, keep the placeholder."
     }
   ]
 }

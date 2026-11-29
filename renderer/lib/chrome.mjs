@@ -2,32 +2,9 @@
 // renders and the sessions of the same process. Contexts isolate the jobs from each other.
 import { chromium } from 'patchright';
 
-export const LOCALE = 'de-DE';
-export const TIMEZONE = 'Europe/Berlin';
+import { chromeArguments, LOCALE, TIMEZONE } from './chrome-arguments.mjs';
 
-/**
- * Chrome's flags. Site isolation is switched off on purpose: the address guard and the submission rule intercept
- * requests per page target (CDP Fetch), and with site isolation a cross-site iframe runs in its own renderer process
- * whose subresources and redirect hops that interceptor never sees. In one process per page every request of every
- * frame, worker and redirect hop passes the guard. The browser holds no data, logins or secrets, so the isolation
- * between sites inside one context protects nothing here.
- *
- * @param {{noSandbox: boolean}} options
- * @returns {string[]}
- */
-export const chromeArguments = ({ noSandbox }) => {
-  const args = [
-    `--lang=${LOCALE}`,
-    '--window-size=1920,1080',
-    '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
-    '--webrtc-ip-handling-policy=disable_non_proxied_udp',
-    '--disable-quic',
-    '--disable-site-isolation-trials',
-    '--disable-features=IsolateOrigins,site-per-process',
-  ];
-  if (noSandbox) args.push('--no-sandbox');
-  return args;
-};
+export { chromeArguments, LOCALE, TIMEZONE };
 
 /**
  * @param {{noSandbox: boolean, headless?: boolean}} options headless only for local runs without a display

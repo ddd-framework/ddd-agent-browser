@@ -6,9 +6,28 @@ namespace DDD\Domain\AI\Entities\Browser\Files;
 
 use DDD\Domain\Base\Entities\ValueObject;
 
-/** What the host's file sink stored: the path the agent can use, or why it refused */
+/**
+ * What the host's file sink stored: the path the agent can use, or why it did not. A download's file is `stored`, a
+ * `duplicate` of bytes the folder holds already (the path of that file), `scanPending` (stored, the malware scan has
+ * not decided yet: locked until it is clean), `locked` (stored, too large for the malware scan: unreadable until a
+ * scan with a higher limit releases it), `quarantined` (a virus find: kept unreadable) or `failed`; a refusal of the older export path is `refused`.
+ */
 class BrowserStoredFile extends ValueObject
 {
+    public const string STATE_STORED = 'stored';
+    public const string STATE_DUPLICATE = 'duplicate';
+    public const string STATE_SCAN_PENDING = 'scanPending';
+    public const string STATE_LOCKED = 'locked';
+    public const string STATE_QUARANTINED = 'quarantined';
+    public const string STATE_FAILED = 'failed';
+    public const string STATE_REFUSED = 'refused';
+
+    /** @var string|null One of the STATE_ constants; null on a sink that does not set it (stored when `path` is set) */
+    public ?string $state = null;
+
+    /** @var string|null SHA-256 hex of the stored bytes */
+    public ?string $sha256 = null;
+
     /** @var string|null The path in the workspace (or the host's own reference); null when refused */
     public ?string $path = null;
 
@@ -24,10 +43,16 @@ class BrowserStoredFile extends ValueObject
         return $this->path !== null && $this->refusalReason === null;
     }
 
-    public static function refused(string $refusalReason): static
+    public function getState(): string
+    {
+        return $this->state ?? ($this->isStored() ? self::STATE_STORED : self::STATE_REFUSED);
+    }
+
+    public static function refused(string $refusalReason, string $state = self::STATE_REFUSED): static
     {
         $browserStoredFile = new static();
         $browserStoredFile->refusalReason = $refusalReason;
+        $browserStoredFile->state = $state;
         return $browserStoredFile;
     }
 

@@ -26,6 +26,8 @@ class BrowserSessionRequest extends ValueObject
     public ?string $url = null;
     public ?bool $newTab = null;
     public ?string $cookieBanners = null;
+    /** @var string|null `desktop` or `mobile`: a navigation that opens a session */
+    public ?string $device = null;
 
     // snapshot
     public ?string $mode = null;
@@ -54,12 +56,21 @@ class BrowserSessionRequest extends ValueObject
     // tabs (`list`, `open`, `select`, `close`)
     public ?string $tabAction = null;
 
-    // analyse (`design`, `inspect`, `assets`)
+    // analyse (`design`, `inspect`, `assets`, `capture`)
     public ?string $analysisName = null;
     /** @var string[]|null CSS properties `inspect` reports */
     public ?array $properties = null;
     /** @var string[]|null Asset kinds `assets` fetches */
     public ?array $kinds = null;
+    /** @var string[]|null Parts `capture` collects (`text`, `html`, `images`, `screenshots`, `logo`, `stylesheets`, `fonts`, `media`, `all`) */
+    public ?array $parts = null;
+    /** @var string|null `capture`: `content` or `all` pictures */
+    public ?string $images = null;
+
+    // files
+    public ?string $captureId = null;
+    /** @var string[]|null File ids of the capture */
+    public ?array $fileIds = null;
 
     // log
     public ?int $since = null;
@@ -93,6 +104,7 @@ class BrowserSessionRequest extends ValueObject
             'url' => $this->url,
             'newTab' => $this->newTab,
             'cookieBanners' => $this->cookieBanners,
+            'device' => $this->device,
             'mode' => $this->mode,
             'ref' => $this->ref,
             'find' => $this->find,
@@ -112,6 +124,10 @@ class BrowserSessionRequest extends ValueObject
             'quality' => $this->quality,
             'properties' => $this->properties,
             'kinds' => $this->kinds,
+            'parts' => $this->parts,
+            'images' => $this->images,
+            'captureId' => $this->captureId,
+            'fileIds' => $this->fileIds,
             'since' => $this->since,
         ];
         // the contract names the act's and the tabs' verb `action`, the analysis `name`

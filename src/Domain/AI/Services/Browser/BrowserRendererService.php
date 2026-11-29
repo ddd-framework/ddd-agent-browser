@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace DDD\Domain\AI\Services\Browser;
 
+use DDD\Domain\AI\Entities\Browser\Files\BrowserFetchedFile;
+use DDD\Domain\AI\Entities\Browser\Files\BrowserFetchStreamWriter;
 use DDD\Domain\AI\Entities\Browser\Renderer\BrowserRendererContract;
 use DDD\Domain\AI\Entities\Browser\Renderer\BrowserRendererDeploymentCheck;
 use DDD\Domain\AI\Entities\Browser\Renderer\BrowserRendererDeploymentChecks;
@@ -14,6 +16,7 @@ use DDD\Domain\AI\Repo\Argus\Browser\Pages\ArgusBrowserPageScreenshot;
 use DDD\Domain\AI\Repo\Argus\Browser\Renderer\ArgusBrowserRendererHealth;
 use DDD\Domain\AI\Repo\Argus\Browser\Sessions\ArgusBrowserSessionAnswer;
 use DDD\Infrastructure\Http\PublicUrlGuard;
+use DDD\Infrastructure\Cache\Cache;
 use DDD\Infrastructure\Libs\Config;
 use DDD\Infrastructure\Services\Service;
 
@@ -92,9 +95,163 @@ class BrowserRendererService extends Service
             $browserSessionRequest,
             $sessionBaseUrl,
             $this->getCallerToken(),
-            max(5, (int)(Config::get('AI.Browser.renderer.sessionActionTimeoutSeconds') ?? static::DEFAULT_SESSION_ACTION_TIMEOUT_SECONDS))
+            $this->findSessionActionTimeoutSeconds($browserSessionRequest)
         );
         return $argusBrowserSessionAnswer;
+    }
+
+    /**
+     * How long PHP waits for a session action: a page capture and a files packet above the renderer's own deadlines
+     * (180 s and 60 s), every other action the configured time.
+     */
+    public function findSessionActionTimeoutSeconds(BrowserSessionRequest $browserSessionRequest): int
+    {
+        $configuredSeconds = max(5, (int)(Config::get('AI.Browser.renderer.sessionActionTimeoutSeconds') ?? static::DEFAULT_SESSION_ACTION_TIMEOUT_SECONDS));
+        if ($browserSessionRequest->action === BrowserRendererContract::SESSION_ACTION_ANALYSE && $browserSessionRequest->analysisName === BrowserRendererContract::ANALYSIS_CAPTURE) {
+            return max($configuredSeconds, static::CAPTURE_TIMEOUT_SECONDS);
+        }
+        if ($browserSessionRequest->action === BrowserRendererContract::SESSION_ACTION_FILES) {
+            return max($configuredSeconds, static::FILES_TIMEOUT_SECONDS);
+        }
+        return $configuredSeconds;
+    }
+
+    /** @var int Seconds PHP waits for a files packet: above the renderer's deadline (60 s) */
+    public const int FILES_TIMEOUT_SECONDS = 70;
+
+    /** @var int Seconds PHP waits for a page capture: above the renderer's deadline (180 s) */
+    public const int CAPTURE_TIMEOUT_SECONDS = 190;
+
+    /** @var array<string, string[]> The features of each deployment, per process (probed once) */
+    protected array $featuresByBaseUrl = [];
+
+    /**
+     * The features the sessions deployment names in `/healthz` (`pageCapture`, `fileFetch`), probed once per process and
+     * shared for ten minutes; empty when no deployment is configured or it does not answer.
+     * @return string[]
+     */
+    public function getSessionFeatures(): array
+    {
+        $sessionBaseUrl = $this->getSessionBaseUrl();
+        if ($sessionBaseUrl === null) {
+            return [];
+        }
+        if (array_key_exists($sessionBaseUrl, $this->featuresByBaseUrl)) {
+            return $this->featuresByBaseUrl[$sessionBaseUrl];
+        }
+        // shared for ten minutes (APCu): offering a tool must not cost a renderer call per request
+        $cache = Cache::instance(Cache::CACHE_GROUP_APC);
+        $cacheKey = 'browser.renderer.features.' . hash('sha256', $sessionBaseUrl);
+        $cachedFeatures = $cache->get($cacheKey);
+        if (is_array($cachedFeatures)) {
+            $this->featuresByBaseUrl[$sessionBaseUrl] = $cachedFeatures;
+            return $cachedFeatures;
+        }
+        $browserRendererHealth = $this->probeHealth($sessionBaseUrl);
+        if ($browserRendererHealth->httpStatusCode === null) {
+            return [];
+        }
+        $this->featuresByBaseUrl[$sessionBaseUrl] = $browserRendererHealth->features;
+        $cache->set($cacheKey, $browserRendererHealth->features, Cache::CACHE_TTL_TEN_MINUTES);
+        return $browserRendererHealth->features;
+    }
+
+    public function hasSessionFeature(string $feature): bool
+    {
+        return in_array($feature, $this->getSessionFeatures(), true);
+    }
+
+    /**
+     * Streams one public URL through the renderer's `POST /browser/fetch` into a local file, from `$offset` on (the
+     * file is appended to; at offset 0 it is written anew). Memory stays constant: the bytes go straight to the file.
+     * A host that is not public is answered `BLOCKED` without a call; the renderer checks every hop again.
+     * @param string $url
+     * @param int $offset bytes the file holds already
+     * @param string $targetPath the local file
+     * @param int $maxSeconds the longest this call may take (the time slice); the next call continues at the new offset
+     * @param int $idleSeconds a stream without progress for this long stops
+     * @param string|null $referer the page the file was found on
+     * @return BrowserFetchedFile
+     */
+    public function fetchToFile(string $url, int $offset, string $targetPath, int $maxSeconds, int $idleSeconds, ?string $referer = null): BrowserFetchedFile
+    {
+        $browserFetchedFile = new BrowserFetchedFile();
+        $browserFetchedFile->url = $url;
+        $browserFetchedFile->offset = $offset;
+        $baseUrl = $this->getSessionBaseUrl() ?? $this->getBaseUrl();
+        if ($baseUrl === null) {
+            $browserFetchedFile->reason = BrowserFetchedFile::REASON_TRANSPORT_FAILED;
+            $browserFetchedFile->interruption = 'no browser renderer is configured (AI.Browser.renderer)';
+            return $browserFetchedFile;
+        }
+        if (!$this->isPublicHttpUrl($url)) {
+            $browserFetchedFile->reason = BrowserRendererContract::REASON_BLOCKED;
+            return $browserFetchedFile;
+        }
+        $fileHandle = fopen($targetPath, $offset > 0 ? 'ab' : 'wb');
+        if ($fileHandle === false) {
+            $browserFetchedFile->reason = BrowserFetchedFile::REASON_TRANSPORT_FAILED;
+            $browserFetchedFile->interruption = 'the local file could not be opened';
+            return $browserFetchedFile;
+        }
+        $curlHandle = curl_init(rtrim($baseUrl, '/') . BrowserRendererContract::ROUTE_FETCH);
+        $requestHeaders = ['Content-Type: application/json', 'Accept: application/octet-stream, application/json'];
+        $callerToken = $this->getCallerToken();
+        if ($callerToken !== null) {
+            $requestHeaders[] = BrowserRendererContract::TOKEN_HEADER . ': ' . $callerToken;
+        }
+        $requestBody = ['url' => $url, 'offset' => $offset];
+        if ($referer !== null && preg_match('~^https?://~i', $referer) === 1) {
+            $requestBody['referer'] = mb_substr($referer, 0, 2048);
+        }
+        $streamHeaderCollector = new BrowserFetchStreamWriter($fileHandle);
+        curl_setopt_array($curlHandle, [
+            CURLOPT_POST => true,
+            CURLOPT_POSTFIELDS => json_encode($requestBody, JSON_UNESCAPED_SLASHES),
+            CURLOPT_HTTPHEADER => $requestHeaders,
+            CURLOPT_CONNECTTIMEOUT => 10,
+            CURLOPT_TIMEOUT => max(5, $maxSeconds),
+            CURLOPT_LOW_SPEED_LIMIT => 1,
+            CURLOPT_LOW_SPEED_TIME => max(5, $idleSeconds),
+            CURLOPT_HEADERFUNCTION => [$streamHeaderCollector, 'collectHeader'],
+            CURLOPT_WRITEFUNCTION => [$streamHeaderCollector, 'writeChunk'],
+        ]);
+        $curlSucceeded = curl_exec($curlHandle) !== false;
+        $curlError = curl_error($curlHandle);
+        $httpStatusCode = (int)curl_getinfo($curlHandle, CURLINFO_RESPONSE_CODE);
+        curl_close($curlHandle);
+        fclose($fileHandle);
+        $responseHeaders = $streamHeaderCollector->headers;
+        $jsonBody = $streamHeaderCollector->jsonBody;
+        $browserFetchedFile->bytesWritten = $streamHeaderCollector->bytesWritten;
+        if (($responseHeaders[strtolower(BrowserRendererContract::FETCH_HEADER_REASON)] ?? null) === BrowserRendererContract::REASON_OK) {
+            $browserFetchedFile->reason = BrowserRendererContract::REASON_OK;
+            $browserFetchedFile->finalUrl = rawurldecode((string)($responseHeaders[strtolower(BrowserRendererContract::FETCH_HEADER_FINAL_URL)] ?? $url));
+            $browserFetchedFile->statusCode = is_numeric($responseHeaders[strtolower(BrowserRendererContract::FETCH_HEADER_STATUS)] ?? null) ? (int)$responseHeaders[strtolower(BrowserRendererContract::FETCH_HEADER_STATUS)] : null;
+            $claimedContentType = trim((string)($responseHeaders[strtolower(BrowserRendererContract::FETCH_HEADER_CONTENT_TYPE)] ?? ''));
+            $browserFetchedFile->claimedContentType = $claimedContentType !== '' ? $claimedContentType : null;
+            $totalSize = $responseHeaders[strtolower(BrowserRendererContract::FETCH_HEADER_TOTAL_SIZE)] ?? null;
+            $browserFetchedFile->totalSize = is_numeric($totalSize) ? (int)$totalSize : null;
+            $receivedTo = $offset + $browserFetchedFile->bytesWritten;
+            $browserFetchedFile->isComplete = $curlSucceeded && ($browserFetchedFile->totalSize === null || $receivedTo >= $browserFetchedFile->totalSize);
+            if (!$browserFetchedFile->isComplete) {
+                $browserFetchedFile->interruption = $curlError !== '' ? $curlError : 'the stream ended before the announced size';
+            }
+            return $browserFetchedFile;
+        }
+        // not a stream: the renderer's JSON outcome, or a fault of the renderer itself
+        $decodedBody = json_decode($jsonBody);
+        if (is_object($decodedBody) && is_object($decodedBody->data ?? null) && is_string($decodedBody->data->reason ?? null)) {
+            $browserFetchedFile->reason = $decodedBody->data->reason;
+            $browserFetchedFile->finalUrl = is_string($decodedBody->data->finalUrl ?? null) ? $decodedBody->data->finalUrl : null;
+            $browserFetchedFile->statusCode = is_numeric($decodedBody->data->statusCode ?? null) ? (int)$decodedBody->data->statusCode : null;
+            return $browserFetchedFile;
+        }
+        $browserFetchedFile->reason = BrowserFetchedFile::REASON_TRANSPORT_FAILED;
+        $browserFetchedFile->interruption = $curlError !== ''
+            ? $curlError
+            : 'renderer HTTP ' . $httpStatusCode . (is_object($decodedBody) && is_scalar($decodedBody->error ?? null) ? ': ' . $decodedBody->error : '');
+        return $browserFetchedFile;
     }
 
     /**

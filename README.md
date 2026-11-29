@@ -126,7 +126,8 @@ endpoint when the source throws.
 |---|---|
 | `agent.web.pages` (`Agent.Web.Pages`) | `getWebPageAsScreenshot` |
 | `agent.web.browser` (`Agent.Web.Browser`) | `browserNavigate`, `browserSnapshot`, `browserClick`, `browserType`, `browserSelectOption`, `browserPressKey`, `browserScroll`, `browserScreenshot`, `browserTabs`, `browserClose` |
-| `agent.web.browserDesign` (`Agent.Web.BrowserDesign`) | `browserExtractDesign`, `browserInspect`, `browserExportAssets` |
+| `agent.web.browserDesign` (`Agent.Web.BrowserDesign`) | `browserExtractDesign`, `browserInspect` |
+| `agent.web.browserDesign.assets` (`Agent.Web.BrowserDesign`, only beside a file sink) | `browserExportAssets` |
 
 Every tool returns untrusted content (page strings inside untrusted marks) and is a READ for the platform
 (`browserExportAssets` writes the workspace).

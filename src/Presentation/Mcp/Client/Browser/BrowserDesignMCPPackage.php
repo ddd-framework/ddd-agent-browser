@@ -23,16 +23,15 @@ use DDD\Domain\AI\Services\Browser\Agents\BrowserAgentSessionsService;
 use DDD\Domain\AI\Services\Browser\BrowserFileSinksService;
 use DDD\Domain\AI\Services\Browser\BrowserSessionsService;
 use DDD\Infrastructure\Exceptions\BadRequestException;
-use DDD\Infrastructure\Libs\Config;
-use DDD\Presentation\Mcp\Client\Browser\Dtos\BrowserExportAssetsRequestDto;
 use DDD\Presentation\Mcp\Client\Browser\Dtos\BrowserExtractDesignRequestDto;
 use DDD\Presentation\Mcp\Client\Browser\Dtos\BrowserInspectRequestDto;
 use DDD\Presentation\Mcp\Client\Browser\Dtos\BrowserMcpResponseDto;
 
 /**
  * The design of the session's current page (so the banner is gone and the right page is open): design tokens as a
- * summary and as `design-tokens.json`, the computed styles of one element with the CSS rules behind them, and files of
- * the page (stylesheets, logo, screenshots, fonts) through the host's file sink. Analyses are fixed scripts of the
+ * summary and as `design-tokens.json` (with a file sink), the computed styles of one element with the CSS rules behind
+ * them. The files of the page (stylesheets, logo, screenshots, fonts) are the package {@see BrowserDesignAssetsMCPPackage},
+ * offered only with a file sink; a host binds both to the skill `Agent.Web.BrowserDesign`. Analyses are fixed scripts of the
  * renderer, addressed by name; the model never sends code.
  */
 #[MCPRequiresAccountRights(BrowserAccountRights::USE_BROWSER)]
@@ -40,9 +39,10 @@ class BrowserDesignMCPPackage extends MCPPackage
 {
     public static ?string $name = 'agent.web.browserDesign';
 
-    public static ?string $description = 'Design of the browser session\'s page: browserExtractDesign (colours, fonts, scales, components, logo; design-tokens.json), browserInspect (computed styles and their CSS rules), browserExportAssets (stylesheets, logo, screenshots, fonts into the workspace).';
+    public static ?string $description = 'Design of the browser session\'s page: browserExtractDesign (colours, fonts, scales, components, logo; design-tokens.json), browserInspect (computed styles and their CSS rules).';
 
-    public const array ASSET_KINDS = ['stylesheets', 'logo', 'screenshots', 'fonts'];
+    /** @deprecated the export moved to {@see BrowserDesignAssetsMCPPackage::ASSET_KINDS} */
+    public const array ASSET_KINDS = BrowserDesignAssetsMCPPackage::ASSET_KINDS;
 
     public const string DESIGN_TOKENS_FILE_NAME = 'design-tokens.json';
 
@@ -155,85 +155,5 @@ class BrowserDesignMCPPackage extends MCPPackage
         return BrowserMcpResponseDto::withText(
             'Element ' . trim($requestDto->ref) . ':' . "\n" . $browserAgentAnswersService->wrapPageText((string)($browserSessionAnswer->analysisSummary ?? 'The renderer returned no summary.'))
         );
-    }
-
-    /**
-     * Files of the session's current page into the workspace, through the host's file sink (type read from the bytes,
-     * nothing executable, malware scan): `stylesheets` (resolved), `logo` (SVG without scripts, plus PNG),
-     * `screenshots`, `fonts` (only when the operator asked; say that their licence rarely allows reuse). A foreign logo
-     * is fine in an internal pitch, never in something published: say so when you place one.
-     *
-     * @example {"kinds": ["logo", "stylesheets"]}
-     */
-    #[MCPTool]
-    #[MCPToolEffect(MCPToolEffect::WORKSPACE)]
-    #[MCPToolReturnsUntrustedContent('files of a third-party web page')]
-    #[MCPToolRefreshesState('the export reads the page as it is now')]
-    #[MCPToolExecutionTimeout(90, 'the renderer fetches up to 20 files (≤ 25 MB each)')]
-    #[MCPToolSummary('Save files of the session\'s page into the workspace via the file sink: stylesheets, logo, screenshots, fonts (fonts only on request; licence note).')]
-    public function browserExportAssets(
-        BrowserExportAssetsRequestDto $requestDto,
-        BrowserAgentSessionsService $browserAgentSessionsService,
-        BrowserFileSinksService $browserFileSinksService,
-        BrowserSessionsService $browserSessionsService,
-        BrowserAgentAnswersService $browserAgentAnswersService,
-        AgentToolCallProvenance $callProvenance
-    ): BrowserMcpResponseDto {
-        $browserAgentSessionsService->requireInteractiveBrowsing();
-        if (!$browserFileSinksService->hasFileSink()) {
-            throw new BadRequestException('No file sink is set up on this platform: files of a page cannot be saved. Describe the assets instead.');
-        }
-        $kinds = array_values(array_intersect(static::ASSET_KINDS, array_map('strval', $requestDto->kinds)));
-        if ($kinds === []) {
-            throw new BadRequestException('`kinds` lists at least one of: ' . implode(', ', static::ASSET_KINDS) . '.');
-        }
-        $browserSession = $browserAgentSessionsService->findSessionOfCall($callProvenance, false);
-        $browserSessionRequest = BrowserSessionRequest::forAction(BrowserRendererContract::SESSION_ACTION_ANALYSE, $browserSession->sessionKey);
-        $browserSessionRequest->analysisName = 'assets';
-        $browserSessionRequest->kinds = $kinds;
-        $browserSessionAnswer = $browserAgentSessionsService->runAction($browserSession, $browserSessionRequest, __FUNCTION__);
-        $refusalText = $browserAgentAnswersService->buildRefusalText($browserSessionAnswer);
-        if ($refusalText !== null) {
-            throw new BadRequestException($refusalText);
-        }
-        $maxAssets = max(1, (int)(Config::get('AI.Browser.files.maxAssetsPerExport') ?? 20));
-        $maxFileBytes = max(1, (int)(Config::get('AI.Browser.files.maxFileBytes') ?? 26214400));
-        $fileSinkContext = $browserAgentSessionsService->buildFileSinkContext($callProvenance, __FUNCTION__);
-        $lines = [];
-        $storedCount = 0;
-        foreach ($browserSessionAnswer->assetFiles?->getElements() ?? [] as $browserAssetFile) {
-            if ($storedCount >= $maxAssets) {
-                $lines[] = '- more files were left out (at most ' . $maxAssets . ' per call)';
-                break;
-            }
-            $bytes = base64_decode((string)$browserAssetFile->content, true);
-            if ($bytes === false || $bytes === '' || strlen($bytes) > $maxFileBytes) {
-                $lines[] = '- ' . ($browserAssetFile->name ?? 'a file') . ': not saved (empty, unreadable or larger than ' . intdiv($maxFileBytes, 1048576) . ' MB)';
-                continue;
-            }
-            $browserFileToStore = new BrowserFileToStore();
-            $browserFileToStore->kind = $browserAssetFile->kind;
-            $browserFileToStore->sourceUrl = $browserAssetFile->sourceUrl;
-            $browserFileToStore->pageUrl = $browserSession->currentUrl;
-            $browserFileToStore->contentType = $browserFileSinksService->detectContentType($bytes, $browserAssetFile->mimeType);
-            // the renderer's names (logo.png, stylesheet-01-main.css, …) are kept: design-tokens.json refers to them
-            $browserFileToStore->fileName = $browserFileSinksService->sanitizeFileName($browserAssetFile->name, ($browserAssetFile->kind ?? 'asset') . '-' . ($storedCount + 1));
-            $browserFileToStore->targetFolder = $browserFileSinksService->buildWebFolder($browserSession->currentUrl);
-            $browserFileToStore->setBytes($bytes);
-            $browserStoredFile = $browserFileSinksService->storeFile($browserFileToStore, $fileSinkContext);
-            if (!$browserStoredFile->isStored()) {
-                $lines[] = '- ' . $browserFileToStore->fileName . ': refused (' . $browserStoredFile->refusalReason . ')';
-                continue;
-            }
-            $storedCount++;
-            $lines[] = '- ' . $browserStoredFile->path . ' · ' . ($browserStoredFile->contentType ?? $browserFileToStore->contentType) . ' · '
-                . number_format(($browserStoredFile->sizeBytes ?? strlen($bytes)) / 1024, 1) . ' KB · untrusted · from ' . $browserAssetFile->sourceUrl;
-            $browserSessionsService->recordEvent($browserSession, BrowserSessionEvent::EVENT_ASSET_STORED, __FUNCTION__, $browserAssetFile->sourceUrl, (string)$browserStoredFile->path);
-        }
-        if ($lines === []) {
-            return BrowserMcpResponseDto::withText('The page offers no files of the kinds ' . implode(', ', $kinds) . '.');
-        }
-        $notes = in_array('fonts', $kinds, true) ? ["\nFonts are licensed for their website: name them and use a free font in your own documents."] : [];
-        return BrowserMcpResponseDto::withText('Saved ' . $storedCount . ' file(s) of ' . ($browserSession->currentUrl ?? 'the page') . ":\n" . implode("\n", $lines) . implode('', $notes));
     }
 }

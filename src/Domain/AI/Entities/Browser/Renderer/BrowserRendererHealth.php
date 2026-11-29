@@ -21,6 +21,9 @@ class BrowserRendererHealth extends ValueObject
     /** @var string|null `stateless`, `session` or `all`: session routes exist only in `session` and `all` */
     public ?string $role = null;
 
+    /** @var string[] What the renderer serves beyond the base contract (`pageCapture`, `fileFetch`) */
+    public array $features = [];
+
     /** @var int|null The HTTP status of the answer; null when nothing answered */
     public ?int $httpStatusCode = null;
 
@@ -30,6 +33,11 @@ class BrowserRendererHealth extends ValueObject
     public function isReady(): bool
     {
         return $this->status === 'ok' && $this->httpStatusCode === 200;
+    }
+
+    public function hasFeature(string $feature): bool
+    {
+        return in_array($feature, $this->features, true);
     }
 
     public function servesSessions(): bool

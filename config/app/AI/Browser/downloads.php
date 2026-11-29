@@ -1,0 +1,31 @@
+<?php
+
+declare(strict_types=1);
+
+/**
+ * Browser module: download jobs (pages, sites and files into the own drive of the agent space). Technical settings
+ * only: there is no limit on pages, files, bytes or days. What the drive limits (its quota, its largest file) stands as
+ * the reason at the file; the job goes on.
+ *
+ * A config file replaces the module's default file as a whole: keep every key.
+ */
+return [
+    // seconds a tool call works on its job itself before the worker takes over (the answer then names the job)
+    'inlineBudgetSeconds' => 40,
+    // seconds one worker run works before it queues the job again (no worker is bound for long)
+    'workerSliceSeconds' => 240,
+    // store rate a tool call assumes for the drive (bytes per second, conservative): inside the inline budget a fetched
+    // file is only stored when it fits the rest of it; a larger one goes to the worker (the tool call never runs into
+    // its own time limit)
+    'inlineStoreBytesPerSecond' => 2000000,
+    // seconds without progress after which a running job is STALLED (resumable with `resume`)
+    'stallTimeoutSeconds' => 1800,
+    // file ids one `files` call asks for (the renderer answers at most 8 MB per packet and names the rest)
+    'packetFileIds' => 200,
+    // seconds one stream may wait without a byte before it stops (it continues at its offset)
+    'fileTimeoutSeconds' => 60,
+    // seconds a worker waits before it tries again when the renderer has no free session (BUSY)
+    'busyRetrySeconds' => 30,
+    // characters of one tool answer
+    'maxAnswerCharacters' => 6000,
+];

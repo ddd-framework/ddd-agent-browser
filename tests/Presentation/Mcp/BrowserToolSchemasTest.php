@@ -8,6 +8,8 @@ use DDD\Domain\AI\Entities\MCPPackages\MCPTool;
 use DDD\Domain\AI\Entities\MCPPackages\MCPToolEffect;
 use DDD\Domain\AI\Entities\MCPPackages\MCPToolReturnsUntrustedContent;
 use DDD\Domain\AI\Entities\MCPPackages\ToolDefinitions;
+use DDD\Presentation\Mcp\Client\Browser\AgentWebDownloadsMCPPackage;
+use DDD\Presentation\Mcp\Client\Browser\BrowserDesignAssetsMCPPackage;
 use DDD\Presentation\Mcp\Client\Browser\BrowserDesignMCPPackage;
 use DDD\Presentation\Mcp\Client\Browser\BrowserPagesMCPPackage;
 use DDD\Presentation\Mcp\Client\Browser\AgentWebBrowserMCPPackage;
@@ -24,12 +26,15 @@ class BrowserToolSchemasTest extends TestCase
     protected const int MAX_SCHEMA_TOKENS = 900;
 
     /** @var string[] The packages of the module */
-    protected const array PACKAGE_CLASSES = [AgentWebBrowserMCPPackage::class, BrowserDesignMCPPackage::class, BrowserPagesMCPPackage::class];
+    protected const array PACKAGE_CLASSES = [
+        AgentWebBrowserMCPPackage::class, BrowserDesignMCPPackage::class, BrowserDesignAssetsMCPPackage::class, BrowserPagesMCPPackage::class,
+        AgentWebDownloadsMCPPackage::class,
+    ];
 
     public function testEveryToolBuildsAValidCompactSchema(): void
     {
         $toolNames = $this->findToolNames();
-        self::assertCount(14, $toolNames);
+        self::assertCount(18, $toolNames);
         $toolDefinitions = ToolDefinitions::forPackages(static::PACKAGE_CLASSES);
         foreach ($toolNames as $toolName) {
             $toolDefinition = $toolDefinitions->getByName($toolName);
@@ -39,7 +44,7 @@ class BrowserToolSchemasTest extends TestCase
             self::assertSame($toolName, $wireSchema['function']['name']);
             self::assertSame('object', $wireSchema['function']['parameters']['type'] ?? null, $toolName);
             $properties = (array)($wireSchema['function']['parameters']['properties'] ?? []);
-            foreach (['agentToolCallProvenance', 'callProvenance', 'browserAgentSessionsService', 'browserAgentAnswersService', 'browserAgentPagesService'] as $hiddenName) {
+            foreach (['agentToolCallProvenance', 'callProvenance', 'browserAgentSessionsService', 'browserAgentAnswersService', 'browserAgentPagesService', 'browserDownloadsService', 'browserDownloadAnswersService'] as $hiddenName) {
                 self::assertArrayNotHasKey($hiddenName, $properties, $toolName . ' leaks ' . $hiddenName);
             }
             self::assertStringNotContainsString('array<', $schemaJson, $toolName . ' carries generic array syntax');

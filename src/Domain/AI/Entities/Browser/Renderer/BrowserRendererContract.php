@@ -23,6 +23,9 @@ class BrowserRendererContract
     public const string ROUTE_SCREENSHOT = '/webPageRenderer/screenshot';
     public const string ROUTE_SESSION_PREFIX = '/browser/session/';
 
+    /** @var string One public URL as a byte stream (feature `fileFetch`): downloads */
+    public const string ROUTE_FETCH = '/browser/fetch';
+
     public const string SESSION_ACTION_OPEN = 'open';
     public const string SESSION_ACTION_NAVIGATE = 'navigate';
     public const string SESSION_ACTION_SNAPSHOT = 'snapshot';
@@ -31,14 +34,33 @@ class BrowserRendererContract
     public const string SESSION_ACTION_TABS = 'tabs';
     public const string SESSION_ACTION_ANALYSE = 'analyse';
     public const string SESSION_ACTION_LOG = 'log';
+    /** @var string The held bytes of a page capture (feature `pageCapture`) */
+    public const string SESSION_ACTION_FILES = 'files';
     public const string SESSION_ACTION_CLOSE = 'close';
 
     /** @var string[] Every session route segment */
     public const array SESSION_ACTIONS = [
         self::SESSION_ACTION_OPEN, self::SESSION_ACTION_NAVIGATE, self::SESSION_ACTION_SNAPSHOT, self::SESSION_ACTION_ACT,
-        self::SESSION_ACTION_SCREENSHOT, self::SESSION_ACTION_TABS, self::SESSION_ACTION_ANALYSE, self::SESSION_ACTION_LOG,
-        self::SESSION_ACTION_CLOSE,
+        self::SESSION_ACTION_SCREENSHOT, self::SESSION_ACTION_TABS, self::SESSION_ACTION_ANALYSE, self::SESSION_ACTION_FILES,
+        self::SESSION_ACTION_LOG, self::SESSION_ACTION_CLOSE,
     ];
+
+    /** @var string The analysis that answers a page as files for a download (without bytes) */
+    public const string ANALYSIS_CAPTURE = 'capture';
+
+    /** @var string `/healthz` features: the capture analysis and the files action */
+    public const string FEATURE_PAGE_CAPTURE = 'pageCapture';
+
+    /** @var string `/healthz` features: the stream route */
+    public const string FEATURE_FILE_FETCH = 'fileFetch';
+
+    /** @var string Response header of a stream: `OK` (every other outcome is JSON) */
+    public const string FETCH_HEADER_REASON = 'X-Fetch-Reason';
+    public const string FETCH_HEADER_FINAL_URL = 'X-Fetch-Final-Url';
+    public const string FETCH_HEADER_STATUS = 'X-Fetch-Status';
+    public const string FETCH_HEADER_CONTENT_TYPE = 'X-Fetch-Content-Type';
+    public const string FETCH_HEADER_OFFSET = 'X-Fetch-Offset';
+    public const string FETCH_HEADER_TOTAL_SIZE = 'X-Fetch-Total-Size';
 
     /** Header that carries the caller token (the renderer derives the caller class from it) */
     public const string TOKEN_HEADER = 'X-Render-Token';
@@ -72,6 +94,10 @@ class BrowserRendererContract
     public const string REASON_NO_PAGE = 'NO_PAGE';
     public const string REASON_UNSUPPORTED_FRAME = 'UNSUPPORTED_FRAME';
     public const string REASON_BUSY = 'BUSY';
+    /** @var string `files`: a newer capture replaced the asked one, or the session closed */
+    public const string REASON_CAPTURE_GONE = 'CAPTURE_GONE';
+    /** @var string A stream: the server answered an error status */
+    public const string REASON_HTTP_ERROR = 'HTTP_ERROR';
 
     /** @var string A ref of a snapshot: `e12`, or with a frame prefix `f3e12` */
     public const string REF_PATTERN = '/^(f\d+)?e\d+$/';

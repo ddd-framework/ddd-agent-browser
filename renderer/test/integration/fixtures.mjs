@@ -2,6 +2,56 @@
 // `other.test` (a second site). Requests that must never arrive (a private address after a redirect, a submission
 // that was not released) are recorded in `hits`, so a test can prove they did not happen.
 import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+
+/** The download sites of test/fixtures/build-download-sites.py, one folder per host name. */
+export const DOWNLOAD_SITE_FOLDERS = { 'shop.test': 'shop', 'kettenwerk.test': 'sponsor-a', 'sonnenrad.test': 'sponsor-b', 'pedalpost.test': 'sponsor-c' };
+
+const CONTENT_TYPES = {
+  '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg',
+  '.webp': 'image/webp', '.pdf': 'application/pdf', '.mp4': 'video/mp4', '.ttf': 'font/ttf', '.txt': 'text/plain', '.js': 'text/javascript',
+};
+
+/**
+ * A file of a built download site, with byte ranges (the large media file is fetched in parts).
+ *
+ * @returns {boolean} Whether the request was a download-site request
+ */
+const serveDownloadSite = ({ request, response, host, pathname, sitesFolder, privateHost, port }) => {
+  const folder = DOWNLOAD_SITE_FOLDERS[host];
+  if (!folder || !sitesFolder) return false;
+  if (pathname === '/weiter-intern/') {
+    response.writeHead(302, { Location: `http://${privateHost}:${port}/private-hit-download` });
+    response.end();
+    return true;
+  }
+  const root = path.join(sitesFolder, folder);
+  let file = path.normalize(path.join(root, decodeURIComponent(pathname)));
+  if (!file.startsWith(root)) {
+    response.writeHead(404);
+    response.end();
+    return true;
+  }
+  if (fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, 'index.html');
+  if (!fs.existsSync(file)) {
+    response.writeHead(404, { 'Content-Type': 'text/plain' });
+    response.end('not found');
+    return true;
+  }
+  const size = fs.statSync(file).size;
+  const type = CONTENT_TYPES[path.extname(file).toLowerCase()] ?? 'application/octet-stream';
+  const range = String(request.headers.range ?? '').match(/^bytes=(\d+)-$/);
+  if (range && Number(range[1]) < size) {
+    const start = Number(range[1]);
+    response.writeHead(206, { 'Content-Type': type, 'Content-Range': `bytes ${start}-${size - 1}/${size}`, 'Content-Length': size - start, 'Accept-Ranges': 'bytes' });
+    fs.createReadStream(file, { start }).pipe(response);
+    return true;
+  }
+  response.writeHead(200, { 'Content-Type': type, 'Content-Length': size, 'Accept-Ranges': 'bytes' });
+  fs.createReadStream(file).pipe(response);
+  return true;
+};
 
 const html = body => `<!doctype html><html lang="de"><head><meta charset="utf-8"><title>${body.title}</title>${body.head ?? ''}</head><body>${body.body}</body></html>`;
 
@@ -101,10 +151,10 @@ const pages = ({ port, privateHost }) => ({
 });
 
 /**
- * @param {{port?: number, privateHost: string}} options
+ * @param {{port?: number, privateHost: string, sitesFolder?: string|null}} options sitesFolder: the built download sites
  * @returns {Promise<{server: http.Server, port: number, hits: {host: string, method: string, path: string, body: string}[], setPrivateHost: (host: string) => void}>}
  */
-export const startFixtureServer = async ({ port = 0, privateHost = '127.0.0.1' } = {}) => {
+export const startFixtureServer = async ({ port = 0, privateHost = '127.0.0.1', sitesFolder = null } = {}) => {
   const hits = [];
   const state = { privateHost };
   const server = http.createServer((request, response) => {
@@ -114,6 +164,7 @@ export const startFixtureServer = async ({ port = 0, privateHost = '127.0.0.1' }
       const url = new URL(request.url ?? '/', 'http://fixture');
       const host = (request.headers.host ?? '').split(':')[0];
       hits.push({ host, method: request.method, path: url.pathname, query: url.search, body: Buffer.concat(chunks).toString('utf8') });
+      if (serveDownloadSite({ request, response, host, pathname: url.pathname, sitesFolder, privateHost: state.privateHost, port: server.address().port })) return;
       const route = pages({ port: server.address().port, privateHost: state.privateHost })[host]?.[url.pathname];
       if (!route) {
         response.writeHead(url.pathname.startsWith('/private-hit') ? 200 : 404, { 'Content-Type': 'text/plain' });

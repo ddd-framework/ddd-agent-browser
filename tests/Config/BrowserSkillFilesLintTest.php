@@ -23,7 +23,7 @@ class BrowserSkillFilesLintTest extends TestCase
         Config::addConfigDirectory($agentsPackageDirectory . '/config/app', true);
         $skillNames = (new AISkillSourcesService())->findDottedNamesInFolder($skillRootDirectory);
         sort($skillNames);
-        self::assertSame(['Agent.Web.Browser', 'Agent.Web.BrowserDesign', 'Agent.Web.Pages'], $skillNames, 'the lint sees the three skills');
+        self::assertSame(['Agent.Web.Browser', 'Agent.Web.BrowserDesign', 'Agent.Web.Downloads', 'Agent.Web.Pages'], $skillNames, 'the lint sees the four skills');
         $skillFileProblems = (new AISkillFilesLintService())->findSkillFileProblems([$skillRootDirectory]);
         self::assertSame([], $skillFileProblems);
     }

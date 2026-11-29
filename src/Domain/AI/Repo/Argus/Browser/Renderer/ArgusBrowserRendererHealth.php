@@ -57,6 +57,12 @@ class ArgusBrowserRendererHealth extends BrowserRendererHealth
         $this->contractVersion = is_scalar($callResponseData->contractVersion ?? null) ? (string)$callResponseData->contractVersion : null;
         $this->chromeVersion = is_scalar($callResponseData->chromeVersion ?? null) ? (string)$callResponseData->chromeVersion : null;
         $this->role = is_scalar($callResponseData->role ?? null) ? (string)$callResponseData->role : null;
+        $this->features = [];
+        foreach (is_array($callResponseData->features ?? null) ? $callResponseData->features : [] as $feature) {
+            if (is_string($feature) && $feature !== '') {
+                $this->features[] = $feature;
+            }
+        }
         $this->postProcessLoadResponse($callResponseData, true);
     }
 

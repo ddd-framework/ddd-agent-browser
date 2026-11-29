@@ -5,6 +5,20 @@ declare(strict_types=1);
 namespace DDD\Domain\AI\Entities\Browser\Sessions;
 
 use DDD\Domain\Base\Entities\ValueObject;
+use DDD\Domain\AI\Entities\Browser\Captures\BrowserCapture;
+use DDD\Domain\AI\Entities\Browser\Captures\BrowserCaptureFile;
+use DDD\Domain\AI\Entities\Browser\Captures\BrowserCaptureFiles;
+use DDD\Domain\AI\Entities\Browser\Captures\BrowserCaptureHeading;
+use DDD\Domain\AI\Entities\Browser\Captures\BrowserCaptureHeadings;
+use DDD\Domain\AI\Entities\Browser\Captures\BrowserCaptureLink;
+use DDD\Domain\AI\Entities\Browser\Captures\BrowserCaptureLinks;
+use DDD\Domain\AI\Entities\Browser\Captures\BrowserCaptureMetaTag;
+use DDD\Domain\AI\Entities\Browser\Captures\BrowserCaptureMetaTags;
+use DDD\Domain\AI\Entities\Browser\Captures\BrowserCapturePacketFile;
+use DDD\Domain\AI\Entities\Browser\Captures\BrowserCapturePacketFiles;
+use DDD\Domain\AI\Entities\Browser\Captures\BrowserCapturePage;
+use DDD\Domain\AI\Entities\Browser\Captures\BrowserCaptureSkippedFile;
+use DDD\Domain\AI\Entities\Browser\Captures\BrowserCaptureSkippedFiles;
 use DDD\Domain\AI\Entities\Browser\Renderer\BrowserRendererContract;
 use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserAssetFile;
 use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserAssetFiles;
@@ -111,9 +125,33 @@ class BrowserSessionAnswer extends ValueObject
     /** @var BrowserAssetFiles|null `analyse assets`: the fetched files */
     public ?BrowserAssetFiles $assetFiles = null;
 
+    /** @var BrowserCaptureSkippedFiles|null `analyse assets` and `capture`: the files the renderer left out, with the reason */
+    public ?BrowserCaptureSkippedFiles $skippedFiles = null;
+
+    /** @var string|null `analyse assets`: the renderer's note (the licence note of fonts) */
+    public ?string $analysisNote = null;
+
+    /** @var BrowserCapture|null `analyse capture`: the page and its files without bytes */
+    public ?BrowserCapture $capture = null;
+
+    /** @var BrowserCapturePacketFiles|null `files`: the bytes of this packet */
+    public ?BrowserCapturePacketFiles $packetFiles = null;
+
+    /** @var string[] `files`: the asked files the next call gets */
+    public array $remainingFileIds = [];
+
+    /** @var string[] `files`: asked files the renderer does not hold */
+    public array $missingFileIds = [];
+
     public function isRendererFault(): bool
     {
         return $this->httpStatusCode !== 200;
+    }
+
+    /** The renderer was not reached or did not answer (no HTTP status): nothing about the page is known */
+    public function isTransportFailure(): bool
+    {
+        return $this->httpStatusCode === null && $this->error !== null;
     }
 
     public function isOk(): bool
@@ -176,7 +214,137 @@ class BrowserSessionAnswer extends ValueObject
             $this->designTokensJson = is_string($designTokensJson) ? $designTokensJson : null;
         }
         $this->analysisSummary = static::readString($data, 'summary');
+        if ($this->action === BrowserRendererContract::SESSION_ACTION_FILES) {
+            $this->packetFiles = static::readPacketFiles($data);
+            $this->remainingFileIds = static::readStringList($data, 'remaining');
+            $this->missingFileIds = static::readStringList($data, 'missing');
+            return;
+        }
+        $this->skippedFiles = static::readSkippedFiles($data);
+        $this->analysisNote = static::readString($data, 'note');
+        if (static::readString($data, 'captureId') !== null) {
+            $this->capture = static::readCapture($data, $this->skippedFiles);
+            return;
+        }
         $this->assetFiles = static::readAssetFiles($data);
+    }
+
+    protected static function readInteger(object $data, string $fieldName): ?int
+    {
+        $value = $data->$fieldName ?? null;
+        return is_numeric($value) ? (int)$value : null;
+    }
+
+    protected static function readSkippedFiles(object $data): BrowserCaptureSkippedFiles
+    {
+        $browserCaptureSkippedFiles = new BrowserCaptureSkippedFiles();
+        foreach (is_array($data->skipped ?? null) ? $data->skipped : [] as $skippedData) {
+            if (!is_object($skippedData)) {
+                continue;
+            }
+            $browserCaptureSkippedFile = new BrowserCaptureSkippedFile();
+            $browserCaptureSkippedFile->role = static::readString($skippedData, 'role') ?? static::readString($skippedData, 'kind');
+            $browserCaptureSkippedFile->name = static::readString($skippedData, 'name');
+            $browserCaptureSkippedFile->sourceUrl = static::readString($skippedData, 'sourceUrl');
+            $browserCaptureSkippedFile->reason = static::readString($skippedData, 'reason');
+            $browserCaptureSkippedFiles->add($browserCaptureSkippedFile);
+        }
+        return $browserCaptureSkippedFiles;
+    }
+
+    protected static function readCapture(object $data, BrowserCaptureSkippedFiles $browserCaptureSkippedFiles): BrowserCapture
+    {
+        $browserCapture = new BrowserCapture();
+        $browserCapture->captureId = static::readString($data, 'captureId');
+        $browserCapture->heldBytes = static::readInteger($data, 'heldBytes');
+        $browserCapture->skippedFiles = $browserCaptureSkippedFiles;
+        $pageData = is_object($data->page ?? null) ? $data->page : new \stdClass();
+        $browserCapturePage = new BrowserCapturePage();
+        $browserCapturePage->url = static::readString($pageData, 'url') ?? static::readString($data, 'url');
+        $browserCapturePage->statusCode = static::readInteger($pageData, 'statusCode');
+        $browserCapturePage->title = static::readString($pageData, 'title');
+        $browserCapturePage->language = static::readString($pageData, 'language');
+        $browserCapturePage->canonical = static::readString($pageData, 'canonical');
+        $browserCapturePage->description = static::readString($pageData, 'description');
+        $browserCapturePage->wordCount = static::readInteger($pageData, 'wordCount');
+        $browserCapturePage->jsonLdTypes = static::readStringList($pageData, 'jsonLdTypes');
+        $browserCaptureHeadings = new BrowserCaptureHeadings();
+        foreach (is_array($pageData->headings ?? null) ? $pageData->headings : [] as $headingData) {
+            if (!is_object($headingData)) {
+                continue;
+            }
+            $browserCaptureHeading = new BrowserCaptureHeading();
+            $browserCaptureHeading->level = static::readInteger($headingData, 'level');
+            $browserCaptureHeading->text = static::readString($headingData, 'text');
+            $browserCaptureHeadings->add($browserCaptureHeading);
+        }
+        $browserCapturePage->headings = $browserCaptureHeadings;
+        $browserCaptureMetaTags = new BrowserCaptureMetaTags();
+        foreach (is_object($pageData->openGraph ?? null) ? get_object_vars($pageData->openGraph) : [] as $tagName => $tagValue) {
+            if (!is_scalar($tagValue)) {
+                continue;
+            }
+            $browserCaptureMetaTag = new BrowserCaptureMetaTag();
+            $browserCaptureMetaTag->name = (string)$tagName;
+            $browserCaptureMetaTag->value = (string)$tagValue;
+            $browserCaptureMetaTags->add($browserCaptureMetaTag);
+        }
+        $browserCapturePage->openGraphTags = $browserCaptureMetaTags;
+        $browserCaptureLinks = new BrowserCaptureLinks();
+        foreach (is_array($pageData->links ?? null) ? $pageData->links : [] as $linkData) {
+            if (!is_object($linkData) || static::readString($linkData, 'url') === null) {
+                continue;
+            }
+            $browserCaptureLink = new BrowserCaptureLink();
+            $browserCaptureLink->url = static::readString($linkData, 'url');
+            $browserCaptureLink->text = static::readString($linkData, 'text');
+            $browserCaptureLink->isInternal = (bool)($linkData->internal ?? false);
+            $browserCaptureLink->rel = static::readString($linkData, 'rel');
+            $browserCaptureLinks->add($browserCaptureLink);
+        }
+        $browserCapturePage->links = $browserCaptureLinks;
+        $browserCapture->page = $browserCapturePage;
+        $browserCaptureFiles = new BrowserCaptureFiles();
+        foreach (is_array($data->files ?? null) ? $data->files : [] as $fileData) {
+            if (!is_object($fileData) || static::readString($fileData, 'fileId') === null) {
+                continue;
+            }
+            $browserCaptureFile = new BrowserCaptureFile();
+            $browserCaptureFile->fileId = static::readString($fileData, 'fileId');
+            $browserCaptureFile->role = static::readString($fileData, 'role');
+            $browserCaptureFile->name = static::readString($fileData, 'name');
+            $browserCaptureFile->mimeType = static::readString($fileData, 'mimeType');
+            $browserCaptureFile->sourceUrl = static::readString($fileData, 'sourceUrl');
+            $browserCaptureFile->size = static::readInteger($fileData, 'size');
+            $browserCaptureFile->sha256 = static::readString($fileData, 'sha256');
+            $browserCaptureFile->width = static::readInteger($fileData, 'width');
+            $browserCaptureFile->height = static::readInteger($fileData, 'height');
+            $browserCaptureFile->renderedWidth = static::readInteger($fileData, 'renderedWidth');
+            $browserCaptureFile->renderedHeight = static::readInteger($fileData, 'renderedHeight');
+            $browserCaptureFile->alt = is_string($fileData->alt ?? null) ? $fileData->alt : null;
+            $browserCaptureFile->usedAs = static::readStringList($fileData, 'usedAs');
+            $browserCaptureFile->isHeld = (bool)($fileData->held ?? false);
+            $browserCaptureFile->top = static::readInteger($fileData, 'top');
+            $browserCaptureFiles->add($browserCaptureFile);
+        }
+        $browserCapture->files = $browserCaptureFiles;
+        return $browserCapture;
+    }
+
+    protected static function readPacketFiles(object $data): BrowserCapturePacketFiles
+    {
+        $browserCapturePacketFiles = new BrowserCapturePacketFiles();
+        foreach (is_array($data->files ?? null) ? $data->files : [] as $fileData) {
+            if (!is_object($fileData) || static::readString($fileData, 'fileId') === null) {
+                continue;
+            }
+            $browserCapturePacketFile = new BrowserCapturePacketFile();
+            $browserCapturePacketFile->fileId = static::readString($fileData, 'fileId');
+            $browserCapturePacketFile->size = static::readInteger($fileData, 'size');
+            $browserCapturePacketFile->content = static::readString($fileData, 'content');
+            $browserCapturePacketFiles->add($browserCapturePacketFile);
+        }
+        return $browserCapturePacketFiles;
     }
 
     protected static function readString(object $data, string $fieldName): ?string
