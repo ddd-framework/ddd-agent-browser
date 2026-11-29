@@ -48,7 +48,7 @@ class BrowserDesignMCPPackage extends MCPPackage
 
     public static function isAvailable(): bool
     {
-        return BrowserSessionMCPPackage::isAvailable();
+        return AgentWebBrowserMCPPackage::isAvailable();
     }
 
     /**
@@ -82,7 +82,7 @@ class BrowserDesignMCPPackage extends MCPPackage
             throw new BadRequestException('`scope` is `page` or `ref`.');
         }
         if ($scope === 'ref') {
-            BrowserSessionMCPPackage::throwUnlessValidRef($requestDto->ref, __FUNCTION__, true);
+            AgentWebBrowserMCPPackage::throwUnlessValidRef($requestDto->ref, __FUNCTION__, true);
         }
         $browserSession = $browserAgentSessionsService->findSessionOfCall($callProvenance, false);
         $browserSessionRequest = BrowserSessionRequest::forAction(BrowserRendererContract::SESSION_ACTION_ANALYSE, $browserSession->sessionKey);
@@ -135,7 +135,7 @@ class BrowserDesignMCPPackage extends MCPPackage
         AgentToolCallProvenance $callProvenance
     ): BrowserMcpResponseDto {
         $browserAgentSessionsService->requireInteractiveBrowsing();
-        BrowserSessionMCPPackage::throwUnlessValidRef($requestDto->ref, __FUNCTION__, true);
+        AgentWebBrowserMCPPackage::throwUnlessValidRef($requestDto->ref, __FUNCTION__, true);
         $properties = [];
         foreach ($requestDto->properties as $property) {
             if (is_string($property) && preg_match('/^-{0,2}[a-z][a-z0-9-]{0,63}$/i', trim($property)) === 1) {

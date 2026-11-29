@@ -44,7 +44,7 @@ application never renders or executes foreign content itself.
 7. With ddd-agents: bind the skills by class in the host's `config/app/AI/skillPackages.php`, named by the constants
    of `DDD\Domain\AI\Entities\Browser\BrowserAISkill` (the literals work as well):
    ```php
-   BrowserAISkill::AGENT_WEB_BROWSER => [BrowserSessionMCPPackage::class],
+   BrowserAISkill::AGENT_WEB_BROWSER => [AgentWebBrowserMCPPackage::class],
    BrowserAISkill::AGENT_WEB_BROWSER_DESIGN => [BrowserDesignMCPPackage::class], // a sub-skill of Agent.Web.Browser
    BrowserAISkill::AGENT_WEB_PAGES => [BrowserPagesMCPPackage::class],
    ```

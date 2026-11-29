@@ -46,7 +46,7 @@ use DDD\Presentation\Mcp\Dtos\MCPToolResponse;
  * operator's consent), and a submission the renderer stopped runs only after the operator's yes, once.
  */
 #[MCPRequiresAccountRights(BrowserAccountRights::USE_BROWSER)]
-class BrowserSessionMCPPackage extends MCPPackage
+class AgentWebBrowserMCPPackage extends MCPPackage
 {
     public static ?string $name = 'agent.web.browser';
 

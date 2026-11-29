@@ -192,7 +192,7 @@ skill names and package ids change. Tables and class names keep `Browser*`; stor
 3. Rename the env variables (or keep the old ones through the `*Env` keys of the host's `renderer.php`).
 4. Replace `DDD\Domain\Browser\…` imports and same-path subclasses (e.g. of `BrowserAccessService`, a
    `BrowserFileSink`, MCP package subclasses) by their `DDD\Domain\AI\…\Browser\…` paths; `services.yaml` entries likewise.
-5. `skillPackages.php`: `'Agent.Web.Browser' => [BrowserSessionMCPPackage::class]`,
+5. `skillPackages.php`: `'Agent.Web.Browser' => [AgentWebBrowserMCPPackage::class]`,
    `'Agent.Web.BrowserDesign' => [BrowserDesignMCPPackage::class]`, `'Agent.Web.Pages' => [BrowserPagesMCPPackage::class]`;
    in the web search skill's `subSkillNames` replace `Web.PageView` by `Agent.Web.Pages` and drop its binding;
    `skillRequirements.php` and evaluation files use the new skill names.

@@ -12,7 +12,7 @@ use DDD\Domain\AI\Services\Skills\AISkillsService;
 use DDD\Infrastructure\Libs\Config;
 use DDD\Presentation\Mcp\Client\Browser\BrowserDesignMCPPackage;
 use DDD\Presentation\Mcp\Client\Browser\BrowserPagesMCPPackage;
-use DDD\Presentation\Mcp\Client\Browser\BrowserSessionMCPPackage;
+use DDD\Presentation\Mcp\Client\Browser\AgentWebBrowserMCPPackage;
 use PHPUnit\Framework\TestCase;
 use ReflectionProperty;
 
@@ -36,7 +36,7 @@ class BrowserAccountRightsTest extends TestCase
     {
         self::assertSame('useBrowser', BrowserAccountRights::USE_BROWSER);
         self::assertSame('useWeb', BrowserAccountRights::USE_WEB);
-        self::assertSame([BrowserAccountRights::USE_BROWSER], MCPPackage::findRequiredAccountRightNamesOfClass(BrowserSessionMCPPackage::class));
+        self::assertSame([BrowserAccountRights::USE_BROWSER], MCPPackage::findRequiredAccountRightNamesOfClass(AgentWebBrowserMCPPackage::class));
         self::assertSame([BrowserAccountRights::USE_BROWSER], MCPPackage::findRequiredAccountRightNamesOfClass(BrowserDesignMCPPackage::class));
         self::assertSame([BrowserAccountRights::USE_WEB], MCPPackage::findRequiredAccountRightNamesOfClass(BrowserPagesMCPPackage::class));
     }
@@ -53,7 +53,7 @@ class BrowserAccountRightsTest extends TestCase
         $configTree = $configTreeProperty->isInitialized() ? ($configTreeProperty->getValue() ?? []) : [];
         $this->configTreeBefore = $configTree;
         $configTree['AI']['skillPackages'] = [
-            BrowserAISkill::AGENT_WEB_BROWSER => [BrowserSessionMCPPackage::class],
+            BrowserAISkill::AGENT_WEB_BROWSER => [AgentWebBrowserMCPPackage::class],
             BrowserAISkill::AGENT_WEB_BROWSER_DESIGN => [BrowserDesignMCPPackage::class],
             BrowserAISkill::AGENT_WEB_PAGES => [BrowserPagesMCPPackage::class],
         ];

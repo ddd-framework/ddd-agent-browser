@@ -11,7 +11,7 @@ use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSessionRequest;
 use DDD\Domain\AI\Services\Browser\Agents\BrowserAgentAnswersService;
 use DDD\Domain\AI\Services\Browser\BrowserFileSinksService;
 use DDD\Infrastructure\Exceptions\BadRequestException;
-use DDD\Presentation\Mcp\Client\Browser\BrowserSessionMCPPackage;
+use DDD\Presentation\Mcp\Client\Browser\AgentWebBrowserMCPPackage;
 use DDD\Tests\Browser\Fakes\WiredBrowserAgentSessionsService;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
@@ -65,14 +65,14 @@ class BrowserContractBatchTwoTest extends TestCase
     public function testRefsMayCarryAFramePrefix(): void
     {
         foreach (['e12', 'f3e12'] as $validRef) {
-            BrowserSessionMCPPackage::throwUnlessValidRef($validRef, 'browserClick', true);
+            AgentWebBrowserMCPPackage::throwUnlessValidRef($validRef, 'browserClick', true);
             self::assertTrue(BrowserRendererContract::isValidRef($validRef));
         }
         foreach (['12', 'ref=e12', 'e12;drop', 'f3', ''] as $invalidRef) {
             self::assertFalse(BrowserRendererContract::isValidRef($invalidRef), $invalidRef);
         }
         $this->expectException(BadRequestException::class);
-        BrowserSessionMCPPackage::throwUnlessValidRef('javascript:alert(1)', 'browserClick', true);
+        AgentWebBrowserMCPPackage::throwUnlessValidRef('javascript:alert(1)', 'browserClick', true);
     }
 
     public function testFilesOfASiteGoToItsWebFolder(): void

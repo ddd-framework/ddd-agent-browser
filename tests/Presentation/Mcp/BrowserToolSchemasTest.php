@@ -10,7 +10,7 @@ use DDD\Domain\AI\Entities\MCPPackages\MCPToolReturnsUntrustedContent;
 use DDD\Domain\AI\Entities\MCPPackages\ToolDefinitions;
 use DDD\Presentation\Mcp\Client\Browser\BrowserDesignMCPPackage;
 use DDD\Presentation\Mcp\Client\Browser\BrowserPagesMCPPackage;
-use DDD\Presentation\Mcp\Client\Browser\BrowserSessionMCPPackage;
+use DDD\Presentation\Mcp\Client\Browser\AgentWebBrowserMCPPackage;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
 
@@ -24,7 +24,7 @@ class BrowserToolSchemasTest extends TestCase
     protected const int MAX_SCHEMA_TOKENS = 900;
 
     /** @var string[] The packages of the module */
-    protected const array PACKAGE_CLASSES = [BrowserSessionMCPPackage::class, BrowserDesignMCPPackage::class, BrowserPagesMCPPackage::class];
+    protected const array PACKAGE_CLASSES = [AgentWebBrowserMCPPackage::class, BrowserDesignMCPPackage::class, BrowserPagesMCPPackage::class];
 
     public function testEveryToolBuildsAValidCompactSchema(): void
     {
