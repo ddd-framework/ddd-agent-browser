@@ -6,8 +6,9 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const entrypointPath = new URL('../docker-entrypoint.sh', import.meta.url).pathname;
+const entrypointPath = fileURLToPath(new URL('../docker-entrypoint.sh', import.meta.url));
 
 /**
  * Runs the entrypoint with stand-ins for Xvfb and node on the PATH.

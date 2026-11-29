@@ -6,6 +6,7 @@ namespace DDD\Domain\AI\Services\Browser\Downloads;
 
 use DDD\Domain\AI\Entities\Browser\Captures\BrowserCapture;
 use DDD\Domain\AI\Entities\Browser\Captures\BrowserCaptureFile;
+use DDD\Domain\AI\Entities\Browser\Captures\BrowserCaptureFiles;
 use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownload;
 use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadFile;
 use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadFiles;
@@ -164,7 +165,7 @@ class BrowserDownloadWorkService extends Service
         $browserDownloadPage->capture = $browserCapture;
         $browserDownloadPage->state = BrowserDownloadPage::STATE_CAPTURED;
         $browserDownloadPage = $this->getBrowserDownloadPagesService()->savePage($browserDownloadPage);
-        $this->addFileRowsOfCapture($browserDownload, $browserDownloadPage, $captureFiles?->getElements() ?? [], $browserCapture);
+        $this->addFileRowsOfCapture($browserDownload, $browserDownloadPage, $captureFiles, $browserCapture);
         $browserDownloadSliceResult->pagesHandled++;
         return true;
     }
@@ -172,14 +173,13 @@ class BrowserDownloadWorkService extends Service
     /**
      * The rows of a capture's files; a file whose URL the job stored already, or whose hash the job or the drive holds,
      * is `duplicate` at once (not fetched). The files the renderer left out are `failed` with its reason.
-     * @param BrowserCaptureFile[] $browserCaptureFiles
      */
-    public function addFileRowsOfCapture(BrowserDownload $browserDownload, BrowserDownloadPage $browserDownloadPage, array $browserCaptureFiles, BrowserCapture $browserCapture): void
+    public function addFileRowsOfCapture(BrowserDownload $browserDownload, BrowserDownloadPage $browserDownloadPage, ?BrowserCaptureFiles $browserCaptureFiles, BrowserCapture $browserCapture): void
     {
         $browserDownloadFilesService = $this->getBrowserDownloadFilesService();
         $filesToLookUp = new BrowserFilesToStore();
         $rowsToLookUp = new BrowserDownloadFiles();
-        foreach ($browserCaptureFiles as $browserCaptureFile) {
+        foreach ($browserCaptureFiles?->getElements() ?? [] as $browserCaptureFile) {
             $browserDownloadFile = BrowserDownloadFile::newInstance();
             $browserDownloadFile->browserDownloadId = (int)$browserDownload->id;
             $browserDownloadFile->browserDownloadPageId = (int)$browserDownloadPage->id;
@@ -570,11 +570,12 @@ class BrowserDownloadWorkService extends Service
     }
 
     /**
-     * The manifest of a page (section 3.5 of the plan): source, page facts, every file with its state, the note on
-     * foreign content, the totals per role. Its values come from the page: the file is untrusted like the page.
+     * The manifest of a page: source, page facts, every file with its state, the note on foreign content, the totals
+     * per role. Its values come from the page: the file is untrusted like the page. A local serialisation helper: the
+     * array goes straight into `json_encode()` for `manifest.json` and never crosses a public boundary.
      * @return array<string, mixed> the JSON document
      */
-    public function buildManifestData(BrowserDownload $browserDownload, BrowserDownloadPage $browserDownloadPage, BrowserDownloadFiles $browserDownloadFiles): array
+    protected function buildManifestData(BrowserDownload $browserDownload, BrowserDownloadPage $browserDownloadPage, BrowserDownloadFiles $browserDownloadFiles): array
     {
         $capturePage = $browserDownloadPage->capture?->page;
         $headings = [];

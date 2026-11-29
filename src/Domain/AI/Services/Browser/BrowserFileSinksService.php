@@ -117,7 +117,12 @@ class BrowserFileSinksService extends Service
     public function buildPageSlug(string $pageUrl): string
     {
         $path = (string)parse_url($pageUrl, PHP_URL_PATH);
-        $segments = array_values(array_filter(explode('/', rawurldecode($path)), static fn (string $segment): bool => $segment !== ''));
+        $segments = [];
+        foreach (explode('/', rawurldecode($path)) as $segment) {
+            if ($segment !== '') {
+                $segments[] = $segment;
+            }
+        }
         $slug = strtolower(implode('-', $segments));
         $slug = strtr($slug, ['ä' => 'ae', 'ö' => 'oe', 'ü' => 'ue', 'ß' => 'ss']);
         $slug = trim((string)preg_replace('/[^a-z0-9]+/', '-', $slug), '-');

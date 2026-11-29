@@ -9,7 +9,7 @@ use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownload;
 use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadParameters;
 use DDD\Domain\AI\Entities\Browser\Renderer\BrowserRendererContract;
 use DDD\Domain\AI\Entities\Conversations\Agent\AgentToolCallProvenance;
-use DDD\Domain\AI\Entities\Conversations\Agent\Decisions\OwnerConsent\OwnerConsentReservation;
+use DDD\Domain\AI\Entities\Conversations\Agent\Decisions\OwnerConsent\OwnerConsentReservations;
 use DDD\Domain\AI\Entities\MCPPackages\MCPPackage;
 use DDD\Domain\AI\Entities\MCPPackages\MCPRequiresAccountRights;
 use DDD\Domain\AI\Entities\MCPPackages\MCPTool;
@@ -297,24 +297,22 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
      * The origin rule for every address: one the operator gave (or a start page of a named host, or one a result
      * showed) runs at once; any other asks the operator first.
      * @param string[] $urls
-     * @return OwnerConsentReservation[]
      */
-    protected function requireKnownOrigins(BrowserAgentSessionsService $browserAgentSessionsService, AgentToolCallProvenance $callProvenance, array $urls, string $toolName): array
+    protected function requireKnownOrigins(BrowserAgentSessionsService $browserAgentSessionsService, AgentToolCallProvenance $callProvenance, array $urls, string $toolName): OwnerConsentReservations
     {
-        $ownerConsentReservations = [];
+        $ownerConsentReservations = new OwnerConsentReservations();
         foreach ($urls as $url) {
             $ownerConsentReservation = $browserAgentSessionsService->requireKnownOriginOfUrl($callProvenance, $url, $toolName);
             if ($ownerConsentReservation !== null) {
-                $ownerConsentReservations[] = $ownerConsentReservation;
+                $ownerConsentReservations->add($ownerConsentReservation);
             }
         }
         return $ownerConsentReservations;
     }
 
-    /** @param OwnerConsentReservation[] $ownerConsentReservations */
-    protected function markConsentsUsed(BrowserAgentSessionsService $browserAgentSessionsService, AgentToolCallProvenance $callProvenance, array $ownerConsentReservations): void
+    protected function markConsentsUsed(BrowserAgentSessionsService $browserAgentSessionsService, AgentToolCallProvenance $callProvenance, OwnerConsentReservations $ownerConsentReservations): void
     {
-        foreach ($ownerConsentReservations as $ownerConsentReservation) {
+        foreach ($ownerConsentReservations->getElements() as $ownerConsentReservation) {
             $browserAgentSessionsService->markConsentUsed($callProvenance, $ownerConsentReservation);
         }
     }
