@@ -10,6 +10,7 @@ description: >-
   asked to build a presentation or document in a website's style, name a site's colours or fonts, or copy a
   component's look.
 isSubSkill: true
+subSkillOf: [Agent.Web.Search, Agent.Web.Browser]
 ---
 # A website's design
 
