@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.1
+
+- Release of 0.6.0 on npm and as renderer image as well: the tag v0.6.0 did not publish them (`renderer/package.json`
+  still named 0.5.3). The renderer contract is 0.6.1. No code change; `mgamadeus/ddd-agent-browser` 0.6.0 and 0.6.1 are
+  the same code.
+
 ## 0.6.0
 
 Breaking: the tool package class is renamed.
