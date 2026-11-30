@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.1
 
 - docs: web downloads in the skill (`references/web-downloads.md`: tools, job model, worker and `max_retries: 0`, file
   sink contract, capture value objects, admin routes and screen exports, renderer 0.7.0); `knowledge-check.json`, gate
