@@ -1,9 +1,9 @@
 ---
 name: ddd-module-agent-browser-specialist
-description: "Builds, wires, changes mgamadeus/ddd-agent-browser: sessions (navigate, snapshot refs, click, type, tabs), design reading (browserExtractDesign, browserInspect, browserExportAssets), page tool getWebPageAsScreenshot (its call ArgusBrowserPageScreenshot is a same-path override point with hooks), web research page reader (WebPageTextSource, AI.Browser.pageText). Covers the renderer contract, check-renderer / purge-sessions, sessions and log, admin BrowserSessionsControllerTrait + npm screens, origin rules with owner consent, staff gate, rights useBrowser / useWeb, BrowserFileSink, config AI.Browser.*, skills Agent.Web.Browser / BrowserDesign / Pages, releases. Use when installing the module, taking page screenshots from another service, mounting the browser admin screen, reading pages for getWebPageAsMarkdown, a session or page tool refuses (SESSION_GONE, STALE_REF, BUSY, CONSENT_REQUIRED), the contract changes, or a host implements the file sink."
+description: "Builds, wires, changes mgamadeus/ddd-agent-browser: sessions (navigate, snapshot refs, act, tabs), design reading (browserExtractDesign, browserInspect, browserExportAssets), page screenshots (getWebPageAsScreenshot, override ArgusBrowserPageScreenshot), the page reader (WebPageTextSource), web downloads into the own drive (saveWebPage, saveWebSite, saveWebFile, getWebDownload, Agent.Web.Downloads, download jobs and their worker). Covers the renderer contract and image version, check-renderer / purge-sessions, admin BrowserSessionsControllerTrait (sessions, downloads) + npm screens, origin rules with owner consent, rights useBrowser / useWeb, BrowserFileSink, config AI.Browser.*. Use when installing the module, the agent should download a web page, site or file, a download job is stuck, STALLED or FAILED, files stay locked, the downloads transport is wired, the renderer image must match, a session tool refuses (SESSION_GONE, STALE_REF, BUSY, CONSENT_REQUIRED), or a host implements the file sink."
 metadata:
   author: mgamadeus
-  version: "0.7.0"
+  version: "0.7.1"
   framework: mgamadeus/ddd
 ---
 
@@ -25,12 +25,14 @@ it). Classes and tables keep the `Browser` prefix.
 | Files | `Services\BrowserFileSink` (host port, tag `browser.file_sink`), `Services\BrowserFileSinksService` |
 | Page screenshot call | `Repo\Argus\Pages\ArgusBrowserPageScreenshot`, built by `BrowserRendererService::createPageScreenshotLoader()` with `newInstance()` (an application's same-path subclass replaces it); hooks `isRenderingAvailable()`, `buildLoadEndpoint()`, `isExternalCall()`, `buildRequestHeaders()`, `buildRequestBody()`, `findContentOfAnswer()`, `findFailureReasonOfAnswer()` / `findFailureReasonOfTransportError()` (static, called on the loader's class), `mapRendererResponse()` (README › "Customising the renderer call"); `#[ArgusLoad]` is not inherited — `prepareCall()` gives a subclass without it the package cache; availability `BrowserRendererService::isPageRenderingAvailable()`; health row `pageScreenshots` (`checkPageScreenshotCall()`, not probed) |
 | Agent side | `Services\Agents\BrowserAgentSessionsService` (consent, submission release, log), `BrowserAgentAnswersService` (texts, refusals, screenshot parts), `BrowserAgentPagesService` (page tools: capture, parts, tall-window retry, host refusal) with `Entities\Browser\Pages\BrowserPageScreenshot` and `Entities\Browser\Agents\BrowserPageScreenshotPart` |
-| Tools | `Presentation\Mcp\Client\Browser\AgentWebBrowserMCPPackage` (`agent.web.browser`), `BrowserDesignMCPPackage` (`agent.web.browserDesign`), `BrowserPagesMCPPackage` (`agent.web.pages`, tool `getWebPageAsScreenshot` — same global name as ddd-agents' `agent.webPageScreenshot`: a host binds one) |
-| Skills | `config/app/AI/Skills/Agent/Web/Browser.md` (names the sub-skill `BrowserDesign.md`), `Pages.md` (sub-skill a host adds to its web search skill) |
+| Tools | `Presentation\Mcp\Client\Browser\AgentWebBrowserMCPPackage` (`agent.web.browser`), `BrowserDesignMCPPackage` (`agent.web.browserDesign`: `browserExtractDesign`, `browserInspect`), `BrowserDesignAssetsMCPPackage` (`agent.web.browserDesign.assets`: `browserExportAssets`, only with a file sink; bound to `Agent.Web.BrowserDesign` beside the design package), `AgentWebDownloadsMCPPackage` (`agent.web.downloads`: [references/web-downloads.md](references/web-downloads.md)), `BrowserPagesMCPPackage` (`agent.web.pages`, tool `getWebPageAsScreenshot` — same global name as ddd-agents' `agent.webPageScreenshot`: a host binds one) |
+| Skills | `config/app/AI/Skills/Agent/Web/Browser.md` (names the sub-skill `BrowserDesign.md`), `Pages.md` (sub-skill a host adds to its web search skill), `Downloads.md` (`Agent.Web.Downloads`, sub-skill of `Agent.Web.Search` and `Agent.Web.Browser`) |
+| Downloads | `Entities\Downloads\BrowserDownload`, `BrowserDownloadPage`, `BrowserDownloadFile` (tables `BrowserDownloads`, `BrowserDownloadPages`, `BrowserDownloadFiles`), `Services\Downloads\BrowserDownloadsService` and siblings, `MessageHandlers\BrowserDownloadMessage` → `BrowserDownloadHandler` (transport `agent_browser_downloads`), config `AI.Browser.downloads.*`: [references/web-downloads.md](references/web-downloads.md) |
 | Page reader | `Services\PageText\BrowserWebPageTextSourceService` (ddd-agents ≥ 0.3.1 `WebPageTextSource`; `AI.Browser.pageText`, default off; HTTP via `GuardedHttpFetchService` + `BrowserHtmlMarkdownService`, browser via session `navigate` / `snapshot` text / `close`; `render` auto / always / never) |
-| Admin | `Presentation\Api\Admin\Browser\BrowserSessionsControllerTrait` (hook `throwForbiddenUnlessBrowserAccessAllowed()`, DTOs in `…\Dtos\`) on `Services\BrowserSessionsAdminService`; renderer check `BrowserRendererService::checkDeployments()` → `Entities\Renderer\BrowserRendererDeploymentChecks` |
-| npm (`web/`) | `@mgamadeus/ddd-agent-browser` (same version): `createBrowserApi`, `./screen` `BrowserSessionsScreen`, `BrowserSessionDetailScreen` (conversation links through `AdminUiProvider.linkComponent` or the `linkComponent` prop), `BrowserRendererCard`, `BrowserConversationLink`, `useCloseBrowserSession`; peers ddd-admin-ui ≥ 0.7.0 |
-| Console | `app:agent-browser:check-renderer`, `app:agent-browser:purge-sessions` (aliases `app:browser:*`) |
+| Admin | `Presentation\Api\Admin\Browser\BrowserSessionsControllerTrait` (hook `throwForbiddenUnlessBrowserAccessAllowed()`, DTOs in `…\Dtos\`) on `Services\BrowserSessionsAdminService`, the download routes (`/downloads`, `/downloads/{id}`, `…/files`, `…/stop`, `…/resume`; 409 in a wrong state) on `Services\Downloads\BrowserDownloadsAdminService`; renderer check `BrowserRendererService::checkDeployments()` → `Entities\Renderer\BrowserRendererDeploymentChecks` |
+| npm (`web/`) | `@mgamadeus/ddd-agent-browser` (same version): `createBrowserApi`, `./screen` `BrowserSessionsScreen`, `BrowserSessionDetailScreen` (conversation links through `AdminUiProvider.linkComponent` or the `linkComponent` prop), `BrowserRendererCard`, `BrowserConversationLink`, `useCloseBrowserSession`, `BrowserDownloadsScreen`, `BrowserDownloadDetailScreen`, `useBrowserDownloadActions`; texts in `i18n/server-messages.json`; peers ddd-admin-ui ≥ 0.7.0 |
+| Console | `app:agent-browser:check-renderer`, `app:agent-browser:purge-sessions` (also marks stalled download jobs and deletes ended ones; aliases `app:browser:*`) |
+| Renderer image | `ghcr.io/ddd-framework/ddd-agent-browser-renderer:<version>` (`renderer/`, contract `BrowserRendererContract::CONTRACT_VERSION`, 0.7.0); `/healthz` names `features` (`pageCapture`: the `capture` analysis and the `files` action; `fileFetch`: the streamed `POST /browser/fetch` with an `offset`); the entrypoint clears a stale Xvfb lock, Chrome runs without the back-forward cache |
 | Config / env | `config/app/AI/Browser/` (`AI.Browser.*`); env `AGENT_BROWSER_RENDERER_ENDPOINT`, `…_SESSION_ENDPOINT`, `…_TOKEN` |
 
 ## Rules
@@ -52,6 +54,9 @@ it). Classes and tables keep the `Browser` prefix.
    pictures (a part is 4,000 px).
 8. Asset bytes: type via `BrowserFileSinksService::detectContentType()` (never the claimed type), name via
    `sanitizeFileName()`, stored only through the host's sink.
+9. A download job's slices retry inside the handler (60 s, 5 min, 15 min, then FAILED); the handler never rethrows,
+   so its transport runs with `max_retries: 0`. A tool is offered only for what the renderer names in `features`:
+   deploy the renderer image of the release before the PHP.
 
 ## Refusals the model reads
 
@@ -77,4 +82,14 @@ the staff rule (`BrowserAccessService::isInteractiveBrowsingAllowed()` same-path
 by the host or ddd-agents' `AI.accountRights`), a `BrowserFileSink`,
 skill binding by class (names as constants `Entities\Browser\BrowserAISkill::AGENT_WEB_BROWSER`, `AGENT_WEB_BROWSER_DESIGN`, `AGENT_WEB_PAGES`) `Agent.Web.Browser` → `AgentWebBrowserMCPPackage`, `Agent.Web.BrowserDesign` → `BrowserDesignMCPPackage`,
 `Agent.Web.Pages` → `BrowserPagesMCPPackage` (listed in the web search skill's `subSkillNames` instead of `Web.PageView`),
-cron `app:agent-browser:purge-sessions`, optionally the admin screen (README › "Admin": a controller using the trait, `access_control` on its path, the npm screens), optionally `AI.Browser.pageText.enabled` (README › "Page text"). Migration from ddd-browser 0.1.x: CHANGELOG 0.2.0.
+cron `app:agent-browser:purge-sessions`, for downloads the three tables, the transport `agent_browser_downloads` (`max_retries: 0`) with a consumer, a sink with `findStoredFiles()` / `findFileStates()` and the binding `Agent.Web.Downloads` → `AgentWebDownloadsMCPPackage` ([references/web-downloads.md](references/web-downloads.md) › Host checklist), optionally the admin screen (README › "Admin": a controller using the trait, `access_control` on its path, the npm screens), optionally `AI.Browser.pageText.enabled` (README › "Page text"). Migration from ddd-browser 0.1.x: CHANGELOG 0.2.0.
+
+
+## Symptom → where
+
+| Symptom | Where |
+|---|---|
+| download tools not offered, a job stays RUNNING / STALLED / FAILED, files `locked` or `scanPending`, 409 on stop / resume | [references/web-downloads.md](references/web-downloads.md) › Troubleshooting |
+| `contract … does not serve this package`, a feature missing in `/healthz` | renderer image = package version; renderer first, PHP second (README › "Renderer contract") |
+| `browserExportAssets` missing | `BrowserDesignAssetsMCPPackage` bound to `Agent.Web.BrowserDesign`, a file sink present |
+| a host bound `agent.web.browserDesignAssets` by id and the tool vanished | renamed to `agent.web.browserDesign.assets` (`renames.json`); bind by class |

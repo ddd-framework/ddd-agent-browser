@@ -1,0 +1,11 @@
+{
+    "coverageExceptions": [
+        {"pattern": "*RequestDto", "reason": "request DTOs of the documented admin routes and MCP tools: documented by their route or tool, their fields are the generated schema"},
+        {"pattern": "*ResponseDto", "reason": "response DTOs of the documented admin routes: documented by their route, their fields are the generated schema"},
+        {"pattern": "*ScreenProps", "reason": "the props types of the documented screen components, documented with their component"}
+    ],
+    "consistencyExceptions": [
+        {"pattern": "DelayStamp", "reason": "a Symfony Messenger stamp (symfony/messenger), not a class of the DDD packages"},
+        {"pattern": "AdminUiProvider", "reason": "the provider component of the peer package @mgamadeus/ddd-admin-ui, which the screens need above them"}
+    ]
+}

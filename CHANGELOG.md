@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- docs: web downloads in the skill (`references/web-downloads.md`: tools, job model, worker and `max_retries: 0`, file
+  sink contract, capture value objects, admin routes and screen exports, renderer 0.7.0); `knowledge-check.json`, gate
+  `check --since v0.5.3` green.
+
 ## 0.7.0
 
 Breaking: `BrowserFileSink` gains `findStoredFiles()` and `findFileStates()`; the package id
