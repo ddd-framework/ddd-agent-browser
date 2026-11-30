@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.2
+
+- Release of 0.7.1 with the renderer contract set to the release version (the tag v0.7.1 published to Packagist but
+  stopped before npm and the renderer image: `BrowserRendererContract::CONTRACT_VERSION` still said 0.7.0). Same docs.
+
 ## 0.7.1
 
 - docs: web downloads in the skill (`references/web-downloads.md`: tools, job model, worker and `max_retries: 0`, file

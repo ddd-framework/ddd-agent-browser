@@ -1,6 +1,6 @@
-# Knowledge check 0.7.1
+# Knowledge check 0.7.2
 
-Version: 0.7.1
+Version: 0.7.2
 Since: v0.7.0
 
 ## Changelog entries
