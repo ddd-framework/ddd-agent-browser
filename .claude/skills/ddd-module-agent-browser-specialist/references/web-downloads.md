@@ -109,12 +109,18 @@ a local file (`Entities\Files\BrowserFetchedFile`, `BrowserFetchStreamWriter`: c
 
 - `MessageHandlers\BrowserDownloadMessage` (`browserDownloadId`, `failedSliceCount`) → `BrowserDownloadHandler`
   (`fromTransport: BrowserDownloadHandler::TRANSPORT` = `agent_browser_downloads`). One message is one time slice of
-  `workerSliceSeconds`; then the job queues itself again until it is done. The handler runs as a system job (row rights
-  off for the slice) and raises its memory limit to 512M.
-- A slice that throws is queued again by the handler itself (`DelayStamp`) after
+  `workerSliceSeconds`; then the job queues itself again until it is done. The handler reads the job without rights
+  and hands a running job to `BrowserDownloadsService::runWorkerSlice()`, which resolves its operator (the job's
+  `accountId`, read without rights) and runs the slice as that account with row rights off for the job's own rows;
+  the file sink writes into the drive in the operator's own USER call context (a
+  drive service checks the operator's rights, ddd-clouddrive 0.10), never as SYSTEM. A job whose operator no longer
+  resolves ends FAILED at once (`NO_OPERATOR_REASON`, `abortJob()`, reported to the conversation, no drive write).
+  The seams `findOperatorAccount()` and `actAsOperator()` are protected methods of the service. The handler raises its
+  memory limit to 512M.
+- A slice that throws is queued again by `runWorkerSlice()` (`handleFailedSlice()`, a `DelayStamp`) after
   `BrowserDownloadsService::SLICE_RETRY_DELAYS_SECONDS` = 60 s, 5 min, 15 min; the fourth failure in a row ends the job
-  FAILED with its reason. The handler catches every slice failure and never rethrows it: the job's retries are the
-  handler's own. Route the message to its own transport with `max_retries: 0`, so Messenger adds no second retry chain
+  FAILED with its reason. `runWorkerSlice()` catches every slice failure and never rethrows it: the job's retries are
+  its own. Route the message to its own transport with `max_retries: 0`, so Messenger adds no second retry chain
   (an error outside the slice, e.g. the job row not readable, goes to the failure transport once).
 - A worker that is killed mid-slice leaves the job RUNNING; after `stallTimeoutSeconds` the purge cron marks it
   STALLED and `resume` continues it.

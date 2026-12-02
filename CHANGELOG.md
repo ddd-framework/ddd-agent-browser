@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- fix: a worker slice reads and writes the job's own rows without row rights and acts as the job's operator; the
+  drive sink writes in the operator's own USER call context (ddd-clouddrive 0.10 checks the operator's rights in the
+  drive service; before, the slice reached the drive as SYSTEM).
+- fix: a job whose operator no longer resolves (no account, the account gone) ends FAILED with
+  `BrowserDownloadsService::NO_OPERATOR_REASON` and is reported to its conversation (new
+  `BrowserDownloadsService::abortJob()`, no drive write); before, the slice ran on without rows it could see and ended
+  DONE with zero counters.
+- refactor: `BrowserDownloadHandler` is a thin dispatcher (auth context, load the job, `isRunning()`, one call); the
+  slice lives in the new `BrowserDownloadsService::runWorkerSlice()` with the seams `findOperatorAccount()` and
+  `actAsOperator()`. Tests: `BrowserDownloadOperatorTest`.
+
 ## 0.7.2
 
 - Release of 0.7.1 with the renderer contract set to the release version (the tag v0.7.1 published to Packagist but

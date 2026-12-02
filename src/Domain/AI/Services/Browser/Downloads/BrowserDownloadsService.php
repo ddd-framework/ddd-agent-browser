@@ -13,6 +13,7 @@ use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadSliceResult;
 use DDD\Domain\AI\Entities\Browser\Files\BrowserFileSinkContext;
 use DDD\Domain\AI\Entities\Browser\Renderer\BrowserRendererContract;
 use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSessionRequest;
+use DDD\Domain\AI\MessageHandlers\Browser\BrowserDownloadHandler;
 use DDD\Domain\AI\MessageHandlers\Browser\BrowserDownloadMessage;
 use DDD\Domain\AI\Repo\DB\Browser\Downloads\DBBrowserDownload;
 use DDD\Domain\AI\Repo\DB\Browser\Downloads\DBBrowserDownloadFile;
@@ -22,9 +23,12 @@ use DDD\Domain\AI\Services\Browser\Agents\BrowserDownloadReportsService;
 use DDD\Domain\AI\Services\Browser\BrowserFileSinksService;
 use DDD\Domain\AI\Services\Browser\BrowserRendererService;
 use DDD\Domain\Base\Services\EntitiesService;
+use DDD\Domain\Common\Entities\Accounts\Account;
+use DDD\Domain\Common\Services\AccountsService;
 use DDD\Infrastructure\Base\DateTime\DateTime;
 use DDD\Infrastructure\Exceptions\BadRequestException;
 use DDD\Infrastructure\Libs\Config;
+use DDD\Infrastructure\Services\AuthService;
 use DDD\Infrastructure\Services\DDDService;
 use DDD\Modules\AgentBrowser\AgentBrowserModule;
 use ReflectionClass;
@@ -48,6 +52,9 @@ class BrowserDownloadsService extends EntitiesService
 
     /** @var int[] Seconds before the next try after a failed worker run (1st, 2nd, 3rd failure); the 4th ends the job */
     public const array SLICE_RETRY_DELAYS_SECONDS = [60, 300, 900];
+
+    /** @var string Why a job without a resolvable operator ended */
+    public const string NO_OPERATOR_REASON = 'the account that started the download no longer exists; what was stored stays';
 
     /**
      * Creates a job and its first rows: a page per URL (a page job), the start page (a site), a file per URL (a file
@@ -146,6 +153,39 @@ class BrowserDownloadsService extends EntitiesService
     }
 
     /**
+     * One time slice of a running job in the worker ({@see BrowserDownloadHandler}). The slice runs as the job's
+     * operator (the account that started it): the job's own rows are read and written without row rights (they belong
+     * to the job, and a cron's message carries no account), while the file sink stores into the drive in the operator's
+     * own USER context, never SYSTEM. A job whose operator no longer resolves ends FAILED at once with
+     * {@see NO_OPERATOR_REASON} and is reported to its conversation; it never runs on without an operator. A slice that
+     * throws goes to {@see handleFailedSlice()} (queued again, or FAILED after the last try).
+     *
+     * @param int $failedSliceCount the worker runs before this one that failed in a row
+     */
+    public function runWorkerSlice(BrowserDownload $browserDownload, int $sliceSeconds, int $failedSliceCount): BrowserDownload
+    {
+        $operatorAccount = $this->findOperatorAccount($browserDownload);
+        if (!$operatorAccount instanceof Account) {
+            DDDService::instance()->getLogger()->warning("Download job {$browserDownload->id} failed: its operator (account {$browserDownload->accountId}) no longer exists");
+            $browserDownload = $this->abortJob($browserDownload, static::NO_OPERATOR_REASON);
+            $this->reportEndToConversation($browserDownload);
+            return $browserDownload;
+        }
+        $this->actAsOperator($operatorAccount);
+        DDDService::instance()->deactivateEntityRightsRestrictions();
+        try {
+            return $this->runJob($browserDownload, $sliceSeconds, queueRest: true, isWorkerRun: true);
+        } catch (Throwable $throwable) {
+            DDDService::instance()->getLogger()->warning("Download job {$browserDownload->id} (failed run {$failedSliceCount}): " . (new ReflectionClass($throwable))->getShortName() . ': ' . mb_substr($throwable->getMessage(), 0, 500));
+            // the row as stored: the failed run may have left the object half changed
+            $storedDownload = $this->findWithoutRights((int)$browserDownload->id) ?? $browserDownload;
+            return $this->handleFailedSlice($storedDownload, $failedSliceCount, $throwable);
+        } finally {
+            DDDService::instance()->restoreEntityRightsRestrictionsStateSnapshot();
+        }
+    }
+
+    /**
      * A worker run of the job failed (it threw): the job is queued again after 60 s, 5 min and 15 min; the fourth
      * failure in a row ends it FAILED with the reason (the conversation is told). What is stored stays.
      */
@@ -213,6 +253,25 @@ class BrowserDownloadsService extends EntitiesService
         }
         if ($browserDownload->kind === BrowserDownload::KIND_SITE) {
             $this->getBrowserDownloadWorkService()->storeSiteList($browserDownload);
+        }
+        return $browserDownload;
+    }
+
+    /**
+     * Ends a running job FAILED without touching the drive (no site list): the job cannot go on at all, e.g. its
+     * operator is gone. The renderer session is closed; what was stored stays.
+     */
+    public function abortJob(BrowserDownload $browserDownload, string $reason): BrowserDownload
+    {
+        if (!$browserDownload->isRunning()) {
+            return $browserDownload;
+        }
+        $browserDownload->state = BrowserDownload::STATE_FAILED;
+        $browserDownload->reason = mb_substr($reason, 0, 1000);
+        $browserDownload->finishedAt = new DateTime();
+        $browserDownload = $this->saveJob($browserDownload);
+        if ($browserDownload->via === BrowserDownload::VIA_URL) {
+            $this->closeRendererSession($browserDownload);
         }
         return $browserDownload;
     }
@@ -350,6 +409,30 @@ class BrowserDownloadsService extends EntitiesService
     }
 
     /** Closes the job's own renderer session (never the conversation's) */
+    /** The job's operator (the account that started it), read without rights; null when it is gone or never set */
+    protected function findOperatorAccount(BrowserDownload $browserDownload): ?Account
+    {
+        $accountId = (int)($browserDownload->accountId ?? 0);
+        if ($accountId <= 0) {
+            return null;
+        }
+        DDDService::instance()->deactivateEntityRightsRestrictions();
+        try {
+            /** @var AccountsService $accountsService */
+            $accountsService = DDDService::instance()->getService(AccountsService::class);
+            $operatorAccount = $accountsService->find($accountId, false);
+        } finally {
+            DDDService::instance()->restoreEntityRightsRestrictionsStateSnapshot();
+        }
+        return $operatorAccount instanceof Account ? $operatorAccount : null;
+    }
+
+    /** The slice acts as the job's operator, whatever account the message carried (a resume from a cron carries none) */
+    protected function actAsOperator(Account $operatorAccount): void
+    {
+        AuthService::instance()->setAccount($operatorAccount);
+    }
+
     protected function closeRendererSession(BrowserDownload $browserDownload): void
     {
         if ($browserDownload->via !== BrowserDownload::VIA_URL || $browserDownload->sessionKey === null) {
