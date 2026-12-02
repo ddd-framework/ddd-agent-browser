@@ -46,8 +46,8 @@ Short names are relative to `DDD\Domain\AI\{Entities,Services,Repo}\Browser\…`
 | `BrowserDownloadPage` (`BrowserDownloadPages`) | one page: PENDING → CAPTURED → DONE, FAILED, REPEATED (text equal to a saved page) |
 | `BrowserDownloadFile` (`BrowserDownloadFiles`) | one file: PENDING, TRANSFERRING, then the sink's state `stored`, `duplicate`, `scanPending`, `locked`, `quarantined`, `failed` |
 
-- Services: `Services\Downloads\BrowserDownloadsService` (`createJob()`, `runJob()`, `queueJob()`, `handleFailedSlice()`,
-  `stopJob()`, `resumeJob()`, `finishJob()`, `markStalledJobs()`, `purgeJobsEndedBefore()`,
+- Services: `Services\Downloads\BrowserDownloadsService` (`createJob()`, `runJob()`, `runWorkerSlice()`, `queueJob()`,
+  `handleFailedSlice()`, `abortJob()`, `stopJob()`, `resumeJob()`, `finishJob()`, `markStalledJobs()`, `purgeJobsEndedBefore()`,
   `reportEndToConversation()`), `BrowserDownloadWorkService` (capture, fetch, store), `BrowserDownloadPagesService`,
   `BrowserDownloadFilesService`, `BrowserDownloadsAdminService`; answers `Services\Agents\BrowserDownloadAnswersService`,
   the end report `BrowserDownloadReportsService`.
@@ -175,7 +175,8 @@ mounts the two routes and adds them to its navigation and route classification (
 ## Traps
 
 - Messenger retries on the downloads transport (`max_retries` above 0) put a second retry chain on top of the
-  handler's own 60 s / 5 min / 15 min; keep `max_retries: 0` and the transport separate from other messages.
+  slice's own 60 s / 5 min / 15 min (`runWorkerSlice()`); keep `max_retries: 0` and the transport separate from other
+  messages.
 - No consumer on `agent_browser_downloads`: every job that does not finish inline stays RUNNING and turns STALLED after
   30 minutes; nothing is lost, `resume` once a consumer runs.
 - A sink without `findStoredFiles()` / `findFileStates()` no longer satisfies the interface (fatal at container build).
@@ -189,6 +190,8 @@ mounts the two routes and adds them to its navigation and route classification (
 | a job stays RUNNING, answers name only the job id | the `agent_browser_downloads` consumer; worker log "Download job N: one slice" |
 | a job is STALLED | the worker was killed or did not run for `stallTimeoutSeconds`: `getWebDownload` `resume` or the admin resume |
 | a job ended FAILED | four failed slices in a row: `reason` of the job, the worker log ("failed run N") |
+| a job ended FAILED with `NO_OPERATOR_REASON` | the account that started it (`accountId`) no longer exists; the job stops at once, what was stored stays; start it again as an existing account |
+| a slice's drive write is refused | the slice writes as the job's operator (USER context, the drive checks that account's rights since ddd-clouddrive 0.10): the operator lacks rights on the target folder or space |
 | files `locked` | larger than the drive scanner's limit: raise the scanner limit, the drive's maintenance rescans |
 | files stay `scanPending` | the drive's malware scan did not decide yet (scanner reachable?) |
 | 409 on stop / resume | the job is not running (stop) or neither stopped nor stalled (resume) |

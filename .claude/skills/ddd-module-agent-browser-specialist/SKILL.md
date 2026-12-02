@@ -54,8 +54,9 @@ it). Classes and tables keep the `Browser` prefix.
    pictures (a part is 4,000 px).
 8. Asset bytes: type via `BrowserFileSinksService::detectContentType()` (never the claimed type), name via
    `sanitizeFileName()`, stored only through the host's sink.
-9. A download job's slices retry inside the handler (60 s, 5 min, 15 min, then FAILED); the handler never rethrows,
-   so its transport runs with `max_retries: 0`. A tool is offered only for what the renderer names in `features`:
+9. A download job's slice runs as the job's operator (`BrowserDownloadsService::runWorkerSlice()`, never as SYSTEM; an
+   operator gone ends the job FAILED with `NO_OPERATOR_REASON`) and retries itself (60 s, 5 min, 15 min, then FAILED);
+   it never rethrows, so its transport runs with `max_retries: 0`. A tool is offered only for what the renderer names in `features`:
    deploy the renderer image of the release before the PHP.
 
 ## Refusals the model reads

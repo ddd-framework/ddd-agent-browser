@@ -38,7 +38,9 @@ Both sides push to `main`: `git fetch && git rebase origin/main` before every pu
 
 ## Tests
 
-`composer install && vendor/bin/phpunit` (no database; fakes in `tests/Fakes/`).
+`composer install && vendor/bin/phpunit` (no database; fakes in `tests/Fakes/`). Built in place inside a host's `vendor/` (no own
+`vendor/autoload.php`), `tests/bootstrap.php` uses the host's autoloader with the package's test namespace and drops
+the host's `App\` overrides, so the suite tests the package's own classes.
 
 ## Contributing: versions and commit messages
 
