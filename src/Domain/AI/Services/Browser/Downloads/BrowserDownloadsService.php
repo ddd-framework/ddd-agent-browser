@@ -408,7 +408,6 @@ class BrowserDownloadsService extends EntitiesService
         }
     }
 
-    /** Closes the job's own renderer session (never the conversation's) */
     /** The job's operator (the account that started it), read without rights; null when it is gone or never set */
     protected function findOperatorAccount(BrowserDownload $browserDownload): ?Account
     {
@@ -433,6 +432,7 @@ class BrowserDownloadsService extends EntitiesService
         AuthService::instance()->setAccount($operatorAccount);
     }
 
+    /** Closes the job's own renderer session (never the conversation's) */
     protected function closeRendererSession(BrowserDownload $browserDownload): void
     {
         if ($browserDownload->via !== BrowserDownload::VIA_URL || $browserDownload->sessionKey === null) {
