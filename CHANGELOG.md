@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.3
 
 - fix: a worker slice reads and writes the job's own rows without row rights and acts as the job's operator; the
   drive sink writes in the operator's own USER call context (ddd-clouddrive 0.10 checks the operator's rights in the
