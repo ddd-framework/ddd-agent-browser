@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
 
 Breaking: a download job's lifecycle towards the conversation and its end report move to the background jobs of
 `mgamadeus/ddd-agents` (needs ddd-agents 0.16.0 with `AgentBackgroundJob`; Composer `conflict` with ddd-agents
