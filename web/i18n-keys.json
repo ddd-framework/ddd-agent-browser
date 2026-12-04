@@ -1020,15 +1020,6 @@
       "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): state badge of a page: same text as a page saved before, not saved again."
     },
     {
-      "key": "Reported to the agent__browser-download",
-      "text": "Reported to the agent",
-      "context": "browser-download",
-      "files": [
-        "screen/BrowserDownloadDetailScreen.tsx"
-      ],
-      "hint": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): field label: when the agent received the job's final report."
-    },
-    {
       "key": "Resume download__browser-action",
       "text": "Resume download",
       "context": "browser-action",

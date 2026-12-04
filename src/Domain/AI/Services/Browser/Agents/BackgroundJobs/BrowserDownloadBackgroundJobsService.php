@@ -1,0 +1,339 @@
+<?php
+
+declare(strict_types=1);
+
+namespace DDD\Domain\AI\Services\Browser\Agents\BackgroundJobs;
+
+use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownload;
+use DDD\Domain\AI\Entities\Conversations\AIConversation;
+use DDD\Domain\AI\Entities\Conversations\Agent\AgentToolCallProvenance;
+use DDD\Domain\AI\Entities\Conversations\BackgroundJobs\AgentBackgroundJob;
+use DDD\Domain\AI\Entities\Conversations\BackgroundJobs\AgentBackgroundJobStart;
+use DDD\Domain\AI\Exceptions\Conversations\AgentBackgroundJobRefusedException;
+use DDD\Domain\AI\Exceptions\Conversations\AgentRunClaimLostException;
+use DDD\Domain\AI\Services\Browser\Downloads\BrowserDownloadsService;
+use DDD\Domain\AI\Services\Conversations\AIConversationsService;
+use DDD\Domain\AI\Services\Conversations\BackgroundJobs\AgentBackgroundJobsService;
+use DDD\Infrastructure\Base\DateTime\DateTime;
+use DDD\Infrastructure\Exceptions\NotFoundException;
+use DDD\Infrastructure\Libs\Config;
+use DDD\Infrastructure\Services\DDDService;
+use DDD\Infrastructure\Services\Service;
+
+/**
+ * A download job ({@see BrowserDownload}) on the background jobs of ddd-agents: each run section of a job in the worker
+ * is one `AgentBackgroundJob` of the conversation that started it (kind {@see BrowserDownloadBackgroundJobProviderService::KIND},
+ * reference = the id of the download; a resume is a new background job of the same download). `BrowserDownload` keeps
+ * the data of the download (pages, files, counters, parameters, its own resumable states STOPPED and STALLED); the
+ * lifecycle towards the conversation and the one end notification belong to ddd-agents.
+ *
+ * | Moment | Here | ddd-agents |
+ * |---|---|---|
+ * | the tool's detach window ends, work is left | {@see detachDownloadIntoBackgroundJob()} | `decideAdmission(…, detachesRunningCall: true)`, `startJob()`; refused: the download stays STOPPED |
+ * | `getWebDownload resume` | {@see startBackgroundJobOfResumedDownload()} | `startJob()` |
+ * | the admin's resume, a job started before the move | {@see startBackgroundJobOfConversation()} | `startJobOfConversation()` |
+ * | DONE or FAILED in the worker | {@see endBackgroundJobOfDownload()} | `endJob()` SUCCEEDED / FAILED, one notification |
+ * | `getWebDownload stop` | {@see stopDownloadByAgent()} | `stopJobByAgent()`, no notification |
+ * | the admin's stop | {@see stopDownloadByAdministrator()} | `stopJobByOwner()`, notified without waking |
+ * | stalled, time limit, a stopped / cancelled / deleted conversation | the provider's reading and `cancel()` | the check, the stamp |
+ *
+ * Rows stored before the move: a RUNNING download without a background job gets one at its next worker slice
+ * ({@see ensureBackgroundJobOfRunningDownload()}); one whose worker chain broke (no slice comes) is marked STALLED by
+ * the daily purge run past the stall limit and reported once ({@see markStalledDownloadWithoutBackgroundJob()}); ended
+ * downloads stay untouched; their old end signals (`BROWSER_DOWNLOAD_ENDED`) stay readable in the conversations.
+ */
+class BrowserDownloadBackgroundJobsService extends Service
+{
+    /** @var string The reason of a download whose conversation no longer exists (a job started before the move) */
+    public const string CONVERSATION_GONE_REASON = 'the conversation that started the download no longer exists; what was stored stays';
+
+    /** @var string The reason of a download whose background job ended while the download still ran */
+    public const string BACKGROUND_JOB_ENDED_REASON = 'its background job of the conversation ended';
+
+    /**
+     * The tool's detach window ended and work is left: the download becomes a background job of the conversation and
+     * its next worker run is queued. Refused (a sub-agent, a synchronous drive, no stored conversation, too many jobs):
+     * no worker run, the download stays STOPPED with the refusal as its reason (resumable), and null is answered.
+     *
+     * @throws AgentRunClaimLostException the turn was stopped meanwhile: the download is stopped, the exception goes on
+     */
+    public function detachDownloadIntoBackgroundJob(BrowserDownload $browserDownload, AgentToolCallProvenance $agentToolCallProvenance): ?AgentBackgroundJob
+    {
+        $agentBackgroundJobsService = $this->getAgentBackgroundJobsService();
+        $agentBackgroundJobAdmission = $agentBackgroundJobsService->decideAdmission($agentToolCallProvenance, BrowserDownloadBackgroundJobProviderService::KIND, true);
+        if (!$agentBackgroundJobAdmission->isAdmitted) {
+            $this->getBrowserDownloadsService()->stopJob($browserDownload, static::buildRefusalReason((string)($agentBackgroundJobAdmission->refusalText ?? $agentBackgroundJobAdmission->refusalReason)));
+            return null;
+        }
+        return $this->startBackgroundJobOfToolCall($browserDownload, $agentToolCallProvenance);
+    }
+
+    /**
+     * `getWebDownload resume` (the download is RUNNING again): a new background job of the same download, then its next
+     * worker run. Refused: the download is STOPPED again with the refusal as its reason, null is answered.
+     *
+     * @throws AgentRunClaimLostException the turn was stopped meanwhile: the download is stopped, the exception goes on
+     */
+    public function startBackgroundJobOfResumedDownload(BrowserDownload $browserDownload, AgentToolCallProvenance $agentToolCallProvenance): ?AgentBackgroundJob
+    {
+        return $this->startBackgroundJobOfToolCall($browserDownload, $agentToolCallProvenance);
+    }
+
+    /**
+     * A background job without a tool call (the admin's resume, a job started before the move): started on the root
+     * conversation of the download. Answers null on success, otherwise the refusal text; the download is then STOPPED
+     * with it as its reason.
+     */
+    public function startBackgroundJobOfConversation(BrowserDownload $browserDownload): ?string
+    {
+        $rootConversation = $this->findRootConversation((int)$browserDownload->conversationId);
+        if ($rootConversation === null || $rootConversation->isDeletedByOwner()) {
+            $this->getBrowserDownloadsService()->stopJob($browserDownload, static::CONVERSATION_GONE_REASON);
+            return static::CONVERSATION_GONE_REASON;
+        }
+        try {
+            $this->getAgentBackgroundJobsService()->startJobOfConversation($rootConversation, $this->buildBackgroundJobStart($browserDownload));
+            return null;
+        } catch (AgentBackgroundJobRefusedException $agentBackgroundJobRefusedException) {
+            $refusalReason = static::buildRefusalReason($agentBackgroundJobRefusedException->getMessage());
+            $this->getBrowserDownloadsService()->stopJob($browserDownload, $refusalReason);
+            return $refusalReason;
+        }
+    }
+
+    /**
+     * Before a worker slice of a RUNNING download: whether it may go on. Its background job runs: yes. Its background job
+     * has ended (stopped, timed out) and the stop hook did not reach the download: the download is stopped, no. No
+     * background job ever (a job started before the move): one is started on the conversation; refused, the download is
+     * stopped, no.
+     */
+    public function ensureBackgroundJobOfRunningDownload(BrowserDownload $browserDownload): bool
+    {
+        $agentBackgroundJob = $this->findBackgroundJobOfDownload($browserDownload);
+        if ($agentBackgroundJob !== null) {
+            if ($agentBackgroundJob->isRunning()) {
+                return true;
+            }
+            $this->getBrowserDownloadsService()->stopJob($browserDownload, static::BACKGROUND_JOB_ENDED_REASON);
+            return false;
+        }
+        if ($this->hasEndedBackgroundJob($browserDownload)) {
+            $this->getBrowserDownloadsService()->stopJob($browserDownload, static::BACKGROUND_JOB_ENDED_REASON);
+            return false;
+        }
+        return $this->startBackgroundJobOfConversation($browserDownload) === null;
+    }
+
+    /**
+     * The download ended in the worker (DONE or FAILED): its running background job ends SUCCEEDED or FAILED and
+     * ddd-agents notifies the conversation once (the text is the provider's outcome); its live note becomes the end
+     * state with the final counts ({@see BrowserDownloadBackgroundJobProviderService::buildEndNote()}), never the
+     * progress of the last check. A job that ended already (a stop came first) is left as it is.
+     */
+    public function endBackgroundJobOfDownload(BrowserDownload $browserDownload): void
+    {
+        $agentBackgroundJob = $this->findBackgroundJobOfDownload($browserDownload);
+        if ($agentBackgroundJob === null || !$agentBackgroundJob->isRunning()) {
+            return;
+        }
+        // the end claim writes the job's live note: the final counts replace the progress of the last check
+        $agentBackgroundJob->liveNote = BrowserDownloadBackgroundJobProviderService::buildEndNote($browserDownload);
+        $this->getAgentBackgroundJobsService()->endJob($agentBackgroundJob, BrowserDownloadBackgroundJobProviderService::mapDownloadStateToEndState((string)$browserDownload->state));
+    }
+
+    /**
+     * The maintenance pass for a RUNNING download whose worker chain is gone and that has no unreported background job
+     * (a download started before the move whose chain broke, or one whose stop hook never reached it), past the stall
+     * limit. A download that never had a background job and whose conversation still exists is reported once: a
+     * background job is started on the conversation FIRST, then the download is marked STALLED (conditional on no
+     * progress meanwhile) and the job ended FAILED at once (the provider's outcome is the stalled report, resumable).
+     * In this order a failure on the way loses nothing: a failed start leaves the download RUNNING for the next pass,
+     * a started job whose end failed is ended by its own check (which reads the stall). Without a conversation, with a
+     * deleted one, after a reported job, or when the start is refused, it is marked STALLED without a report.
+     *
+     * @return bool Whether this call marked the download STALLED
+     */
+    public function markStalledDownloadWithoutBackgroundJob(BrowserDownload $browserDownload): bool
+    {
+        if ($this->findBackgroundJobOfDownload($browserDownload) !== null) {
+            // the check of its background job reads it (and marks a stall there)
+            return false;
+        }
+        $browserDownloadsService = $this->getBrowserDownloadsService();
+        $rootConversation = $browserDownload->conversationId !== null && !$this->hasEndedBackgroundJob($browserDownload)
+            ? $this->findRootConversation((int)$browserDownload->conversationId)
+            : null;
+        if ($rootConversation === null || $rootConversation->isDeletedByOwner()) {
+            return $browserDownloadsService->markJobStalledIfWithoutProgress($browserDownload);
+        }
+        try {
+            $agentBackgroundJob = $this->getAgentBackgroundJobsService()->startJobOfConversation($rootConversation, $this->buildBackgroundJobStart($browserDownload));
+        } catch (AgentBackgroundJobRefusedException) {
+            return $browserDownloadsService->markJobStalledIfWithoutProgress($browserDownload);
+        }
+        if (!$browserDownloadsService->markJobStalledIfWithoutProgress($browserDownload)) {
+            // progress came meanwhile (or the job's first check marked the stall): the job observes the download now
+            return false;
+        }
+        $agentBackgroundJob->liveNote = BrowserDownloadBackgroundJobProviderService::STALLED_NOTE;
+        $this->getAgentBackgroundJobsService()->endJob($agentBackgroundJob, AgentBackgroundJob::STATE_FAILED);
+        return true;
+    }
+
+    /**
+     * `getWebDownload stop`: the background job is CANCELLED (`AGENT_STOP`, no notification: the tool's answer says it)
+     * and its stop hook stops the download; the download is stopped here too when no job stopped it. The stamp comes
+     * first: a check that read the download STOPPED before it would end the job CANCELLED with a notification.
+     */
+    public function stopDownloadByAgent(BrowserDownload $browserDownload): BrowserDownload
+    {
+        $agentBackgroundJob = $this->findBackgroundJobOfDownload($browserDownload);
+        $rootConversation = $agentBackgroundJob !== null ? $this->findRootConversation((int)$agentBackgroundJob->rootConversationId) : null;
+        if ($rootConversation !== null) {
+            $this->getAgentBackgroundJobsService()->stopJobByAgent($rootConversation, (int)$agentBackgroundJob->id);
+        }
+        return $this->getBrowserDownloadsService()->stopJob($browserDownload, BrowserDownloadsService::STOPPED_BY_OPERATOR_REASON);
+    }
+
+    /**
+     * The admin's stop: the background job is CANCELLED and the conversation notified without being woken (ddd-agents'
+     * stop of one job by the owner: the agent reads it in its next turn), then the download is STOPPED with the admin's
+     * reason. The stamp comes first, as in {@see stopDownloadByAgent()}: a check between the two writes would end the
+     * job CANCELLED with a notification that wakes.
+     */
+    public function stopDownloadByAdministrator(BrowserDownload $browserDownload): BrowserDownload
+    {
+        $agentBackgroundJob = $this->findBackgroundJobOfDownload($browserDownload);
+        $rootConversation = $agentBackgroundJob !== null ? $this->findRootConversation((int)$agentBackgroundJob->rootConversationId) : null;
+        $isJobStopped = $rootConversation !== null && $this->getAgentBackgroundJobsService()->stopJobByOwner($rootConversation, $agentBackgroundJob);
+        $browserDownloadsService = $this->getBrowserDownloadsService();
+        $browserDownload = $browserDownloadsService->stopJob($browserDownload, BrowserDownloadsService::STOPPED_BY_ADMINISTRATOR_REASON);
+        if ($isJobStopped && $browserDownload->state === BrowserDownload::STATE_STOPPED && $browserDownload->reason !== BrowserDownloadsService::STOPPED_BY_ADMINISTRATOR_REASON) {
+            // the job's stop hook stopped it first with the reason of an owner's stop
+            $browserDownloadsService->changeJobState($browserDownload, [BrowserDownload::STATE_STOPPED], BrowserDownload::STATE_STOPPED, BrowserDownloadsService::STOPPED_BY_ADMINISTRATOR_REASON);
+        }
+        return $browserDownload;
+    }
+
+    /** The unreported background job of the download (the running one, or one that ended and waits for its notification) */
+    public function findBackgroundJobOfDownload(BrowserDownload $browserDownload): ?AgentBackgroundJob
+    {
+        if (!isset($browserDownload->id)) {
+            return null;
+        }
+        return $this->getAgentBackgroundJobsService()->findUnreportedJobOfReference(BrowserDownloadBackgroundJobProviderService::KIND, (string)$browserDownload->id);
+    }
+
+    /**
+     * What ddd-agents stores of a run section: the label the owner and the model read (`site download dl-7 of
+     * example.com`), the deadline (start + `AI.backgroundJobs.maxRunSeconds`; then TIMED_OUT, the download STOPPED and
+     * resumable), the workspace of the starting call.
+     */
+    public function buildBackgroundJobStart(BrowserDownload $browserDownload): AgentBackgroundJobStart
+    {
+        return AgentBackgroundJobStart::create(
+            BrowserDownloadBackgroundJobProviderService::KIND,
+            (string)$browserDownload->id,
+            static::buildBackgroundJobLabel($browserDownload),
+            (new DateTime())->modify('+' . static::findMaxRunSeconds() . ' seconds'),
+            AgentBackgroundJob::DELIVERY_RESUME,
+            null,
+            $browserDownload->workspaceKey
+        );
+    }
+
+    /** `site download dl-7 of example.com` (at most 255 characters) */
+    public static function buildBackgroundJobLabel(BrowserDownload $browserDownload): string
+    {
+        $host = (string)(parse_url((string)$browserDownload->startUrl, PHP_URL_HOST) ?? '');
+        $kindName = match ($browserDownload->kind) {
+            BrowserDownload::KIND_SITE => 'site',
+            BrowserDownload::KIND_FILES => 'file',
+            default => 'page',
+        };
+        return mb_substr($kindName . ' download ' . $browserDownload->getPublicKey() . ($host !== '' ? ' of ' . $host : ''), 0, 255);
+    }
+
+    /** The limit of one run section in seconds (`AI.backgroundJobs.maxRunSeconds`, the cap ddd-agents applies) */
+    public static function findMaxRunSeconds(): int
+    {
+        return max(60, (int)(Config::get('AI.backgroundJobs.maxRunSeconds') ?? 3600));
+    }
+
+    /** The limit of a started background job in seconds (its deadline minus its start) */
+    public static function findLimitSecondsOfJob(AgentBackgroundJob $agentBackgroundJob): int
+    {
+        $startedAt = $agentBackgroundJob->startedAt ?? null;
+        $deadlineAt = $agentBackgroundJob->deadlineAt ?? null;
+        if ($startedAt === null || $deadlineAt === null) {
+            return static::findMaxRunSeconds();
+        }
+        return max(0, $deadlineAt->getTimestamp() - $startedAt->getTimestamp());
+    }
+
+    /** The reason a refused background job leaves on the download */
+    public static function buildRefusalReason(string $refusalText): string
+    {
+        return 'not moved to the background: ' . rtrim($refusalText, '. ');
+    }
+
+    /**
+     * @throws AgentRunClaimLostException
+     */
+    protected function startBackgroundJobOfToolCall(BrowserDownload $browserDownload, AgentToolCallProvenance $agentToolCallProvenance): ?AgentBackgroundJob
+    {
+        try {
+            $agentBackgroundJob = $this->getAgentBackgroundJobsService()->startJob($agentToolCallProvenance, $this->buildBackgroundJobStart($browserDownload));
+        } catch (AgentBackgroundJobRefusedException $agentBackgroundJobRefusedException) {
+            $this->getBrowserDownloadsService()->stopJob($browserDownload, static::buildRefusalReason($agentBackgroundJobRefusedException->getMessage()));
+            return null;
+        } catch (AgentRunClaimLostException $agentRunClaimLostException) {
+            $this->getBrowserDownloadsService()->stopJob($browserDownload, 'the turn of the conversation was stopped');
+            throw $agentRunClaimLostException;
+        }
+        $this->getBrowserDownloadsService()->queueJob($browserDownload);
+        return $agentBackgroundJob;
+    }
+
+    /**
+     * Whether a background job of the download ended and was reported already (asked when no unreported one is left):
+     * any job of the download's kind and reference ({@see AgentBackgroundJobsService::hasJobOfReference()}).
+     */
+    protected function hasEndedBackgroundJob(BrowserDownload $browserDownload): bool
+    {
+        return $this->getAgentBackgroundJobsService()->hasJobOfReference(BrowserDownloadBackgroundJobProviderService::KIND, (string)$browserDownload->id);
+    }
+
+    /** The conversation, read without rights and without the registry cache; null when it does not exist */
+    protected function findRootConversation(int $conversationId): ?AIConversation
+    {
+        if ($conversationId <= 0) {
+            return null;
+        }
+        /** @var AIConversationsService $aIConversationsService */
+        $aIConversationsService = DDDService::instance()->getService(AIConversationsService::class);
+        DDDService::instance()->deactivateEntityRightsRestrictions();
+        try {
+            $aIConversation = $aIConversationsService->find($conversationId, false);
+            return $aIConversation instanceof AIConversation ? $aIConversation : null;
+        } catch (NotFoundException) {
+            return null;
+        } finally {
+            DDDService::instance()->restoreEntityRightsRestrictionsStateSnapshot();
+        }
+    }
+
+    protected function getAgentBackgroundJobsService(): AgentBackgroundJobsService
+    {
+        /** @var AgentBackgroundJobsService $agentBackgroundJobsService */
+        $agentBackgroundJobsService = DDDService::instance()->getService(AgentBackgroundJobsService::class);
+        return $agentBackgroundJobsService;
+    }
+
+    protected function getBrowserDownloadsService(): BrowserDownloadsService
+    {
+        /** @var BrowserDownloadsService $browserDownloadsService */
+        $browserDownloadsService = DDDService::instance()->getService(BrowserDownloadsService::class);
+        return $browserDownloadsService;
+    }
+}

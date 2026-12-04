@@ -531,7 +531,6 @@ export const BrowserDownloadDetailScreen = ({ api, browserDownloadId, backLink, 
               { id: 'started', label: t('Started', { context: 'browser-download' }), value: <DateCell value={download.changeHistory?.createdTime ?? null} /> },
               { id: 'progress', label: t('Last progress', { context: 'browser-download' }), value: download.lastProgressAt ? <DateCell value={download.lastProgressAt} /> : null },
               { id: 'finished', label: t('Ended', { context: 'browser-download' }), value: download.finishedAt ? <DateCell value={download.finishedAt} /> : null },
-              { id: 'reported', label: t('Reported to the agent', { context: 'browser-download' }), value: download.reportedAt ? <DateCell value={download.reportedAt} /> : null },
             ]}
           />
         </CardContent>

@@ -14,7 +14,8 @@ use Symfony\Component\Messenger\Attribute\AsMessageHandler;
 /**
  * Runs one time slice of a download job: {@see BrowserDownloadsService::runWorkerSlice()} (as the job's operator, its
  * rows without row rights, retries after a failed run). A job that is no longer running (stopped, done, purged) ends the
- * chain. A run the worker loses (killed) is continued by `resume` after the stall time.
+ * chain. A run the worker loses (killed) is marked STALLED by the check of the job's background job (ddd-agents) after
+ * the stall time; `resume` continues it.
  */
 #[AsMessageHandler(fromTransport: BrowserDownloadHandler::TRANSPORT)]
 class BrowserDownloadHandler extends AppMessageHandler

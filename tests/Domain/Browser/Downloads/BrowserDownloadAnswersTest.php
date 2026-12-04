@@ -57,7 +57,9 @@ class BrowserDownloadAnswersTest extends TestCase
         self::assertStringContainsString(BrowserDownloadAnswersService::FOREIGN_NOTE, $pagesAnswer, 'ask before the media library');
 
         $reportText = (new WiredBrowserDownloadReportsService($wiredBrowserDownloadsService))->buildReportText($browserDownload);
-        self::assertStringContainsString('ended: done', $reportText);
+        self::assertStringContainsString('): done.', $reportText);
+        self::assertStringNotContainsString('Tell the operator', $reportText, 'facts only: the notification of ddd-agents asks for nothing');
+        self::assertStringNotContainsString(BrowserDownloadReportsService::RESUME_SENTENCE, $reportText, 'a done job is not resumed');
         self::assertStringContainsString('1 failed', $reportText);
         self::assertStringContainsString('getWebDownload with download ' . $browserDownload->getPublicKey(), $reportText);
     }
@@ -74,6 +76,25 @@ class BrowserDownloadAnswersTest extends TestCase
         self::assertStringContainsString('files 0 of 1', $filesAnswer);
         self::assertStringContainsString(': running.', $filesAnswer);
         self::assertStringContainsString('runs on in the background', $filesAnswer);
+    }
+
+    /**
+     * A small file saved within the call: the answer names its path in the own drive and how the shell reaches it (the
+     * shell starts in work/<conversation>/; a bare `web/…` there is not found).
+     */
+    public function testASavedFileNamesItsDrivePathAndItsPathInTheShell(): void
+    {
+        $wiredBrowserDownloadsService = new WiredBrowserDownloadsService();
+        $wiredBrowserDownloadsService->scriptedDownloadRendererService->addFetch('https://www.rfc-editor.org/rfc/rfc2606.txt', ScriptedFetch::whole('Network Working Group', 'text/plain'));
+        $browserDownload = $wiredBrowserDownloadsService->createJob(BrowserDownload::KIND_FILES, new BrowserFileSinkContext(), ['https://www.rfc-editor.org/rfc/rfc2606.txt'], new BrowserDownloadParameters());
+        $browserDownload = $wiredBrowserDownloadsService->runJob($browserDownload, 60, false, false);
+        self::assertSame(BrowserDownload::STATE_DONE, $browserDownload->state);
+
+        $filesAnswer = (new WiredBrowserDownloadAnswersService($wiredBrowserDownloadsService))->buildFilesAnswer($browserDownload);
+
+        self::assertStringContainsString('- rfc2606.txt: web/rfc-editor.org/files/rfc2606.txt', $filesAnswer);
+        self::assertStringContainsString(BrowserDownloadAnswersService::PATHS_SENTENCE, $filesAnswer);
+        self::assertStringContainsString('in the shell write /workspace/<path>', $filesAnswer);
     }
 
     public function testALongAnswerIsCutAtALineEnd(): void

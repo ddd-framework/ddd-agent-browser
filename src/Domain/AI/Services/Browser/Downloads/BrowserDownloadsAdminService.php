@@ -89,7 +89,8 @@ class BrowserDownloadsAdminService extends Service
     }
 
     /**
-     * Stops a running job (what is stored stays).
+     * Stops a running job (what is stored stays). Beside ddd-agents its background job ends CANCELLED and the
+     * conversation is notified without being woken ({@see BrowserDownloadsService::stopJobByAdministrator()}).
      * @throws ConflictException the job is not running
      */
     public function stopDownload(BrowserDownload $browserDownload): BrowserDownload
@@ -97,22 +98,20 @@ class BrowserDownloadsAdminService extends Service
         if (!$browserDownload->isRunning()) {
             throw new ConflictException('The download job is not running.');
         }
-        return $this->getBrowserDownloadsService()->stopJob($browserDownload);
+        return $this->getBrowserDownloadsService()->stopJobByAdministrator($browserDownload);
     }
 
     /**
-     * Resumes a stopped or stalled job where it stood and queues its next worker run.
-     * @throws ConflictException the job is neither stopped nor stalled
+     * Resumes a stopped or stalled job where it stood, starts its background job of the conversation (beside
+     * ddd-agents) and queues its next worker run ({@see BrowserDownloadsService::resumeJobByAdministrator()}).
+     * @throws ConflictException the job is neither stopped nor stalled, or its background job was refused
      */
     public function resumeDownload(BrowserDownload $browserDownload): BrowserDownload
     {
         if (!in_array($browserDownload->state, [BrowserDownload::STATE_STOPPED, BrowserDownload::STATE_STALLED], true)) {
             throw new ConflictException('Only a stopped or stalled download job can be resumed.');
         }
-        $browserDownloadsService = $this->getBrowserDownloadsService();
-        $browserDownload = $browserDownloadsService->resumeJob($browserDownload);
-        $browserDownloadsService->queueJob($browserDownload);
-        return $browserDownload;
+        return $this->getBrowserDownloadsService()->resumeJobByAdministrator($browserDownload);
     }
 
     /** A further page exists; the probe row beyond the limit is removed from the set */

@@ -12,7 +12,8 @@ use Symfony\Component\DependencyInjection\ParameterBag\ParameterBag;
 
 // the package's own vendor in CI; inside a host's vendor/ (built in place) the host's autoloader plus the test namespace
 if (is_file(__DIR__ . '/../vendor/autoload.php')) {
-    require __DIR__ . '/../vendor/autoload.php';
+    /** @var Composer\Autoload\ClassLoader $classLoader */
+    $classLoader = require __DIR__ . '/../vendor/autoload.php';
 } else {
     /** @var Composer\Autoload\ClassLoader $hostClassLoader */
     $hostClassLoader = require __DIR__ . '/../../../autoload.php';
@@ -25,6 +26,13 @@ if (is_file(__DIR__ . '/../vendor/autoload.php')) {
         static fn(string $className): bool => !str_starts_with($className, 'App\\'),
         ARRAY_FILTER_USE_KEY
     ));
+    $classLoader = $hostClassLoader;
+}
+
+// the database suite (tests/Integration) boots a real kernel on the throwaway databases of ddd-agents instead
+if (in_array(getenv('DDD_AGENTS_TEST_DRIVER'), ['pdo_mysql', 'pdo_pgsql'], true)) {
+    require __DIR__ . '/Integration/bootstrap.php';
+    return;
 }
 
 // entities with lazy relations read the application's default repository type (the operator tests build an account)

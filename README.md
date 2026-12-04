@@ -162,6 +162,33 @@ Session rules:
 - Sessions and their log (navigations with redirects, typed texts, consent questions and releases, refusals, stored
   files) are kept in `BrowserSessions` / `BrowserSessionEvents` for the admin.
 
+## Web downloads
+
+`agent.web.downloads` (`Agent.Web.Downloads`: `saveWebPage`, `saveWebSite`, `saveWebFile`, `getWebDownload`) stores
+pages, sites and files into the host's file sink as download jobs (`BrowserDownload` with its pages and files; tables
+`BrowserDownloads`, `BrowserDownloadPages`, `BrowserDownloadFiles`). Details: skill
+`ddd-module-agent-browser-specialist`, `references/web-downloads.md`.
+
+- A tool call works on its job for the detach window of ddd-agents' background jobs
+  (`AI.backgroundJobs.detachWindowSeconds`, 30 s). Done within it: the answer carries the result.
+- Work left: the job becomes a background job of the conversation (`AgentBackgroundJob`, kind `browser.download`,
+  reference = the id of the download), the answer says so, and the worker goes on in slices
+  (`BrowserDownloadMessage` on the transport `agent_browser_downloads`, `max_retries: 0`). ddd-agents notifies the
+  conversation once when the job ends: DONE as SUCCEEDED, FAILED, STALLED (no progress for
+  `AI.Browser.downloads.stallTimeoutSeconds`, read by the background job's check) as FAILED, which wakes the
+  conversation. After `AI.backgroundJobs.maxRunSeconds` the background job ends TIMED_OUT and the download is STOPPED
+  (resumable).
+- Where ddd-agents refuses the background job (a sub-agent, a synchronous drive, no stored conversation, too many
+  jobs) the download stays STOPPED and the answer says it can be resumed.
+- Stops: `getWebDownload` with `action: stop` (no notification), the admin's stop (notified without waking), and a
+  stop, run cancel or deletion of the conversation (ddd-agents calls the provider's `cancel()`, which stops the
+  download). A resume (`getWebDownload` `action: resume`, the admin's `/resume`) starts a new background job of the
+  same download.
+
+Host: the transport `agent_browser_downloads` with a consumer, ddd-agents' transport `ai_background_jobs` with its
+worker and the reaper (`app:agent:reap`) for the checks, the three tables (the schema diff drops the former column
+`BrowserDownloads.reportedAt`).
+
 ## Customising the renderer call
 
 The page tools' screenshot call is `DDD\Domain\AI\Repo\Argus\Browser\Pages\ArgusBrowserPageScreenshot`.
@@ -349,7 +376,7 @@ contract only grows: the renderer is deployed first, then the PHP release that r
 | Command | |
 |---|---|
 | `app:agent-browser:check-renderer [--format=json]` | the deploy check of both deployments (exit 1 on a problem) |
-| `app:agent-browser:purge-sessions [--dryRun]` | deletes sessions and their log after the retention time (500 per run) |
+| `app:agent-browser:purge-sessions [--dryRun]` | deletes sessions and their log after the retention time (500 per run) and the rows of ended download jobs (their files stay); stalled downloads are marked by the check of their background job, not here |
 
 The former names `app:browser:check-renderer` and `app:browser:purge-sessions` stay as aliases.
 

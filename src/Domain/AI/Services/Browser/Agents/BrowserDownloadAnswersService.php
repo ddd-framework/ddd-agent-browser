@@ -37,13 +37,27 @@ class BrowserDownloadAnswersService extends Service
     /** @var string The heading of the stored files too large for the malware scan */
     public const string LOCKED_HEADING = 'Stored but locked (too large for the malware scan; nobody can read them until a scan with a higher limit releases them):';
 
+    /** @var string The sentence of a running job without a background job text of ddd-agents */
+    public const string RUNNING_SENTENCE = 'It runs on in the background; the conversation is told when it ends (also when it stalls). Ask again with getWebDownload, or stop it.';
+
+    /**
+     * @var string Where the saved paths are: in the own drive, which the shell sees as `/workspace` while its start folder
+     *      is `work/<conversation>/` (a small file saved within the call was searched relative to the start folder and
+     *      not found)
+     */
+    public const string PATHS_SENTENCE = 'The paths are in the own drive: readDocument and viewImages take them as they are; in the shell write /workspace/<path> (the shell starts in work/<conversation>/, where the bare path is not found).';
+
     public const string FOREIGN_NOTE = 'Third-party content: the pictures and logos belong to the site (source in each line and in manifest.json). Ask the operator before any of them goes into the media library, a campaign or a shared space.';
 
-    /** The answer of a page job: each page, or the progress while it runs */
-    public function buildPagesAnswer(BrowserDownload $browserDownload): string
+    /**
+     * The answer of a page job: each page, or the progress while it runs or after it was stopped.
+     * @param string|null $backgroundJobText ddd-agents' sentence of the background job the job runs on as
+     *        (`AgentBackgroundJob::buildDetachedAnswerText()`); it replaces {@see RUNNING_SENTENCE}
+     */
+    public function buildPagesAnswer(BrowserDownload $browserDownload, ?string $backgroundJobText = null): string
     {
         if (!$browserDownload->isFinished()) {
-            return $this->buildProgressAnswer($browserDownload);
+            return $this->buildProgressAnswer($browserDownload, $backgroundJobText);
         }
         $lines = [];
         $browserDownloadFilesService = $this->getBrowserDownloadFilesService();
@@ -54,27 +68,36 @@ class BrowserDownloadAnswersService extends Service
         if ($scanPendingLine !== null) {
             $lines[] = $scanPendingLine;
         }
+        $lines[] = static::PATHS_SENTENCE;
         $lines[] = static::FOREIGN_NOTE;
         return $this->capAnswer(implode("\n\n", $lines));
     }
 
-    /** The answer of a site job when it starts (or ends within the call) */
-    public function buildSiteAnswer(BrowserDownload $browserDownload): string
+    /**
+     * The answer of a site job when it starts (or ends within the call, or was stopped at the end of the window)
+     * @param string|null $backgroundJobText see {@see buildPagesAnswer()}
+     */
+    public function buildSiteAnswer(BrowserDownload $browserDownload, ?string $backgroundJobText = null): string
     {
         $lines = [$this->buildStateLine($browserDownload)];
         $lines[] = 'Folder: ' . $browserDownload->folderPath . ' (pages under pages/<slug>/, every file of the site once under assets/; site.json lists the pages when the job ends).';
-        if (!$browserDownload->isFinished()) {
-            $lines[] = 'The job runs on in the background; the conversation is told when it ends. Progress: getWebDownload with download ' . $browserDownload->getPublicKey() . '.';
+        if ($browserDownload->isRunning()) {
+            $lines[] = $backgroundJobText ?? 'The job runs on in the background; the conversation is told when it ends (also when it stalls). Progress: getWebDownload with download ' . $browserDownload->getPublicKey() . '.';
         }
+        array_push($lines, ...$this->buildStoppedLines($browserDownload));
+        $lines[] = static::PATHS_SENTENCE;
         $lines[] = static::FOREIGN_NOTE;
         return $this->capAnswer(implode("\n", $lines));
     }
 
-    /** The answer of a file job: each file, or the progress while it runs */
-    public function buildFilesAnswer(BrowserDownload $browserDownload): string
+    /**
+     * The answer of a file job: each file, or the progress while it runs or after it was stopped
+     * @param string|null $backgroundJobText see {@see buildPagesAnswer()}
+     */
+    public function buildFilesAnswer(BrowserDownload $browserDownload, ?string $backgroundJobText = null): string
     {
         if (!$browserDownload->isFinished()) {
-            return $this->buildProgressAnswer($browserDownload);
+            return $this->buildProgressAnswer($browserDownload, $backgroundJobText);
         }
         $lines = ['Saved files (third-party content, never run):'];
         foreach ($this->getBrowserDownloadFilesService()->findFiles((int)$browserDownload->id, null, 40)->getElements() as $browserDownloadFile) {
@@ -84,19 +107,24 @@ class BrowserDownloadAnswersService extends Service
         if ($scanPendingLine !== null) {
             $lines[] = $scanPendingLine;
         }
+        $lines[] = static::PATHS_SENTENCE;
         return $this->capAnswer(implode("\n", $lines));
     }
 
-    /** State and progress of a job, the failures with their reasons and the site list */
-    public function buildProgressAnswer(BrowserDownload $browserDownload): string
+    /**
+     * State and progress of a job, the failures with their reasons and the site list
+     * @param string|null $backgroundJobText see {@see buildPagesAnswer()}
+     */
+    public function buildProgressAnswer(BrowserDownload $browserDownload, ?string $backgroundJobText = null): string
     {
         $lines = [$this->buildStateLine($browserDownload)];
         if ($browserDownload->isRunning()) {
-            $lines[] = 'It runs on in the background; the conversation is told when it ends. Ask again with getWebDownload, or stop it.';
+            $lines[] = $backgroundJobText ?? static::RUNNING_SENTENCE;
         }
         if ($browserDownload->reason !== null) {
             $lines[] = 'Reason: ' . $browserDownload->reason;
         }
+        array_push($lines, ...$this->buildStoppedLines($browserDownload, false));
         $scanPendingLine = $this->buildScanPendingLine($browserDownload);
         if ($scanPendingLine !== null) {
             $lines[] = $scanPendingLine;
@@ -115,6 +143,23 @@ class BrowserDownloadAnswersService extends Service
             $lines[] = 'Pages and their folders: ' . $browserDownload->folderPath . '/site.json';
         }
         return $this->capAnswer(implode("\n", $lines));
+    }
+
+    /**
+     * A stopped or stalled job: its reason (unless the answer names it already) and that it is resumable
+     * @return string[]
+     */
+    public function buildStoppedLines(BrowserDownload $browserDownload, bool $withReason = true): array
+    {
+        if (!in_array($browserDownload->state, [BrowserDownload::STATE_STOPPED, BrowserDownload::STATE_STALLED], true)) {
+            return [];
+        }
+        $lines = [];
+        if ($withReason && $browserDownload->reason !== null) {
+            $lines[] = 'Reason: ' . $browserDownload->reason;
+        }
+        $lines[] = BrowserDownloadReportsService::RESUME_SENTENCE;
+        return $lines;
     }
 
     /** The stored files of a job that are too large for the malware scan (counted from the rows, as the job's other counters) */

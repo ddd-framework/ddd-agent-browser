@@ -13,6 +13,7 @@ use DDD\Infrastructure\Exceptions\ConflictException;
 use DDD\Presentation\Api\Admin\Browser\BrowserSessionsControllerTrait;
 use DDD\Tests\Browser\Fakes\Downloads\WiredBrowserDownloadsAdminService;
 use DDD\Tests\Browser\Fakes\Downloads\WiredBrowserDownloadsService;
+use DDD\Domain\AI\Services\Browser\Downloads\BrowserDownloadsService;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
 
@@ -27,7 +28,7 @@ class BrowserDownloadsAdminServiceTest extends TestCase
 
         $browserDownload = $adminService->stopDownload($browserDownload);
         self::assertSame(BrowserDownload::STATE_STOPPED, $browserDownload->state);
-        self::assertSame('stopped by the operator', $browserDownload->reason);
+        self::assertSame(BrowserDownloadsService::STOPPED_BY_ADMINISTRATOR_REASON, $browserDownload->reason);
 
         $browserDownload = $adminService->resumeDownload($browserDownload);
         self::assertSame(BrowserDownload::STATE_RUNNING, $browserDownload->state);

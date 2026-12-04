@@ -19,6 +19,7 @@ use DDD\Domain\AI\Entities\Browser\Files\BrowserFileToStore;
 use DDD\Domain\AI\Entities\Browser\Files\BrowserStoredFile;
 use DDD\Domain\AI\Entities\Browser\Files\BrowserStoredFiles;
 use DDD\Domain\AI\Entities\Browser\Renderer\BrowserRendererContract;
+use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSession;
 use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSessionAnswer;
 use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSessionEvent;
 use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSessionRequest;
@@ -864,6 +865,18 @@ class BrowserDownloadWorkService extends Service
         $browserDownloadPage->state = BrowserDownloadPage::STATE_FAILED;
         $browserDownloadPage->reason = mb_substr($reason, 0, 1000);
         $this->getBrowserDownloadPagesService()->savePage($browserDownloadPage);
+    }
+
+    /**
+     * The conversation's open browser session of a job saved from it (`via` session), or null: the job has no
+     * conversation, or the conversation has no open session any more.
+     */
+    public function findOpenSessionOfJobConversation(BrowserDownload $browserDownload): ?BrowserSession
+    {
+        if ($browserDownload->conversationId === null) {
+            return null;
+        }
+        return $this->getBrowserSessionsService()->findOpenSessionOfConversation((int)$browserDownload->conversationId);
     }
 
     /**

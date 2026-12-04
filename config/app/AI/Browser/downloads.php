@@ -8,17 +8,20 @@ declare(strict_types=1);
  * the reason at the file; the job goes on.
  *
  * A config file replaces the module's default file as a whole: keep every key.
+ *
+ * How long a tool call works on its job itself is the detach window of ddd-agents' background jobs
+ * (`AI.backgroundJobs.detachWindowSeconds`, 30 s); a run section of a job in the worker ends after
+ * `AI.backgroundJobs.maxRunSeconds` (its background job TIMED_OUT, the job STOPPED and resumable).
  */
 return [
-    // seconds a tool call works on its job itself before the worker takes over (the answer then names the job)
-    'inlineBudgetSeconds' => 40,
     // seconds one worker run works before it queues the job again (no worker is bound for long)
     'workerSliceSeconds' => 240,
-    // store rate a tool call assumes for the drive (bytes per second, conservative): inside the inline budget a fetched
+    // store rate a tool call assumes for the drive (bytes per second, conservative): inside the detach window a fetched
     // file is only stored when it fits the rest of it; a larger one goes to the worker (the tool call never runs into
     // its own time limit)
     'inlineStoreBytesPerSecond' => 2000000,
-    // seconds without progress after which a running job is STALLED (resumable with `resume`)
+    // seconds without progress after which a running job is STALLED (resumable with `resume`); read by the check of its
+    // background job (ddd-agents), whose end notification then wakes the conversation
     'stallTimeoutSeconds' => 1800,
     // file ids one `files` call asks for (the renderer answers at most 8 MB per packet and names the rest)
     'packetFileIds' => 200,

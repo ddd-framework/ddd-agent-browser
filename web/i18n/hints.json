@@ -113,7 +113,6 @@
   "Refresh": "Browser admin screen (maintenance view of the browser sessions AI agents run in a headless browser renderer): button that reloads the data.",
   "Renderer__browser": "Browser admin screen (maintenance view of the browser sessions AI agents run in a headless browser renderer): card title: the headless browser service that renders pages for the agents.",
   "Repeated__browser-download-page-state": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): state badge of a page: same text as a page saved before, not saved again.",
-  "Reported to the agent__browser-download": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): field label: when the agent received the job's final report.",
   "Resume download__browser-action": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): button: continue a stopped or stalled job where it stood.",
   "Resume the download %name%": "Browser admin screen, download jobs (AI agents save web pages, whole sites or files into the cloud drive as background jobs): screen-reader label of the row's resume button; %name% = job URL or folder, keep the placeholder.",
   "Role__browser-renderer": "Browser admin screen (maintenance view of the browser sessions AI agents run in a headless browser renderer): label of the renderer deployment's role (stateless, session or all; technical values shown as is).",

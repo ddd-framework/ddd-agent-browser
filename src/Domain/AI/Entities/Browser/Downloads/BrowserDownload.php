@@ -22,6 +22,14 @@ use DDD\Domain\AI\Services\Browser\Downloads\BrowserDownloadsService;
  * rows of the job are its bookkeeping (state, counters, progress); the files stay in the drive and never expire. A
  * worker run takes a time slice and queues itself again; after a stop it continues at the first open file. A file or
  * page that fails gets its reason, the job goes on. The rows are purged with the sessions (`purge-sessions`).
+ *
+ * Beside ddd-agents each run section in the worker is a background job of the conversation (`AgentBackgroundJob`,
+ * kind `browser.download`, reference = this id): its lifecycle towards the conversation and its one end notification
+ * are ddd-agents'. This row keeps the data of the download and its own resumable states STOPPED and STALLED.
+ *
+ * Rows stored before that move: the column `reportedAt` (when the module wrote its own end signal
+ * `BROWSER_DOWNLOAD_ENDED`) is no longer read or written; the schema diff of the host drops it. A RUNNING row without a
+ * background job gets one at its next worker slice; ended rows stay as they are.
  */
 #[LazyLoadRepo(LazyLoadRepo::DB, DBBrowserDownload::class)]
 #[DatabaseIndex(indexType: DatabaseIndex::TYPE_INDEX, indexColumns: ['conversationId', 'id'])]
@@ -42,10 +50,10 @@ class BrowserDownload extends Entity
     /** Every page and file has its outcome */
     public const string STATE_DONE = 'DONE';
 
-    /** Stopped by the operator (`getWebDownload stop`); `resume` continues */
+    /** Stopped (the operator's `getWebDownload stop`, the admin, the stop hook of its background job, its time limit); `resume` continues */
     public const string STATE_STOPPED = 'STOPPED';
 
-    /** No progress for `stallTimeoutSeconds`; `resume` continues */
+    /** No progress for `stallTimeoutSeconds` (marked by the check of its background job); `resume` continues */
     public const string STATE_STALLED = 'STALLED';
 
     /** The job could not run at all (no renderer, no drive); the reason says why */
@@ -135,7 +143,7 @@ class BrowserDownload extends Entity
     #[DatabaseColumn(sqlType: DatabaseColumn::SQL_TYPE_BIGINT)]
     public ?int $bytesStored = 0;
 
-    /** @var string|null Why the job failed or stalled */
+    /** @var string|null Why the job failed, stalled or was stopped */
     #[Length(max: 1000)]
     #[DatabaseIndex(indexType: DatabaseIndex::TYPE_NONE)]
     public ?string $reason = null;
@@ -145,10 +153,6 @@ class BrowserDownload extends Entity
 
     #[DatabaseIndex(indexType: DatabaseIndex::TYPE_NONE)]
     public ?DateTime $finishedAt = null;
-
-    /** @var DateTime|null When the end report went to the conversation (once) */
-    #[DatabaseIndex(indexType: DatabaseIndex::TYPE_NONE)]
-    public ?DateTime $reportedAt = null;
 
     public function getParameters(): BrowserDownloadParameters
     {

@@ -19,8 +19,10 @@ enum BrowserConversationSignalSource: string implements ConversationSignalSource
     /**
      * A download job the conversation started ended in a worker (done, stopped, or failed): the platform names the
      * job, its counts and the folder, so the agent can report it. Work: the agent answers it; a running turn takes it
-     * at its next model call. Written by the server from the job's rows
-     * ({@see \DDD\Domain\AI\Services\Browser\Agents\BrowserDownloadReportsService}), never posted by a client.
+     * at its next model call. Never posted by a client.
+     *
+     * No longer written: a download's end now reaches the conversation as the end notification of its background job
+     * (ddd-agents, kind `browser.download`). The case stays so that stored signal rows keep their meaning.
      */
     case BROWSER_DOWNLOAD_ENDED = 'BROWSER_DOWNLOAD_ENDED';
 

@@ -1,5 +1,92 @@
 # Changelog
 
+## Unreleased
+
+Breaking: a download job's lifecycle towards the conversation and its end report move to the background jobs of
+`mgamadeus/ddd-agents` (needs the ddd-agents release with `AgentBackgroundJob`; the Composer `conflict` on older
+ddd-agents is set at the release). The host applies the schema diff (column `BrowserDownloads.reportedAt` dropped,
+only after the code that no longer maps it is rolled out) and runs ddd-agents' transport `ai_background_jobs` with its
+worker and the reaper cron.
+
+- feat: each run section of a download job in the worker is a background job of the conversation (`AgentBackgroundJob`,
+  kind `browser.download`, reference = the id of the `BrowserDownload`; a resume is a new background job of the same
+  download). New `BrowserDownloadBackgroundJobProviderService` (provider: `readState()` marks a download without
+  progress STALLED, `collectOutcome()` = `BrowserDownloadReportsService::buildReportText()` with the folder as
+  `fullResultLocation`, `cancel()` = the stop hook, `describeLive()` = `pages 12 of 40, files 88 of 310`, and at the end
+  the end state with the final counts, `done: pages 40 of 40, files 304 of 310`, `buildEndNote()`) and
+  `BrowserDownloadBackgroundJobsService` (detach after the tool's window, start on resume, end, the agent's and the
+  admin's stop). `BrowserDownload` keeps the data of the download and its resumable states STOPPED and STALLED.
+- feat: a tool call works on its job only for ddd-agents' detach window, shared by the calls of one model step
+  (`AgentBackgroundJobsService::findDetachWindowSecondsOfCall()`: what the calls before it in the same step left of
+  `AI.backgroundJobs.detachWindowSeconds`, 30 s, at least 3 s; before 40 s of its own). Work left:
+  `decideAdmission(…, 'browser.download', detachesRunningCall: true)`, `startJob()`, only then the worker run is queued.
+  Refused (a sub-agent, a synchronous drive, no stored conversation, too many jobs) or the turn stopped meanwhile: no
+  worker run, the download stays STOPPED with the reason `not moved to the background: …`, the answer says it is
+  resumable. The answer of a detached job carries ddd-agents' sentence ("Still running in the background as job #N …").
+- feat: exactly one end notification, written by ddd-agents: DONE ends the background job SUCCEEDED, FAILED (four failed
+  slices, operator gone) FAILED, both wake the conversation. STALLED is notified too (as FAILED, it wakes), with the
+  sentence how to resume; after `AI.backgroundJobs.maxRunSeconds` the background job ends TIMED_OUT and the download is
+  STOPPED (resumable); the admin's stop (`BrowserDownloadsAdminService::stopDownload()`) ends it CANCELLED and notifies
+  without waking (the reason stays "stopped by an administrator"); the agent's `getWebDownload stop` ends it CANCELLED
+  without a notification (the answer says it). Both stops stamp the background job before the download is STOPPED, so a
+  check in between cannot end it with a notification of its own. The end report is facts only ("Download dl-7 (…):
+  stalled. …", plus `BrowserDownloadReportsService::RESUME_SENTENCE` for a stopped or stalled job); its reason is a
+  marked passage (`BrowserDownloadReportsService::REASON_SOURCE`: a failed worker run quotes its error message, which can
+  carry texts of the site).
+- feat: stop hook. A stop, run cancel or deletion of the conversation stamps the background job; ddd-agents then calls
+  the provider's `cancel()`, which stops the download (`BrowserDownloadsService::stopJob()` with the reason of the stop).
+  A late stop hook of an older run section does not stop a download that a resume gave a newer job.
+- fix: a running slice never writes over a stop. The state of a job (`state`, `reason`, `finishedAt`) changes only by
+  conditional UPDATEs (new `BrowserDownloadsService::changeJobState()`, DQL for MariaDB and PostgreSQL); `saveJob()` of a
+  stored row writes every other column (`WORK_COLUMNS`) and the reason only while the row is RUNNING. `stopJob()`,
+  `finishJob()`, `abortJob()` and `resumeJob()` go through it; a slice whose end loses keeps the stored state.
+- feat: the stall check runs with the background job's check (every 30 s at the latest) instead of once a day in
+  `app:agent-browser:purge-sessions` (new `BrowserDownloadsService::markJobStalledIfWithoutProgress()`, conditional on
+  `lastProgressAt`).
+- fix: the answers of `saveWebFile`, `saveWebPage` and `saveWebSite` say where the paths are
+  (`BrowserDownloadAnswersService::PATHS_SENTENCE`: in the own drive, as they are for `readDocument` and `viewImages`,
+  `/workspace/<path>` in the shell, whose start folder is `work/<conversation>/`, where a bare path is not found); the
+  skill `Agent.Web.Downloads` says the same.
+- fix: `getWebDownload` `resume` (and the admin's resume, 409) of a job saved from the conversation's browser session
+  whose session has ended or shows another page is refused with what to do instead
+  (`BrowserDownloadsService::findResumeRefusal()`, `SESSION_ENDED_RESUME_REFUSAL`: save the page again with
+  `saveWebPage`); a resume there made every open page fail. A job saved by address stays resumable without a session (it
+  opens its own).
+- feat: new `BrowserDownloadsService::stopJobByAdministrator()`, `resumeJobByAdministrator()` (409 also when ddd-agents
+  refuses the new background job; the download stays STOPPED with the refusal), `endBackgroundJob()`,
+  `ensureBackgroundJob()` (before each worker slice: a job whose background job ended is stopped; a job without one gets
+  one), constants `STOPPED_BY_OPERATOR_REASON`, `STOPPED_BY_ADMINISTRATOR_REASON`, `STALLED_REASON_FORMAT`.
+  `hasEndedBackgroundJob()` asks ddd-agents' `AgentBackgroundJobsService::hasJobOfReference()`.
+- change: `BrowserDownloadsService::resumeJob()` answers `bool` (whether it resumed) instead of the job; `stopJob()`
+  takes an optional reason. The answers name a stopped or stalled job as resumable
+  (`BrowserDownloadAnswersService::buildStoppedLines()`, `RUNNING_SENTENCE`; the build methods take an optional
+  background job sentence).
+- removed: `BrowserDownload::$reportedAt` (column `reportedAt`), `BrowserDownloadsService::reportEndToConversation()`,
+  `BrowserDownloadsService::markStalledJobs()`, `BrowserDownloadReportsService::reportEnd()`, the config key
+  `AI.Browser.downloads.inlineBudgetSeconds`. The signal source `BrowserConversationSignalSource::BROWSER_DOWNLOAD_ENDED`
+  is no longer written; the case stays so that stored signal rows stay readable.
+- Stored rows: `BrowserDownloads.reportedAt` is no longer read; drop the column with the schema diff after the code is
+  rolled out. A RUNNING download started before this change gets its background job at its next worker slice
+  (`startJobOfConversation()`); ended downloads stay as they are. A RUNNING row whose worker chain is gone (no slice
+  comes; no unreported background job) is marked STALLED by the daily purge run once it is past `stallTimeoutSeconds`
+  (`BrowserDownloadsService::markStalledJobsWithoutWorker()`, at most 200 per run): a download that never had a
+  background job and whose conversation still exists is reported once (a background job is started on the conversation
+  first and ended FAILED at once, `BrowserDownloadBackgroundJobsService::markStalledDownloadWithoutBackgroundJob()`; if
+  that start fails, the download stays RUNNING for the next pass); without a conversation, with a deleted one or after a
+  reported job it stays STALLED without a report. Without ddd-agents the same pass marks stalls.
+- change (web): the download detail screen no longer shows the row "Reported to the agent" and the type
+  `BrowserDownload` drops `reportedAt` (the end report is the background job's of ddd-agents). The text key
+  `Reported to the agent` (context `browser-download`) leaves `i18n-keys.json`.
+- chore: `i18n/server-messages.json` rebuilt (`resumeJobByAdministrator()` throws the resume conflict too).
+- docs: skill `ddd-module-agent-browser-specialist` (rule 10, `references/web-downloads.md` › Background jobs of
+  ddd-agents), README › Web downloads, agent skill `Agent.Web.Downloads` (30 s, notification on stall and time limit,
+  stopped in a sub-agent).
+- test: database suite `integration` (`tests/Integration`, a run of its own on ddd-agents' throwaway databases and test
+  support, MariaDB and PostgreSQL): the conditional state writes, the save of a slice over a stop, the provider on the
+  real background jobs (admission, start, end, one report), the check before a slice, the stall pass.
+  `BrowserDownloadBackgroundJobTest` with ddd-agents' background jobs in memory (`tests/Fakes/Downloads/BackgroundJobs/`;
+  the jobs' fake keeps the stored state apart from the objects).
+
 ## 0.7.4
 
 - feat: headers of a gateway in front of the renderer: `AI.Browser.renderer.extraHeaders` / env

@@ -6,6 +6,7 @@ Short names are relative to `DDD\Domain\AI\{Entities,Services,Repo}\Browser\…`
 
 - [Tools and skill](#tools-and-skill)
 - [Job model](#job-model)
+- [Background jobs of ddd-agents](#background-jobs-of-ddd-agents)
 - [Where the files land](#where-the-files-land)
 - [The file sink contract](#the-file-sink-contract)
 - [Worker, transport and retries](#worker-transport-and-retries)
@@ -22,7 +23,7 @@ Short names are relative to `DDD\Domain\AI\{Entities,Services,Repo}\Browser\…`
 | `saveWebPage` | one page or several (`url` / `urls`), or without an address the page open in the browser session as it is now (after clicks); `parts` (`AgentWebDownloadsMCPPackage::PARTS`: text, html, images, screenshots, logo, stylesheets, fonts, media, all), `images` content / all, `device` desktop / mobile |
 | `saveWebSite` | a whole site as a job: from the start page every page of the same host (www. is the same host) reached by links, breadth first, each address once; a page whose text equals a saved one is not followed. `maxPages` (≥ 1), `maxDepth` (≥ 0), `pathPrefix` (normalised to a leading `/`), `folder` (a folder of the own drive the operator named; replaces `web/<domain>`) |
 | `saveWebFile` | files by address (`url` / `urls`), any size: streamed, continued at its offset after an interruption; type read from the bytes, nothing is run |
-| `getWebDownload` | the state of a job of this conversation (`download`: `dl-…`); `action` `stop` (what is stored stays) or `resume` (a stopped or stalled job) |
+| `getWebDownload` | the state of a job of this conversation (`download`: `dl-…`); `action` `stop` (what is stored stays; its background job CANCELLED, no notification) or `resume` (a stopped or stalled job; a new background job) |
 
 - Package `Presentation\Mcp\Client\Browser\AgentWebDownloadsMCPPackage`, package id `agent.web.downloads`, right
   `BrowserAccountRights::USE_BROWSER`. `isAvailable()` needs the browser package available, a file sink
@@ -42,18 +43,27 @@ Short names are relative to `DDD\Domain\AI\{Entities,Services,Repo}\Browser\…`
 
 | Entity (table) | Holds |
 |---|---|
-| `Entities\Downloads\BrowserDownload` (`BrowserDownloads`) | one job: `kind` PAGE / SITE / FILES, `state` RUNNING / DONE / STOPPED / STALLED / FAILED, conversation, agent space, account, workspace key, start URL, `via` url / session, `folderPath`, `parameters` (`BrowserDownloadParameters`), counters (`pageCount`, `pagesDone`, `fileCount`, `filesDone`, `failedCount`, `bytesStored`), `reason`, `lastProgressAt`, `finishedAt`, `reportedAt` |
+| `Entities\Downloads\BrowserDownload` (`BrowserDownloads`) | one job: `kind` PAGE / SITE / FILES, `state` RUNNING / DONE / STOPPED / STALLED / FAILED, conversation, agent space, account, workspace key, start URL, `via` url / session, `folderPath`, `parameters` (`BrowserDownloadParameters`), counters (`pageCount`, `pagesDone`, `fileCount`, `filesDone`, `failedCount`, `bytesStored`), `reason`, `lastProgressAt`, `finishedAt` (the former `reportedAt` is gone: the schema diff drops the column) |
 | `BrowserDownloadPage` (`BrowserDownloadPages`) | one page: PENDING → CAPTURED → DONE, FAILED, REPEATED (text equal to a saved page) |
 | `BrowserDownloadFile` (`BrowserDownloadFiles`) | one file: PENDING, TRANSFERRING, then the sink's state `stored`, `duplicate`, `scanPending`, `locked`, `quarantined`, `failed` |
 
 - Services: `Services\Downloads\BrowserDownloadsService` (`createJob()`, `runJob()`, `runWorkerSlice()`, `queueJob()`,
-  `handleFailedSlice()`, `abortJob()`, `stopJob()`, `resumeJob()`, `finishJob()`, `markStalledJobs()`, `purgeJobsEndedBefore()`,
-  `reportEndToConversation()`), `BrowserDownloadWorkService` (capture, fetch, store), `BrowserDownloadPagesService`,
-  `BrowserDownloadFilesService`, `BrowserDownloadsAdminService`; answers `Services\Agents\BrowserDownloadAnswersService`,
-  the end report `BrowserDownloadReportsService`.
-- A tool call runs its job inline for `inlineBudgetSeconds` (40 s): done within it, the answer carries the result;
-  otherwise it names the job id and the progress, and the worker goes on. The conversation is told at the end
-  (`reportEndToConversation()`); the model is told not to poll.
+  `handleFailedSlice()`, `abortJob()`, `stopJob()`, `resumeJob()`, `finishJob()`, `changeJobState()`,
+  `markJobStalledIfWithoutProgress()`, `stopJobByAdministrator()`, `resumeJobByAdministrator()`, `endBackgroundJob()`,
+  `ensureBackgroundJob()`, `purgeJobsEndedBefore()`), `BrowserDownloadWorkService` (capture, fetch, store),
+  `BrowserDownloadPagesService`, `BrowserDownloadFilesService`, `BrowserDownloadsAdminService`; answers
+  `Services\Agents\BrowserDownloadAnswersService`, the end report `BrowserDownloadReportsService::buildReportText()`
+  (the outcome text of the background job); the bridge to ddd-agents
+  `Services\Agents\BackgroundJobs\BrowserDownloadBackgroundJobsService` and the provider
+  `BrowserDownloadBackgroundJobProviderService` ([Background jobs of ddd-agents](#background-jobs-of-ddd-agents)).
+- A tool call runs its job for the detach window (`AI.backgroundJobs.detachWindowSeconds`, 30 s): done within it, the
+  answer carries the result; otherwise the job becomes a background job of the conversation, the answer names it
+  (ddd-agents' sentence "Still running in the background as job #N") and the worker goes on; the model is told not to
+  poll.
+- The state of a job (`state`, `reason`, `finishedAt`) changes only by conditional UPDATEs (`changeJobState()`: `WHERE
+  id AND state IN (…)`); `saveJob()` of a stored row writes every other column (`BrowserDownloadsService::WORK_COLUMNS`)
+  and the reason only while the row is RUNNING. A slice that still holds RUNNING in memory never writes over a stop, a
+  stall mark or an end: its `finishJob()` loses and answers the stored row.
 - A 404, a 500 or a quarantined file is a failed page or file with its reason; the job keeps going.
 - Duplicates: before a fetch the sink is asked for files with the same SHA-256 below the target folder
   (`findStoredFiles()`); a hit is recorded as `duplicate` without fetching again.
@@ -63,9 +73,10 @@ Short names are relative to `DDD\Domain\AI\{Entities,Services,Repo}\Browser\…`
 - A worker slice answers a `BrowserDownloadSliceResult` (what the slice did, and whether the next run must wait because
   the renderer had no free session). `BrowserDownloadFile` keeps `BrowserDownloadFileOrigins`: the pages that use the
   file and the further URLs the same bytes came from.
-- The end report reaches the conversation as the signal `BrowserConversationSignalSource::BROWSER_DOWNLOAD_ENDED`
-  (written by `BrowserDownloadReportsService` from the job's rows, never by a client; a running turn takes it at its next
-  model call).
+- The end report reaches the conversation as the end notification of its background job (ddd-agents, signal sources
+  `BACKGROUND_JOB_ENDED…`), its text `buildReportText()`. The former signal
+  `BrowserConversationSignalSource::BROWSER_DOWNLOAD_ENDED` is no longer written; the enum case stays, so stored rows
+  keep their meaning.
 - What the renderer's `capture` answers is read into `BrowserCapture` (capture id for the `files` action):
   `BrowserCapturePage` (page facts, all third-party text) with `BrowserCaptureHeading` / `BrowserCaptureHeadings`, `BrowserCaptureLink` / `BrowserCaptureLinks`
   (target without fragment, text, same host or not) and `BrowserCaptureMetaTag` / `BrowserCaptureMetaTags` (Open Graph tags);
@@ -73,9 +84,50 @@ Short names are relative to `DDD\Domain\AI\{Entities,Services,Repo}\Browser\…`
   fetches `sourceUrl`); `BrowserCaptureSkippedFile` / `BrowserCaptureSkippedFiles` (left out with a reason such as `CAPTURE_STORE_FULL`,
   `NOT_BUFFERED`, `FETCH_FAILED`). The `files` action answers `BrowserCapturePacketFiles` (one packet, at most 8 MB) of
   `BrowserCapturePacketFile`.
-- Stalled: `app:agent-browser:purge-sessions` marks a RUNNING job without progress for `stallTimeoutSeconds` as
-  STALLED (`resume` continues where it stood) and deletes the rows of jobs that ended before
-  `AI.Browser.sessions.retentionDays` (their files stay in the drive).
+- Stalled: the check of the background job (ddd-agents, every 30 s at the latest) reads the job; a RUNNING job without
+  progress for `stallTimeoutSeconds` is marked STALLED (`resume` continues where it stood) and its background job ends
+  FAILED, which wakes the conversation. `app:agent-browser:purge-sessions` only deletes the rows of jobs that ended
+  before `AI.Browser.sessions.retentionDays` (their files stay in the drive).
+
+## Background jobs of ddd-agents
+
+Each run section of a job in the worker is one `AgentBackgroundJob` of the conversation that started it: kind
+`BrowserDownloadBackgroundJobProviderService::KIND` = `browser.download`, `reference` = the id of the `BrowserDownload`,
+label `site download dl-7 of example.com`, deadline = start + `AI.backgroundJobs.maxRunSeconds`, delivery RESUME. A
+resume is a new background job of the same download. `BrowserDownload` keeps the data and its own resumable states;
+the lifecycle towards the conversation and the one end notification are ddd-agents'
+(`ddd-module-agents-autonomy-specialist`, `references/background-jobs.md`).
+
+| Moment | Code | ddd-agents |
+|---|---|---|
+| work left after the tool's window | `BrowserDownloadBackgroundJobsService::detachDownloadIntoBackgroundJob()` | `decideAdmission(…, 'browser.download', detachesRunningCall: true)`, `startJob()`, then `queueJob()` |
+| refused (a sub-agent, a synchronous drive, no stored conversation, too many jobs) | the download STOPPED, reason `not moved to the background: …` | no job, no worker run |
+| the turn stopped inside the window | the download STOPPED, `AgentRunClaimLostException` goes on | – |
+| `getWebDownload resume` | `startBackgroundJobOfResumedDownload()` | `startJob()` |
+| the admin's resume, a job from before the move | `startBackgroundJobOfConversation()` | `startJobOfConversation()`; refused: 409, the download STOPPED |
+| DONE / FAILED in the worker | `endBackgroundJobOfDownload()` | `endJob()` SUCCEEDED / FAILED, one notification (wakes) |
+| stalled | the provider's `readState()` marks STALLED | `ended(FAILED, 'stalled')`, notification (wakes) |
+| `maxRunSeconds` passed | the provider's `cancel()`: the download STOPPED | `TIMED_OUT`, notification |
+| `getWebDownload stop` | `stopDownloadByAgent()` | `stopJobByAgent()` (`AGENT_STOP`, no notification) |
+| the admin's stop | `stopDownloadByAdministrator()` | `stopJobByOwner()` (`OWNER_STOP`, notified without waking) |
+| stop, run cancel or deletion of the conversation | the provider's `cancel()` (the stop hook): the download STOPPED with the reason of the stamp | the stamp (`TURN_STOP`, `RUN_CANCEL`, `CONVERSATION_DELETED`), no notification |
+
+Provider (`BrowserDownloadBackgroundJobProviderService`, registered by the tag of `AgentBackgroundJobProviderInterface`):
+`isObservedByReading()` true (only for the stall); `readState()` RUNNING → `running('pages 12 of 40, files 88 of
+310')`, DONE → SUCCEEDED, STOPPED → CANCELLED, STALLED / FAILED → FAILED, a purged row → LOST; `collectOutcome()` =
+`buildReportText()` with `fullResultLocation` = the folder; `cancel()` = `stopJob()` with the reason of the stop
+(`buildStopReason()`); `describeLive()` = the counts.
+
+Before a worker slice `runWorkerSlice()` asks `ensureBackgroundJob()`: its background job runs → the slice runs; it
+ended (stamped by a stop whose `cancel()` did not reach the download) → the download is STOPPED
+(`BACKGROUND_JOB_ENDED_REASON`); there never was one (a job started before the move) → one is started on the
+conversation, refused or the conversation deleted → STOPPED. A job without a conversation runs without a background
+job. Without ddd-agents nothing of this runs (the agent part of the module is not registered).
+
+Rows from before the move: `BrowserDownloads.reportedAt` is no longer read or written; a RUNNING row gets its
+background job at its next slice; ended rows stay as they are; old `BROWSER_DOWNLOAD_ENDED` signal rows stay readable. A
+RUNNING row whose worker chain died before the move has no slice and no background job: nothing marks it STALLED any
+more (the purge no longer does); stop it in the admin.
 
 ## Where the files land
 
@@ -114,7 +166,7 @@ a local file (`Entities\Files\BrowserFetchedFile`, `BrowserFetchStreamWriter`: c
   `accountId`, read without rights) and runs the slice as that account with row rights off for the job's own rows;
   the file sink writes into the drive in the operator's own USER call context (a
   drive service checks the operator's rights, ddd-clouddrive 0.10), never as SYSTEM. A job whose operator no longer
-  resolves ends FAILED at once (`NO_OPERATOR_REASON`, `abortJob()`, reported to the conversation, no drive write).
+  resolves ends FAILED at once (`NO_OPERATOR_REASON`, `abortJob()`, its background job ends FAILED, no drive write).
   The seams `findOperatorAccount()` and `actAsOperator()` are protected methods of the service. The handler raises its
   memory limit to 512M.
 - A slice that throws is queued again by `runWorkerSlice()` (`handleFailedSlice()`, a `DelayStamp`) after
@@ -122,17 +174,19 @@ a local file (`Entities\Files\BrowserFetchedFile`, `BrowserFetchStreamWriter`: c
   FAILED with its reason. `runWorkerSlice()` catches every slice failure and never rethrows it: the job's retries are
   its own. Route the message to its own transport with `max_retries: 0`, so Messenger adds no second retry chain
   (an error outside the slice, e.g. the job row not readable, goes to the failure transport once).
-- A worker that is killed mid-slice leaves the job RUNNING; after `stallTimeoutSeconds` the purge cron marks it
-  STALLED and `resume` continues it.
+- A worker that is killed mid-slice leaves the job RUNNING; after `stallTimeoutSeconds` the check of its background
+  job marks it STALLED (the conversation is notified) and `resume` continues it.
 - No free renderer session (`BUSY`): the slice waits `busyRetrySeconds` and queues itself again.
 
 ## Configuration
 
 `config/app/AI/Browser/downloads.php` (`AI.Browser.downloads.*`; a host file replaces the whole file, keep every key):
-`inlineBudgetSeconds` 40, `workerSliceSeconds` 240, `inlineStoreBytesPerSecond` 2000000 (inside the inline budget a
-fetched file is stored only when it fits the rest of it), `stallTimeoutSeconds` 1800, `packetFileIds` 200 (the
+`workerSliceSeconds` 240, `inlineStoreBytesPerSecond` 2000000 (inside the detach window a fetched file is stored only
+when it fits the rest of it), `stallTimeoutSeconds` 1800 (read by the background job's check), `packetFileIds` 200 (the
 renderer answers at most 8 MB per `files` packet and names the rest), `fileTimeoutSeconds` 60 (a stream without a
-byte stops and continues at its offset), `busyRetrySeconds` 30, `maxAnswerCharacters` 6000.
+byte stops and continues at its offset), `busyRetrySeconds` 30, `maxAnswerCharacters` 6000. The window of a tool call
+is ddd-agents' `AI.backgroundJobs.detachWindowSeconds` (30; the former `inlineBudgetSeconds` 40 is gone), the limit of
+a run section `AI.backgroundJobs.maxRunSeconds` (3600).
 
 ## Admin routes and screens
 
@@ -143,8 +197,8 @@ byte stops and continues at its offset), `busyRetrySeconds` 30, `maxAnswerCharac
 | `GET /downloads?state&conversationId&accountId&limit&offset` | jobs, newest first (`listBrowserDownloads`) |
 | `GET /downloads/{browserDownloadId}` | one job with its pages (`getBrowserDownload`; a site lists the rest in `site.json`) |
 | `GET /downloads/{browserDownloadId}/files?browserDownloadPageId&state&limit&offset` | the job's files (`listBrowserDownloadFiles`) |
-| `POST /downloads/{browserDownloadId}/stop` | 409 when the job is not running |
-| `POST /downloads/{browserDownloadId}/resume` | 409 when it is neither stopped nor stalled |
+| `POST /downloads/{browserDownloadId}/stop` | 409 when the job is not running; its background job CANCELLED, the conversation notified without waking |
+| `POST /downloads/{browserDownloadId}/resume` | 409 when it is neither stopped nor stalled, or when ddd-agents refuses its new background job (the job stays STOPPED with the refusal as its reason) |
 
 npm `./screen`: `BrowserDownloadsScreen`, `BrowserDownloadDetailScreen` (`BROWSER_DOWNLOAD_FILES_PAGE_SIZE`),
 `useBrowserDownloadActions`, the pure helpers `browserDownloadProgressOf`, `browserDownloadTitleOf`,
@@ -169,16 +223,20 @@ mounts the two routes and adds them to its navigation and route classification (
 4. Messenger: a transport `agent_browser_downloads` with `max_retries: 0`, `BrowserDownloadMessage` routed to it, a
    consumer in the worker list.
 5. Bind `Agent.Web.Downloads` → `AgentWebDownloadsMCPPackage` and list it in the web search skill's `subSkillNames`.
-6. The daily `app:agent-browser:purge-sessions` (marks stalled jobs, deletes ended ones).
-7. Optionally the two admin routes and screens.
+6. The daily `app:agent-browser:purge-sessions` (deletes ended jobs).
+7. ddd-agents' background jobs: the transport `ai_background_jobs` with its worker and the reaper cron
+   (`app:agent:reap`): without them no stall is marked and no deadline ends a run section.
+8. Optionally the two admin routes and screens.
 
 ## Traps
 
 - Messenger retries on the downloads transport (`max_retries` above 0) put a second retry chain on top of the
   slice's own 60 s / 5 min / 15 min (`runWorkerSlice()`); keep `max_retries: 0` and the transport separate from other
   messages.
-- No consumer on `agent_browser_downloads`: every job that does not finish inline stays RUNNING and turns STALLED after
-  30 minutes; nothing is lost, `resume` once a consumer runs.
+- No consumer on `agent_browser_downloads`: every job that does not finish within the window stays RUNNING and turns
+  STALLED after 30 minutes (through the check of its background job); nothing is lost, `resume` once a consumer runs.
+- A download in a sub-agent or on a synchronous drive (console, eval) that does not end within 30 s is STOPPED: ddd-agents
+  refuses the detach there. Resume it from the root conversation.
 - A sink without `findStoredFiles()` / `findFileStates()` no longer satisfies the interface (fatal at container build).
 - A download is not a read: to answer from a page once, the skill tells the model to read it (`getWebPageAsMarkdown`).
 
@@ -187,8 +245,11 @@ mounts the two routes and adds them to its navigation and route classification (
 | Symptom | Check |
 |---|---|
 | `saveWebPage` / `saveWebSite` not offered | the file sink, the renderer's `features` (`pageCapture`), `useBrowser`, the skill binding |
-| a job stays RUNNING, answers name only the job id | the `agent_browser_downloads` consumer; worker log "Download job N: one slice" |
+| a job stays RUNNING, answers name only the job id | the `agent_browser_downloads` consumer; worker log "Download job N: one slice"; its background job (`app:db:read 'SELECT id, state, checkCount, lastCheckedAt FROM AgentBackgroundJobs WHERE kind = ''browser.download'' AND reference = ''<id>'''`) and the `ai_background_jobs` worker |
 | a job is STALLED | the worker was killed or did not run for `stallTimeoutSeconds`: `getWebDownload` `resume` or the admin resume |
+| a job is STOPPED with `not moved to the background: …` | ddd-agents refused the detach (a sub-agent, a synchronous drive, too many jobs): resume it from the root conversation |
+| a job is STOPPED after the time limit of its background job | the run section reached `AI.backgroundJobs.maxRunSeconds`: `resume` continues with a new background job |
+| a RUNNING job from before the move never moves | its worker chain died before the move; nothing marks it STALLED: stop it in the admin, then resume |
 | a job ended FAILED | four failed slices in a row: `reason` of the job, the worker log ("failed run N") |
 | a job ended FAILED with `NO_OPERATOR_REASON` | the account that started it (`accountId`) no longer exists; the job stops at once, what was stored stays; start it again as an existing account |
 | a slice's drive write is refused | the slice writes as the job's operator (USER context, the drive checks that account's rights since ddd-clouddrive 0.10): the operator lacks rights on the target folder or space |

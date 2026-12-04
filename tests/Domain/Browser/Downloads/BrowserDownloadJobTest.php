@@ -20,6 +20,7 @@ use DDD\Tests\Browser\Fakes\Downloads\ScriptedFetch;
 use DDD\Tests\Browser\Fakes\Downloads\WiredBrowserDownloadAnswersService;
 use DDD\Tests\Browser\Fakes\Downloads\WiredBrowserDownloadReportsService;
 use DDD\Tests\Browser\Fakes\Downloads\WiredBrowserDownloadsService;
+use DDD\Infrastructure\Exceptions\ConflictException;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
@@ -67,7 +68,7 @@ class BrowserDownloadJobTest extends TestCase
         $browserDownload = $this->wiredBrowserDownloadsService->runJob($browserDownload, 60, true, true);
 
         self::assertSame(BrowserDownload::STATE_DONE, $browserDownload->state);
-        self::assertSame([$browserDownload->getPublicKey()], $this->wiredBrowserDownloadsService->reportedJobs, 'a job that ends in a worker run tells its conversation');
+        self::assertSame([$browserDownload->getPublicKey()], $this->wiredBrowserDownloadsService->endedJobs, 'a job that ends in a worker run tells its conversation');
         $pageFolder = 'web/example.com/pages/about-us';
         foreach (['page.html', 'screenshot-1.png', 'page.md', 'manifest.json'] as $pageFileName) {
             self::assertArrayHasKey($pageFolder . '/' . $pageFileName, $recordingSink->storedBytesByPath, $pageFileName . ' lies in the page folder');
@@ -129,7 +130,7 @@ class BrowserDownloadJobTest extends TestCase
         $files = array_values($this->wiredBrowserDownloadsService->rows->files);
         $storedFile = $files[array_search(BrowserDownloadFile::STATE_STORED, array_column($files, 'state'), true)];
         self::assertContains('https://cdn.example.com/b.png', $storedFile->getSourceUrls(), 'the stored file learns the further URL');
-        self::assertSame([], $this->wiredBrowserDownloadsService->reportedJobs, 'an inline run reports in its own answer');
+        self::assertSame([], $this->wiredBrowserDownloadsService->endedJobs, 'an inline run reports in its own answer');
     }
 
     public function testACutStreamContinuesAtItsOffsetInTheNextSlice(): void
@@ -357,7 +358,7 @@ class BrowserDownloadJobTest extends TestCase
         $browserDownload = $this->wiredBrowserDownloadsService->runJob($browserDownload, 60, false, false);
         self::assertSame(['https://www.example.com/a.pdf@0'], $scriptedRenderer->receivedFetches, 'a stopped job does not work');
 
-        $browserDownload = $this->wiredBrowserDownloadsService->resumeJob($browserDownload);
+        self::assertTrue($this->wiredBrowserDownloadsService->resumeJob($browserDownload));
         $browserDownload = $this->wiredBrowserDownloadsService->runJob($browserDownload, 60, false, false);
 
         self::assertSame(BrowserDownload::STATE_DONE, $browserDownload->state);
@@ -380,6 +381,42 @@ class BrowserDownloadJobTest extends TestCase
         $sessionRequests = $this->describeReceivedRequests(true);
         self::assertSame(['analyse:conversation-session'], $sessionRequests, 'no navigation and no close on the conversation\'s session');
         self::assertSame(['PAGE_SAVED ' . static::PAGE_URL], $recordingDownloadSessionsService->recordedEvents, 'the session log shows the saved page');
+    }
+
+    /**
+     * A job saved from the conversation's session whose session has ended keeps no renderer state: a resume is refused
+     * with what to do instead (no page fails, nothing runs); while the same session shows the page it resumes. A job
+     * saved by address opens a session of its own and resumes without one (such a STALLED download must stay resumable).
+     */
+    public function testAResumeOfAJobOnAnEndedSessionIsRefusedWithWhatToDoInstead(): void
+    {
+        $recordingDownloadSessionsService = $this->wiredBrowserDownloadsService->wiredBrowserDownloadWorkService->recordingDownloadSessionsService;
+        $recordingDownloadSessionsService->openSessionKey = 'conversation-session';
+        $browserDownload = $this->wiredBrowserDownloadsService->createJob(BrowserDownload::KIND_PAGE, $this->sinkContext(), [], new BrowserDownloadParameters(), 'conversation-session', static::PAGE_URL);
+        $browserDownload = $this->wiredBrowserDownloadsService->stopJob($browserDownload);
+        self::assertNull($this->wiredBrowserDownloadsService->findResumeRefusal($browserDownload), 'the same session is open: resumable');
+
+        $recordingDownloadSessionsService->openSessionKey = null;
+        $resumeRefusal = $this->wiredBrowserDownloadsService->findResumeRefusal($browserDownload);
+
+        self::assertNotNull($resumeRefusal);
+        self::assertStringStartsWith('Download ' . $browserDownload->getPublicKey() . ' cannot be resumed', $resumeRefusal);
+        self::assertStringContainsString('saveWebPage with url ' . static::PAGE_URL, $resumeRefusal);
+        $recordingDownloadSessionsService->openSessionKey = 'another-session';
+        self::assertNotNull($this->wiredBrowserDownloadsService->findResumeRefusal($browserDownload), 'another session does not hold the page');
+        try {
+            $this->wiredBrowserDownloadsService->resumeJobByAdministrator($browserDownload);
+            self::fail('the admin\'s resume is refused as well');
+        } catch (ConflictException $conflictException) {
+            self::assertSame($resumeRefusal, $conflictException->getMessage());
+        }
+        self::assertSame(BrowserDownload::STATE_STOPPED, $this->wiredBrowserDownloadsService->loadCopyOfRow((int)$browserDownload->id)->state, 'nothing was resumed');
+        self::assertSame([], $this->describeReceivedRequests(true), 'no renderer call');
+
+        $browserDownloadByAddress = $this->createJob(BrowserDownload::KIND_SITE, [static::PAGE_URL]);
+        $browserDownloadByAddress->state = BrowserDownload::STATE_STALLED;
+        $browserDownloadByAddress->sessionKey = null;
+        self::assertNull($this->wiredBrowserDownloadsService->findResumeRefusal($browserDownloadByAddress), 'a job by address opens a session of its own');
     }
 
     public function testAFileWhoseScanIsPendingIsLockedUntilTheDriveDecides(): void
@@ -499,14 +536,14 @@ class BrowserDownloadJobTest extends TestCase
         }
         self::assertSame([60, 300, 900], $this->wiredBrowserDownloadsService->queuedWaitSeconds);
         self::assertSame([1, 2, 3], $this->wiredBrowserDownloadsService->queuedFailedSliceCounts);
-        self::assertSame([], $this->wiredBrowserDownloadsService->reportedJobs);
+        self::assertSame([], $this->wiredBrowserDownloadsService->endedJobs);
 
         $browserDownload = $this->wiredBrowserDownloadsService->handleFailedSlice($browserDownload, 3, $runtimeException);
 
         self::assertSame(BrowserDownload::STATE_FAILED, $browserDownload->state);
         self::assertStringContainsString('4 worker runs in a row failed, the last with RuntimeException: connection to the database lost', (string)$browserDownload->reason);
         self::assertSame([60, 300, 900], $this->wiredBrowserDownloadsService->queuedWaitSeconds, 'no fourth retry');
-        self::assertSame([$browserDownload->getPublicKey()], $this->wiredBrowserDownloadsService->reportedJobs, 'the conversation is told');
+        self::assertSame([$browserDownload->getPublicKey()], $this->wiredBrowserDownloadsService->endedJobs, 'the conversation is told');
         self::assertNotNull($browserDownload->finishedAt);
     }
 

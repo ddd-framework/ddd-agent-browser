@@ -4,46 +4,42 @@ declare(strict_types=1);
 
 namespace DDD\Domain\AI\Services\Browser\Agents;
 
-use DDD\Domain\AI\Entities\AI\Conversations\SignalSources\BrowserConversationSignalSource;
 use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownload;
 use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadFile;
-use DDD\Domain\AI\Entities\Conversations\AIConversation;
 use DDD\Domain\AI\Entities\Drives\AgentDriveFile;
 use DDD\Domain\AI\Entities\MCPPackages\ToolResultUntrustedSegments;
-use DDD\Domain\AI\Services\Conversations\Agent\AIConversationTurnSignalsService;
-use DDD\Domain\AI\Services\Conversations\AIConversationsService;
+use DDD\Domain\AI\Services\Browser\Agents\BackgroundJobs\BrowserDownloadBackgroundJobProviderService;
 use DDD\Domain\AI\Services\Browser\Downloads\BrowserDownloadFilesService;
-use DDD\Infrastructure\Services\Service;
 use DDD\Infrastructure\Services\DDDService;
-use DDD\Infrastructure\Exceptions\NotFoundException;
+use DDD\Infrastructure\Services\Service;
 
 /**
- * The end report of a download job that ended in a worker: one signal into the conversation that started it
- * ({@see BrowserConversationSignalSource::BROWSER_DOWNLOAD_ENDED}). The conversation's next turn (or the running
- * one, at its next model call) answers it. The text names the job, its state, counts and folder; the start URL is
- * third-party text in marks.
+ * The end report of a download job: the outcome text of its background job
+ * ({@see BrowserDownloadBackgroundJobProviderService::collectOutcome()}), which ddd-agents puts into the one end
+ * notification of the conversation. Facts only: the job, its state, counts, folder, the reason and, for a stopped or
+ * stalled job, how to resume it; the start URL is third-party text in marks.
+ *
+ * Before the move to the background jobs of ddd-agents this service wrote the report itself as the signal
+ * `BROWSER_DOWNLOAD_ENDED` ({@see \DDD\Domain\AI\Entities\AI\Conversations\SignalSources\BrowserConversationSignalSource});
+ * those stored rows stay readable, no new one is written.
  */
 class BrowserDownloadReportsService extends Service
 {
     public const string UNTRUSTED_SOURCE = 'web address';
 
-    /** Writes the report; answers whether it was written (false: no conversation found) */
-    public function reportEnd(BrowserDownload $browserDownload): bool
-    {
-        $aIConversation = $this->findConversation((int)$browserDownload->conversationId);
-        if ($aIConversation === null) {
-            return false;
-        }
-        /** @var AIConversationTurnSignalsService $aIConversationTurnSignalsService */
-        $aIConversationTurnSignalsService = DDDService::instance()->getService(AIConversationTurnSignalsService::class);
-        $aIConversationTurnSignalsService->injectSignal($aIConversation, $this->buildReportText($browserDownload), BrowserConversationSignalSource::BROWSER_DOWNLOAD_ENDED->value);
-        return true;
-    }
+    /**
+     * @var string The source named on the marked reason of the report: a failed worker run carries the message of its
+     *     error, which can quote addresses, file names and texts of the site
+     */
+    public const string REASON_SOURCE = 'reason of the download';
+
+    /** The sentence of a stopped or stalled job: it is resumable */
+    public const string RESUME_SENTENCE = 'Resume it with getWebDownload, action resume: it continues where it stood.';
 
     public function buildReportText(BrowserDownload $browserDownload): string
     {
         $reportText = sprintf(
-            'Download %s (%s of %s) ended: %s. Pages %d of %d, files %d of %d, %d failed%s, %s stored in %s.',
+            'Download %s (%s of %s): %s. Pages %d of %d, files %d of %d, %d failed%s, %s stored in %s.',
             $browserDownload->getPublicKey(),
             strtolower((string)$browserDownload->kind),
             ToolResultUntrustedSegments::wrapSingleLine(static::UNTRUSTED_SOURCE, (string)$browserDownload->startUrl),
@@ -58,13 +54,16 @@ class BrowserDownloadReportsService extends Service
             (string)$browserDownload->folderPath
         );
         if ($browserDownload->reason !== null) {
-            $reportText .= ' Reason: ' . $browserDownload->reason . '.';
+            $reportText .= ' Reason: ' . ToolResultUntrustedSegments::wrapSingleLine(static::REASON_SOURCE, (string)$browserDownload->reason) . '.';
         }
         $pendingScanCount = $this->getBrowserDownloadFilesService()->countFiles((int)$browserDownload->id, [BrowserDownloadFile::STATE_SCAN_PENDING]);
         if ($pendingScanCount > 0) {
             $reportText .= ' ' . sprintf(BrowserDownloadAnswersService::SCAN_PENDING_SENTENCE, $pendingScanCount, $browserDownload->getPublicKey());
         }
-        return $reportText . ' Details: getWebDownload with download ' . $browserDownload->getPublicKey() . '. Tell the operator.';
+        if (in_array($browserDownload->state, [BrowserDownload::STATE_STOPPED, BrowserDownload::STATE_STALLED], true)) {
+            $reportText .= ' ' . static::RESUME_SENTENCE;
+        }
+        return $reportText . ' Details: getWebDownload with download ' . $browserDownload->getPublicKey() . '.';
     }
 
     /** A size as the drive's file lines show it (binary units: 256 MB, 1 GB), the one formatter of the download answers and of the sink's reasons */
@@ -78,21 +77,5 @@ class BrowserDownloadReportsService extends Service
         /** @var BrowserDownloadFilesService $browserDownloadFilesService */
         $browserDownloadFilesService = DDDService::instance()->getService(BrowserDownloadFilesService::class);
         return $browserDownloadFilesService;
-    }
-
-    protected function findConversation(int $conversationId): ?AIConversation
-    {
-        /** @var AIConversationsService $aIConversationsService */
-        $aIConversationsService = DDDService::instance()->getService(AIConversationsService::class);
-        DDDService::instance()->deactivateEntityRightsRestrictions();
-        try {
-            $aIConversation = $aIConversationsService->find($conversationId);
-            return $aIConversation instanceof AIConversation ? $aIConversation : null;
-        } catch (NotFoundException) {
-            DDDService::instance()->getLogger()->warning(sprintf('Download end report: conversation %d does not exist', $conversationId));
-            return null;
-        } finally {
-            DDDService::instance()->restoreEntityRightsRestrictionsStateSnapshot();
-        }
     }
 }

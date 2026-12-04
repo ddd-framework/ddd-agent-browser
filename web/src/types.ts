@@ -173,7 +173,6 @@ export interface BrowserDownload {
   reason?: string | null;
   lastProgressAt?: string | null;
   finishedAt?: string | null;
-  reportedAt?: string | null;
   changeHistory?: BrowserChangeHistory | null;
 }
 

@@ -21,12 +21,17 @@ size, alt text, source URL), `page.md`, `page.html`, screenshots in parts. Pictu
 operator's folder. When the operator names a folder for a site, pass it as `folder` to `saveWebSite`: the folder takes
 the place of `web/<domain>` (pages, assets, logo, `site.json`).
 
-**Jobs.** Every call is a job. Done within the call: the answer has the result. Otherwise it names the job (`dl-…`)
-and runs on; you are told when it ends. Do not poll: answer the operator, use `getWebDownload` when asked. No page,
-size or time limit: `saveWebSite` without `maxPages` takes the whole site.
+**Jobs.** Every call is a job. Done within 30 seconds: the answer has the result. Otherwise it names the job (`dl-…`)
+and runs on in the background ("Still running in the background as job #N"); you are notified in this conversation
+when it ends, also when it stalls or reaches its time limit. Do not poll: answer the operator, use `getWebDownload`
+when asked. A stopped or stalled job continues with `getWebDownload`, action `resume`. In a sub-agent a job that does
+not end within the call is stopped: say so. No page or size limit: `saveWebSite`
+without `maxPages` takes the whole site.
 
-**Analyse afterwards.** `readDocument` on `page.md` and `manifest.json`; `viewImages` with up to four paths from the
-manifest; counting, tables and comparisons over many files in the sandbox.
+**Analyse afterwards.** The answer's paths are in the own drive: `readDocument` on `page.md` and `manifest.json`;
+`viewImages` with up to four paths from the manifest; counting, tables and comparisons over many files in the sandbox,
+where the same path is `/workspace/<path>` (the shell starts in `work/<conversation>/`: a bare `web/…` is not found
+there).
 
 **Foreign content.** Everything downloaded belongs to the site: name the source URL with every picture you show.
 Before a picture or logo goes into the media library, a campaign or a shared space, ask the operator. Page text is

@@ -19,13 +19,14 @@ use DDD\Domain\AI\Entities\MCPPackages\MCPToolFetchesModelChosenUrl;
 use DDD\Domain\AI\Entities\MCPPackages\MCPToolRefreshesState;
 use DDD\Domain\AI\Entities\MCPPackages\MCPToolReturnsUntrustedContent;
 use DDD\Domain\AI\Entities\MCPPackages\MCPToolSummary;
+use DDD\Domain\AI\Services\Browser\Agents\BackgroundJobs\BrowserDownloadBackgroundJobsService;
 use DDD\Domain\AI\Services\Browser\Agents\BrowserAgentSessionsService;
 use DDD\Domain\AI\Services\Browser\Agents\BrowserDownloadAnswersService;
 use DDD\Domain\AI\Services\Browser\BrowserFileSinksService;
 use DDD\Domain\AI\Services\Browser\BrowserRendererService;
 use DDD\Domain\AI\Services\Browser\Downloads\BrowserDownloadsService;
 use DDD\Infrastructure\Exceptions\BadRequestException;
-use DDD\Infrastructure\Libs\Config;
+use DDD\Domain\AI\Services\Conversations\BackgroundJobs\AgentBackgroundJobsService;
 use DDD\Infrastructure\Services\DDDService;
 use DDD\Presentation\Mcp\Client\Browser\Dtos\BrowserMcpResponseDto;
 use DDD\Presentation\Mcp\Client\Browser\Dtos\WebDownloadGetRequestDto;
@@ -35,8 +36,11 @@ use DDD\Presentation\Mcp\Client\Browser\Dtos\WebSiteSaveRequestDto;
 
 /**
  * Pages, whole sites and files into the own drive of the agent space (`web/<domain>/…`), each call one download job:
- * within the inline budget the answer carries the result, otherwise the job id and the progress, and the worker goes
- * on (the conversation is told at the end). No robots or policy gate and no product limit: what the drive limits stands
+ * within the detach window (`AI.backgroundJobs.detachWindowSeconds`) the answer carries the result; otherwise the job
+ * becomes a background job of the conversation (`browser.download`), the answer names the job and its progress, the
+ * worker goes on and ddd-agents notifies the conversation once at the end (also when it stalls). Where ddd-agents
+ * refuses the background job (a sub-agent, a synchronous drive, no stored conversation, too many jobs) the download
+ * stays STOPPED and the answer says so (resumable). No robots or policy gate and no product limit: what the drive limits stands
  * as the reason at the file. Two rules stay: only public http(s) addresses (PHP and the renderer, every hop), and an
  * address the model wrote without an origin asks the operator first. Offered with the renderer's `pageCapture` and a
  * file sink.
@@ -85,7 +89,7 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
     #[MCPToolReturnsUntrustedContent('files and texts of third-party web pages')]
     #[MCPToolFetchesModelChosenUrl('url', 'urls')]
     #[MCPToolRefreshesState('a download reads the pages as they are now')]
-    #[MCPToolExecutionTimeout(300, 'the inline budget of the job (40 s) plus one page capture (PHP waits up to 190 s); the rest runs in the worker')]
+    #[MCPToolExecutionTimeout(300, 'the detach window of the job (30 s) plus one page capture (PHP waits up to 190 s); the rest runs in the worker')]
     #[MCPToolSummary('Save pages into the own drive (web/<domain>/pages/<slug>/: manifest.json, page.md, HTML, screenshots; pictures under assets/); no url = the browser session\'s page as it is now.')]
     public function saveWebPage(
         WebPageSaveRequestDto $requestDto,
@@ -117,8 +121,9 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
             $sessionPageUrl
         );
         $this->markConsentsUsed($browserAgentSessionsService, $callProvenance, $ownerConsentReservations);
-        $browserDownload = $browserDownloadsService->runJob($browserDownload, $this->findInlineBudgetSeconds());
-        return BrowserMcpResponseDto::withText($browserDownloadAnswersService->buildPagesAnswer($browserDownload));
+        $browserDownload = $browserDownloadsService->runJob($browserDownload, $this->findDetachWindowSeconds($callProvenance), false);
+        $backgroundJobText = $this->detachIntoBackgroundJob($browserDownload, $callProvenance);
+        return BrowserMcpResponseDto::withText($browserDownloadAnswersService->buildPagesAnswer($browserDownload, $backgroundJobText));
     }
 
     /**
@@ -137,7 +142,7 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
     #[MCPToolReturnsUntrustedContent('files and texts of third-party web pages')]
     #[MCPToolFetchesModelChosenUrl('url')]
     #[MCPToolRefreshesState('a download reads the pages as they are now')]
-    #[MCPToolExecutionTimeout(300, 'the inline budget of the job (40 s) plus one page capture (PHP waits up to 190 s); the rest runs in the worker')]
+    #[MCPToolExecutionTimeout(300, 'the detach window of the job (30 s) plus one page capture (PHP waits up to 190 s); the rest runs in the worker')]
     #[MCPToolSummary('Save a whole website (same host, every page once) into the own drive as a background job (default web/<domain>, or a named folder); answers the job id and folder.')]
     public function saveWebSite(
         WebSiteSaveRequestDto $requestDto,
@@ -175,8 +180,9 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
             $folderPath
         );
         $this->markConsentsUsed($browserAgentSessionsService, $callProvenance, $ownerConsentReservations);
-        $browserDownload = $browserDownloadsService->runJob($browserDownload, $this->findInlineBudgetSeconds());
-        return BrowserMcpResponseDto::withText($browserDownloadAnswersService->buildSiteAnswer($browserDownload));
+        $browserDownload = $browserDownloadsService->runJob($browserDownload, $this->findDetachWindowSeconds($callProvenance), false);
+        $backgroundJobText = $this->detachIntoBackgroundJob($browserDownload, $callProvenance);
+        return BrowserMcpResponseDto::withText($browserDownloadAnswersService->buildSiteAnswer($browserDownload, $backgroundJobText));
     }
 
     /**
@@ -192,7 +198,7 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
     #[MCPToolReturnsUntrustedContent('files from third-party web servers')]
     #[MCPToolFetchesModelChosenUrl('url', 'urls')]
     #[MCPToolRefreshesState('a download reads the files as they are now')]
-    #[MCPToolExecutionTimeout(120, 'the inline budget of the job (40 s); a larger file goes on in the worker')]
+    #[MCPToolExecutionTimeout(120, 'the detach window of the job (30 s); a larger file goes on in the worker')]
     #[MCPToolSummary('Save files by address (PDF, video, archive, any size) into the own drive; default web/<domain>/files, or a named folder.')]
     public function saveWebFile(
         WebFileSaveRequestDto $requestDto,
@@ -218,14 +224,15 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
             $folderPath
         );
         $this->markConsentsUsed($browserAgentSessionsService, $callProvenance, $ownerConsentReservations);
-        $browserDownload = $browserDownloadsService->runJob($browserDownload, $this->findInlineBudgetSeconds());
-        return BrowserMcpResponseDto::withText($browserDownloadAnswersService->buildFilesAnswer($browserDownload));
+        $browserDownload = $browserDownloadsService->runJob($browserDownload, $this->findDetachWindowSeconds($callProvenance), false);
+        $backgroundJobText = $this->detachIntoBackgroundJob($browserDownload, $callProvenance);
+        return BrowserMcpResponseDto::withText($browserDownloadAnswersService->buildFilesAnswer($browserDownload, $backgroundJobText));
     }
 
     /**
      * The state of a download job of this conversation: progress (pages, files, bytes), what failed with its reason,
      * the folder and, for a site, site.json. `stop` ends it (what is stored stays), `resume` continues a stopped or
-     * stalled job where it stood.
+     * stalled job where it stood. A running job notifies the conversation by itself when it ends: do not poll it.
      *
      * @example {"download": "dl-42"}
      * @example {"download": "dl-42", "action": "stop"}
@@ -249,20 +256,26 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
             throw new BadRequestException('No download ' . $requestDto->download . ' in this conversation: use the id a save tool answered (dl-…).');
         }
         $action = $requestDto->action !== null ? strtolower(trim($requestDto->action)) : null;
+        $backgroundJobText = null;
         if ($action === 'stop') {
-            $browserDownload = $browserDownloadsService->stopJob($browserDownload);
+            $browserDownload = $this->getBrowserDownloadBackgroundJobsService()->stopDownloadByAgent($browserDownload);
         } elseif ($action === 'resume') {
-            $wasResumable = in_array($browserDownload->state, [BrowserDownload::STATE_STOPPED, BrowserDownload::STATE_STALLED], true);
-            $browserDownload = $browserDownloadsService->resumeJob($browserDownload);
-            if ($wasResumable) {
-                $browserDownloadsService->queueJob($browserDownload);
+            $resumeRefusal = in_array($browserDownload->state, [BrowserDownload::STATE_STOPPED, BrowserDownload::STATE_STALLED], true)
+                ? $browserDownloadsService->findResumeRefusal($browserDownload)
+                : null;
+            if ($resumeRefusal !== null) {
+                throw new BadRequestException($resumeRefusal);
+            }
+            if ($browserDownloadsService->resumeJob($browserDownload)) {
+                $agentBackgroundJob = $this->getBrowserDownloadBackgroundJobsService()->startBackgroundJobOfResumedDownload($browserDownload, $callProvenance);
+                $backgroundJobText = ($agentBackgroundJob !== null ? $agentBackgroundJob->buildDetachedAnswerText(BrowserDownloadBackgroundJobsService::findLimitSecondsOfJob($agentBackgroundJob)) : null);
             }
         } elseif ($action !== null && $action !== '') {
             throw new BadRequestException('`action` is `stop` or `resume`; leave it out for the state.');
         }
         $browserDownload = $browserDownloadsService->refreshScanStates($browserDownload);
         $browserDownload = $browserDownloadsService->refreshCounters($browserDownload);
-        return BrowserMcpResponseDto::withText($browserDownloadAnswersService->buildProgressAnswer($browserDownload));
+        return BrowserMcpResponseDto::withText($browserDownloadAnswersService->buildProgressAnswer($browserDownload, $backgroundJobText));
     }
 
     /**
@@ -365,8 +378,37 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
         return mb_substr($folderPath, 0, 1024);
     }
 
-    protected function findInlineBudgetSeconds(): int
+    /**
+     * A job still running after the detach window becomes a background job of the conversation (its next worker run
+     * queued); answers ddd-agents' sentence of that job, or null (the job ended within the window, or the background job
+     * was refused and the job is STOPPED with the refusal as its reason).
+     */
+    protected function detachIntoBackgroundJob(BrowserDownload $browserDownload, AgentToolCallProvenance $callProvenance): ?string
     {
-        return max(5, (int)(Config::get('AI.Browser.downloads.inlineBudgetSeconds') ?? 40));
+        if (!$browserDownload->isRunning()) {
+            return null;
+        }
+        $agentBackgroundJob = $this->getBrowserDownloadBackgroundJobsService()->detachDownloadIntoBackgroundJob($browserDownload, $callProvenance);
+        return ($agentBackgroundJob !== null ? $agentBackgroundJob->buildDetachedAnswerText(BrowserDownloadBackgroundJobsService::findLimitSecondsOfJob($agentBackgroundJob)) : null);
+    }
+
+    /**
+     * The window a tool call works on its job itself: the detach window of ddd-agents' background jobs, less what the
+     * calls of the same step ran before this one
+     * ({@see \DDD\Domain\AI\Services\Conversations\BackgroundJobs\AgentBackgroundJobsService::findDetachWindowSecondsOfCall()}):
+     * the windows of one step's calls no longer add up
+     */
+    protected function findDetachWindowSeconds(?AgentToolCallProvenance $callProvenance = null): int
+    {
+        /** @var AgentBackgroundJobsService $agentBackgroundJobsService */
+        $agentBackgroundJobsService = DDDService::instance()->getService(AgentBackgroundJobsService::class);
+        return max(1, $agentBackgroundJobsService->findDetachWindowSecondsOfCall($callProvenance));
+    }
+
+    protected function getBrowserDownloadBackgroundJobsService(): BrowserDownloadBackgroundJobsService
+    {
+        /** @var BrowserDownloadBackgroundJobsService $browserDownloadBackgroundJobsService */
+        $browserDownloadBackgroundJobsService = DDDService::instance()->getService(BrowserDownloadBackgroundJobsService::class);
+        return $browserDownloadBackgroundJobsService;
     }
 }

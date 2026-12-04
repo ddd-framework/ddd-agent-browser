@@ -19,27 +19,42 @@ use DDD\Domain\AI\Repo\DB\Browser\Downloads\DBBrowserDownload;
 use DDD\Domain\AI\Repo\DB\Browser\Downloads\DBBrowserDownloadFile;
 use DDD\Domain\AI\Repo\DB\Browser\Downloads\DBBrowserDownloadPage;
 use DDD\Domain\AI\Repo\DB\Browser\Downloads\DBBrowserDownloads;
-use DDD\Domain\AI\Services\Browser\Agents\BrowserDownloadReportsService;
+use DDD\Domain\AI\Services\Browser\Agents\BackgroundJobs\BrowserDownloadBackgroundJobsService;
 use DDD\Domain\AI\Services\Browser\BrowserFileSinksService;
 use DDD\Domain\AI\Services\Browser\BrowserRendererService;
+use DDD\Domain\Base\Repo\DB\Doctrine\DoctrineEntityRegistry;
 use DDD\Domain\Base\Services\EntitiesService;
 use DDD\Domain\Common\Entities\Accounts\Account;
 use DDD\Domain\Common\Services\AccountsService;
 use DDD\Infrastructure\Base\DateTime\DateTime;
 use DDD\Infrastructure\Exceptions\BadRequestException;
+use DDD\Infrastructure\Exceptions\ConflictException;
 use DDD\Infrastructure\Libs\Config;
 use DDD\Infrastructure\Services\AuthService;
 use DDD\Infrastructure\Services\DDDService;
+use DDD\Infrastructure\Services\IssuesLogService;
 use DDD\Modules\AgentBrowser\AgentBrowserModule;
+use Psr\Log\LogLevel;
 use ReflectionClass;
+use RuntimeException;
 use Symfony\Component\Messenger\Stamp\DelayStamp;
 use Throwable;
 
 /**
  * Download jobs: a page (or several), a whole site or files into the own drive of the agent space. A tool call
- * creates the job and works on it for the inline budget; what is left runs in the worker, one time slice per run
- * ({@see BrowserDownloadMessage}). Stop and resume, the counters, the stall check and the purge live here; the work of a
- * slice in {@see BrowserDownloadWorkService}.
+ * creates the job and works on it for the detach window (`AI.backgroundJobs.detachWindowSeconds`); what is left runs in
+ * the worker, one time slice per run ({@see BrowserDownloadMessage}). Stop and resume, the counters, the stall mark and
+ * the purge live here; the work of a slice in {@see BrowserDownloadWorkService}.
+ *
+ * Beside ddd-agents each run section of a job in the worker is a background job of the conversation
+ * (`AgentBackgroundJob`, kind `browser.download`, reference = the id of this row): its lifecycle towards the
+ * conversation and its one end notification belong to ddd-agents
+ * ({@see BrowserDownloadBackgroundJobsService}, provider
+ * {@see \DDD\Domain\AI\Services\Browser\Agents\BackgroundJobs\BrowserDownloadBackgroundJobProviderService}).
+ *
+ * The state of a job (`state`, `reason`, `finishedAt`) changes only through conditional UPDATEs
+ * ({@see changeJobState()}): a slice that still holds RUNNING in memory never writes over a stop, a stall mark or an end
+ * ({@see saveJob()} leaves these columns out for a stored row).
  *
  * @method BrowserDownload find(int|string|null $entityId, bool $useEntityRegistrCache = true)
  * @method BrowserDownloads findAll(?int $offset = null, $limit = null, bool $useEntityRegistrCache = true)
@@ -55,6 +70,33 @@ class BrowserDownloadsService extends EntitiesService
 
     /** @var string Why a job without a resolvable operator ended */
     public const string NO_OPERATOR_REASON = 'the account that started the download no longer exists; what was stored stays';
+
+    /** @var string The reason of the operator's stop (`getWebDownload stop`) */
+    public const string STOPPED_BY_OPERATOR_REASON = 'stopped by the operator';
+
+    /**
+     * @var string The refusal of a resume that cannot continue: the job saves the page of the conversation's browser
+     *      session (`via` session) and that session has ended or shows another page (`%1$s` = the job's key, `%2$s` =
+     *      the page's address). Its renderer state is gone, so each open page would only fail; the text names what to
+     *      do instead.
+     */
+    public const string SESSION_ENDED_RESUME_REFUSAL = 'Download %1$s cannot be resumed: it saves the page of a browser session that has ended or shows another page now, and only that session holds the page. Save it again: saveWebPage with url %2$s (or browserNavigate to it, then saveWebPage without url).';
+
+    /** @var string The reason of the admin's stop */
+    public const string STOPPED_BY_ADMINISTRATOR_REASON = 'stopped by an administrator';
+
+    /** @var string The reason of a stall (`%d` = minutes without progress) */
+    public const string STALLED_REASON_FORMAT = 'no progress for %d minutes';
+
+    /**
+     * @var string[] The columns a save of a stored row writes: everything except the state (`state`, `reason`,
+     * `finishedAt`), which only {@see changeJobState()} changes
+     */
+    public const array WORK_COLUMNS = [
+        'kind', 'conversationId', 'agentSpaceId', 'accountId', 'workspaceKey', 'toolName', 'startUrl', 'via', 'folderPath',
+        'parameters', 'sessionKey', 'pageCount', 'pagesDone', 'fileCount', 'filesDone', 'failedCount', 'bytesStored',
+        'lastProgressAt',
+    ];
 
     /**
      * Creates a job and its first rows: a page per URL (a page job), the start page (a site), a file per URL (a file
@@ -118,8 +160,9 @@ class BrowserDownloadsService extends EntitiesService
     }
 
     /**
-     * Works on the job for at most `$seconds` (a tool call's inline budget or a worker slice); when work is left and
-     * `$queueRest` is set, queues the next worker run. A job that ends in a worker run tells its conversation.
+     * Works on the job for at most `$seconds` (a tool call's detach window or a worker slice); when work is left and
+     * `$queueRest` is set, queues the next worker run. A job that ends in a worker run ends its background job
+     * ({@see endBackgroundJob()}: the conversation is notified once, by ddd-agents).
      */
     public function runJob(BrowserDownload $browserDownload, int $seconds, bool $queueRest = true, bool $isWorkerRun = false): BrowserDownload
     {
@@ -131,8 +174,8 @@ class BrowserDownloadsService extends EntitiesService
         if ($browserDownloadSliceResult->isFinished) {
             $this->refreshScanStates($browserDownload);
             $browserDownload = $this->finishJob($browserDownload, BrowserDownload::STATE_DONE, null);
-            if ($isWorkerRun) {
-                $this->reportEndToConversation($browserDownload);
+            if ($isWorkerRun && $browserDownload->state === BrowserDownload::STATE_DONE) {
+                $this->endBackgroundJob($browserDownload);
             }
             return $browserDownload;
         }
@@ -157,7 +200,9 @@ class BrowserDownloadsService extends EntitiesService
      * operator (the account that started it): the job's own rows are read and written without row rights (they belong
      * to the job, and a cron's message carries no account), while the file sink stores into the drive in the operator's
      * own USER context, never SYSTEM. A job whose operator no longer resolves ends FAILED at once with
-     * {@see NO_OPERATOR_REASON} and is reported to its conversation; it never runs on without an operator. A slice that
+     * {@see NO_OPERATOR_REASON} and ends its background job; it never runs on without an operator. Before the slice the
+     * job's background job is made sure ({@see ensureBackgroundJob()}: a job started before the move to the
+     * background jobs of ddd-agents gets one here; a job whose background job was stopped is stopped). A slice that
      * throws goes to {@see handleFailedSlice()} (queued again, or FAILED after the last try).
      *
      * @param int $failedSliceCount the worker runs before this one that failed in a row
@@ -168,8 +213,13 @@ class BrowserDownloadsService extends EntitiesService
         if (!$operatorAccount instanceof Account) {
             DDDService::instance()->getLogger()->warning("Download job {$browserDownload->id} failed: its operator (account {$browserDownload->accountId}) no longer exists");
             $browserDownload = $this->abortJob($browserDownload, static::NO_OPERATOR_REASON);
-            $this->reportEndToConversation($browserDownload);
+            if ($browserDownload->state === BrowserDownload::STATE_FAILED) {
+                $this->endBackgroundJob($browserDownload);
+            }
             return $browserDownload;
+        }
+        if (!$this->ensureBackgroundJob($browserDownload)) {
+            return $this->findWithoutRights((int)$browserDownload->id) ?? $browserDownload;
         }
         $this->actAsOperator($operatorAccount);
         DDDService::instance()->deactivateEntityRightsRestrictions();
@@ -187,7 +237,8 @@ class BrowserDownloadsService extends EntitiesService
 
     /**
      * A worker run of the job failed (it threw): the job is queued again after 60 s, 5 min and 15 min; the fourth
-     * failure in a row ends it FAILED with the reason (the conversation is told). What is stored stays.
+     * failure in a row ends it FAILED with the reason (its background job ends FAILED: the conversation is notified).
+     * What is stored stays.
      */
     public function handleFailedSlice(BrowserDownload $browserDownload, int $failedSliceCount, Throwable $throwable): BrowserDownload
     {
@@ -203,7 +254,9 @@ class BrowserDownloadsService extends EntitiesService
         }
         $browserDownload = $this->refreshCounters($browserDownload);
         $browserDownload = $this->finishJob($browserDownload, BrowserDownload::STATE_FAILED, sprintf('%d worker runs in a row failed, the last with %s; what was stored stays', $failedSliceCount + 1, $failureText));
-        $this->reportEndToConversation($browserDownload);
+        if ($browserDownload->state === BrowserDownload::STATE_FAILED) {
+            $this->endBackgroundJob($browserDownload);
+        }
         return $browserDownload;
     }
 
@@ -216,38 +269,64 @@ class BrowserDownloadsService extends EntitiesService
         return $this->refreshCounters($browserDownload);
     }
 
-    /** Stops a running job (the operator's `stop`); what is stored stays */
-    public function stopJob(BrowserDownload $browserDownload): BrowserDownload
+    /**
+     * Stops a running job; what is stored stays and `resume` continues it. The one stop of every caller: the operator's
+     * `getWebDownload stop`, the admin, and the stop hook of its background job
+     * ({@see \DDD\Domain\AI\Services\Browser\Agents\BackgroundJobs\BrowserDownloadBackgroundJobProviderService::cancel()}:
+     * a stopped, cancelled or deleted conversation, the time limit). A job that is no longer running is left as it is.
+     */
+    public function stopJob(BrowserDownload $browserDownload, string $reason = self::STOPPED_BY_OPERATOR_REASON): BrowserDownload
     {
-        if (!$browserDownload->isRunning()) {
-            return $browserDownload;
+        if (!$this->changeJobState($browserDownload, [BrowserDownload::STATE_RUNNING], BrowserDownload::STATE_STOPPED, $reason)) {
+            return $this->findWithoutRights((int)$browserDownload->id) ?? $browserDownload;
         }
-        $browserDownload->state = BrowserDownload::STATE_STOPPED;
-        $browserDownload->reason = 'stopped by the operator';
-        $browserDownload = $this->saveJob($browserDownload);
         $this->closeRendererSession($browserDownload);
         return $browserDownload;
     }
 
-    /** Continues a stopped or stalled job where it stood (files at their offset) */
-    public function resumeJob(BrowserDownload $browserDownload): BrowserDownload
+    /**
+     * Continues a stopped or stalled job where it stood (files at their offset). Answers whether this call resumed it
+     * (false: it was in another state, nothing changed). Queuing the worker run and starting the background job is the
+     * caller's ({@see resumeJobByAdministrator()}, the `getWebDownload resume` of the tool).
+     */
+    public function resumeJob(BrowserDownload $browserDownload): bool
     {
-        if (!in_array($browserDownload->state, [BrowserDownload::STATE_STOPPED, BrowserDownload::STATE_STALLED], true)) {
-            return $browserDownload;
-        }
-        $browserDownload->state = BrowserDownload::STATE_RUNNING;
-        $browserDownload->reason = null;
-        $browserDownload->lastProgressAt = new DateTime();
-        return $this->saveJob($browserDownload);
+        return $this->changeJobState($browserDownload, [BrowserDownload::STATE_STOPPED, BrowserDownload::STATE_STALLED], BrowserDownload::STATE_RUNNING, null);
     }
 
-    /** Ends the job: state, end time, the renderer session closed, the site list and the end report */
+    /**
+     * Why a resume of the job cannot continue, or null when it can: a job saved from the conversation's browser session
+     * (`via` session) with a page still to capture needs that very session showing that page; when the session has ended
+     * (no open session, another session, the job's key gone) or shows another address, every open page would only fail.
+     * The text names what to do instead ({@see SESSION_ENDED_RESUME_REFUSAL}). A job saved by address opens a new
+     * session of its own and is always resumable; so are the files of a page already captured (a file the renderer no
+     * longer holds is fetched by its address).
+     */
+    public function findResumeRefusal(BrowserDownload $browserDownload): ?string
+    {
+        if ($browserDownload->via !== BrowserDownload::VIA_SESSION
+            || $this->getBrowserDownloadPagesService()->countPages((int)$browserDownload->id, [BrowserDownloadPage::STATE_PENDING]) === 0
+        ) {
+            return null;
+        }
+        $openSession = $this->getBrowserDownloadWorkService()->findOpenSessionOfJobConversation($browserDownload);
+        $isSameSession = $browserDownload->sessionKey !== null && $openSession !== null && $openSession->sessionKey === $browserDownload->sessionKey;
+        $showsTheSamePage = $openSession === null || $openSession->currentUrl === null || $openSession->currentUrl === $browserDownload->startUrl;
+        if ($isSameSession && $showsTheSamePage) {
+            return null;
+        }
+        return sprintf(static::SESSION_ENDED_RESUME_REFUSAL, $browserDownload->getPublicKey(), (string)$browserDownload->startUrl);
+    }
+
+    /**
+     * Ends the running job: state, end time, the renderer session closed, the site list. A job that is no longer running
+     * (a stop or a stall mark came first) keeps its state: the stored row is answered and nothing else happens.
+     */
     public function finishJob(BrowserDownload $browserDownload, string $state, ?string $reason): BrowserDownload
     {
-        $browserDownload->state = $state;
-        $browserDownload->reason = $reason !== null ? mb_substr($reason, 0, 1000) : null;
-        $browserDownload->finishedAt = new DateTime();
-        $browserDownload = $this->saveJob($browserDownload);
+        if (!$this->changeJobState($browserDownload, [BrowserDownload::STATE_RUNNING], $state, $reason)) {
+            return $this->findWithoutRights((int)$browserDownload->id) ?? $browserDownload;
+        }
         if ($browserDownload->via === BrowserDownload::VIA_URL) {
             $this->closeRendererSession($browserDownload);
         }
@@ -263,16 +342,166 @@ class BrowserDownloadsService extends EntitiesService
      */
     public function abortJob(BrowserDownload $browserDownload, string $reason): BrowserDownload
     {
-        if (!$browserDownload->isRunning()) {
-            return $browserDownload;
+        if (!$this->changeJobState($browserDownload, [BrowserDownload::STATE_RUNNING], BrowserDownload::STATE_FAILED, $reason)) {
+            return $this->findWithoutRights((int)$browserDownload->id) ?? $browserDownload;
         }
-        $browserDownload->state = BrowserDownload::STATE_FAILED;
-        $browserDownload->reason = mb_substr($reason, 0, 1000);
-        $browserDownload->finishedAt = new DateTime();
-        $browserDownload = $this->saveJob($browserDownload);
         if ($browserDownload->via === BrowserDownload::VIA_URL) {
             $this->closeRendererSession($browserDownload);
         }
+        return $browserDownload;
+    }
+
+    /**
+     * Marks a running job without progress for `stallTimeoutSeconds` STALLED (resumable). Asked by the reading of its
+     * background job and by the stall pass of the purge run ({@see markStalledJobsWithoutWorker()}); the condition on `lastProgressAt` is part of the UPDATE, so a slice that just made progress wins.
+     * Answers whether this call marked it.
+     */
+    public function markJobStalledIfWithoutProgress(BrowserDownload $browserDownload): bool
+    {
+        $stallSeconds = static::findStallTimeoutSeconds();
+        $progressBefore = (new DateTime())->modify('-' . $stallSeconds . ' seconds');
+        if (($browserDownload->lastProgressAt ?? null) !== null && $browserDownload->lastProgressAt->getTimestamp() >= $progressBefore->getTimestamp()) {
+            return false;
+        }
+        return $this->changeJobState(
+            $browserDownload,
+            [BrowserDownload::STATE_RUNNING],
+            BrowserDownload::STATE_STALLED,
+            sprintf(static::STALLED_REASON_FORMAT, intdiv($stallSeconds, 60)),
+            $progressBefore
+        );
+    }
+
+    /**
+     * The maintenance pass of the daily purge run: RUNNING jobs without progress for `stallTimeoutSeconds` whose worker
+     * chain is gone (no slice comes to read them). Beside ddd-agents a job of a conversation goes through
+     * {@see BrowserDownloadBackgroundJobsService::markStalledDownloadWithoutBackgroundJob()} (one with a running background
+     * job is left to its check; one without is marked STALLED and reported once); any other job is marked STALLED.
+     * At most `$limit` jobs per run; a job that fails is logged and the others go on.
+     *
+     * @return int The jobs this run marked STALLED
+     */
+    public function markStalledJobsWithoutWorker(int $limit = 200): int
+    {
+        $repoClass = $this->getEntityRepoClassInstance();
+        $baseModelAlias = $repoClass::getBaseModelAlias();
+        $queryBuilder = $repoClass::createQueryBuilder(true)
+            ->andWhere("{$baseModelAlias}.state = :runningState")
+            ->andWhere("({$baseModelAlias}.lastProgressAt IS NULL OR {$baseModelAlias}.lastProgressAt < :progressBefore)")
+            ->setParameter('runningState', BrowserDownload::STATE_RUNNING)
+            ->setParameter('progressBefore', (new DateTime())->modify('-' . static::findStallTimeoutSeconds() . ' seconds'))
+            ->orderBy("{$baseModelAlias}.id", 'ASC')
+            ->setMaxResults($limit);
+        DDDService::instance()->deactivateEntityRightsRestrictions();
+        try {
+            $stalledCandidates = $this->getEntitySetRepoClassInstance()->find($queryBuilder, false);
+        } finally {
+            DDDService::instance()->restoreEntityRightsRestrictionsStateSnapshot();
+        }
+        $markedCount = 0;
+        foreach ($stalledCandidates?->getElements() ?? [] as $browserDownload) {
+            try {
+                $isMarked = $this->hasBackgroundJobs() && $browserDownload->conversationId !== null
+                    ? $this->getBrowserDownloadBackgroundJobsService()->markStalledDownloadWithoutBackgroundJob($browserDownload)
+                    : $this->markJobStalledIfWithoutProgress($browserDownload);
+                $markedCount += $isMarked ? 1 : 0;
+            } catch (Throwable $markFailure) {
+                $this->logStallMarkFailure($browserDownload, $markFailure);
+            }
+        }
+        return $markedCount;
+    }
+
+    /** Seconds without progress after which a running job is STALLED (`AI.Browser.downloads.stallTimeoutSeconds`, at least 60) */
+    public static function findStallTimeoutSeconds(): int
+    {
+        return max(60, (int)(Config::get('AI.Browser.downloads.stallTimeoutSeconds') ?? 1800));
+    }
+
+    /**
+     * The one writer of a job's state: one conditional UPDATE `SET state, reason, finishedAt WHERE id AND state IN
+     * (:fromStates)` (DQL, MariaDB and PostgreSQL), and `lastProgressAt` on a resume. An end state (DONE, FAILED) sets
+     * `finishedAt`, every other state clears it. Answers whether this call won the transition; then the object carries
+     * the new state (the stored row is forgotten by the entity registry), otherwise the object is unchanged.
+     *
+     * @param string[] $fromStates
+     * @param DateTime|null $progressBefore only a row whose `lastProgressAt` is older (or unset) changes (the stall mark)
+     */
+    public function changeJobState(BrowserDownload $browserDownload, array $fromStates, string $toState, ?string $reason, ?DateTime $progressBefore = null): bool
+    {
+        if (!isset($browserDownload->id) || !in_array($browserDownload->state, $fromStates, true)) {
+            return false;
+        }
+        $now = new DateTime();
+        $reason = $reason !== null ? mb_substr($reason, 0, 1000) : null;
+        $finishedAt = in_array($toState, [BrowserDownload::STATE_DONE, BrowserDownload::STATE_FAILED], true) ? $now : null;
+        $repoClass = $this->getEntityRepoClassInstance();
+        $baseModelAlias = $repoClass::getBaseModelAlias();
+        $queryBuilder = $repoClass::createQueryBuilder()
+            ->update($repoClass::BASE_ORM_MODEL, $baseModelAlias)
+            ->set("{$baseModelAlias}.state", ':toState')
+            ->set("{$baseModelAlias}.reason", ':reason')
+            ->set("{$baseModelAlias}.finishedAt", ':finishedAt')
+            ->andWhere("{$baseModelAlias}.id = :browserDownloadId")
+            ->andWhere("{$baseModelAlias}.state IN (:fromStates)")
+            ->setParameter('toState', $toState)
+            ->setParameter('reason', $reason)
+            ->setParameter('finishedAt', $finishedAt)
+            ->setParameter('browserDownloadId', (int)$browserDownload->id)
+            ->setParameter('fromStates', $fromStates);
+        if ($toState === BrowserDownload::STATE_RUNNING) {
+            $queryBuilder->set("{$baseModelAlias}.lastProgressAt", ':lastProgressAt')->setParameter('lastProgressAt', $now);
+        }
+        if ($progressBefore !== null) {
+            $queryBuilder->andWhere("({$baseModelAlias}.lastProgressAt IS NULL OR {$baseModelAlias}.lastProgressAt < :progressBefore)")
+                ->setParameter('progressBefore', $progressBefore);
+        }
+        $changedRows = (int)$queryBuilder->getQuery()->execute();
+        DoctrineEntityRegistry::getInstance()->forgetEntity($repoClass::class, (int)$browserDownload->id);
+        if ($changedRows !== 1) {
+            return false;
+        }
+        $this->applyStateChange($browserDownload, $toState, $reason, $finishedAt, $toState === BrowserDownload::STATE_RUNNING ? $now : null);
+        return true;
+    }
+
+    /**
+     * The admin's stop: beside ddd-agents through the background job (CANCELLED, notified without waking the
+     * conversation, {@see BrowserDownloadBackgroundJobsService::stopDownloadByAdministrator()}), otherwise
+     * {@see stopJob()}.
+     */
+    public function stopJobByAdministrator(BrowserDownload $browserDownload): BrowserDownload
+    {
+        if (!$this->hasBackgroundJobs()) {
+            return $this->stopJob($browserDownload, static::STOPPED_BY_ADMINISTRATOR_REASON);
+        }
+        return $this->getBrowserDownloadBackgroundJobsService()->stopDownloadByAdministrator($browserDownload);
+    }
+
+    /**
+     * The admin's resume: continues the job, starts its background job of the conversation (beside ddd-agents) and
+     * queues its next worker run. A refused background job (the conversation is deleted, too many jobs) leaves the job
+     * STOPPED with the refusal as its reason.
+     *
+     * @throws ConflictException the job is neither stopped nor stalled, it cannot continue ({@see findResumeRefusal()}),
+     *         or its background job was refused
+     */
+    public function resumeJobByAdministrator(BrowserDownload $browserDownload): BrowserDownload
+    {
+        $resumeRefusal = in_array($browserDownload->state, [BrowserDownload::STATE_STOPPED, BrowserDownload::STATE_STALLED], true) ? $this->findResumeRefusal($browserDownload) : null;
+        if ($resumeRefusal !== null) {
+            throw new ConflictException($resumeRefusal);
+        }
+        if (!$this->resumeJob($browserDownload)) {
+            throw new ConflictException('Only a stopped or stalled download job can be resumed.');
+        }
+        if ($this->hasBackgroundJobs() && $browserDownload->conversationId !== null) {
+            $refusalText = $this->getBrowserDownloadBackgroundJobsService()->startBackgroundJobOfConversation($browserDownload);
+            if ($refusalText !== null) {
+                throw new ConflictException('The download job was not resumed: ' . $refusalText);
+            }
+        }
+        $this->queueJob($browserDownload);
         return $browserDownload;
     }
 
@@ -314,33 +543,6 @@ class BrowserDownloadsService extends EntitiesService
         }
     }
 
-    /** Running jobs without progress for `stallTimeoutSeconds` become STALLED (resumable). Answers how many */
-    public function markStalledJobs(): int
-    {
-        $stallSeconds = max(60, (int)(Config::get('AI.Browser.downloads.stallTimeoutSeconds') ?? 1800));
-        $repoClass = $this->getEntityRepoClassInstance();
-        $queryBuilder = $repoClass::createQueryBuilder();
-        $baseModelAlias = $repoClass::getBaseModelAlias();
-        $queryBuilder->andWhere("{$baseModelAlias}.state = :runningState")
-            ->andWhere("{$baseModelAlias}.lastProgressAt < :progressBefore")
-            ->setParameter('runningState', BrowserDownload::STATE_RUNNING)
-            ->setParameter('progressBefore', (new DateTime())->modify('-' . $stallSeconds . ' seconds'))
-            ->setMaxResults(500);
-        $stalledCount = 0;
-        DDDService::instance()->deactivateEntityRightsRestrictions();
-        try {
-            foreach ($this->getEntitySetRepoClassInstance()->find($queryBuilder, false)->getElements() as $browserDownload) {
-                $browserDownload->state = BrowserDownload::STATE_STALLED;
-                $browserDownload->reason = sprintf('no progress for %d minutes; resume continues where it stood', intdiv($stallSeconds, 60));
-                $this->saveJob($browserDownload);
-                $stalledCount++;
-            }
-        } finally {
-            DDDService::instance()->restoreEntityRightsRestrictionsStateSnapshot();
-        }
-        return $stalledCount;
-    }
-
     /**
      * Deletes the rows of jobs that ended before `$endedBefore` (the files in the drive stay). Answers how many jobs.
      */
@@ -379,33 +581,109 @@ class BrowserDownloadsService extends EntitiesService
     }
 
     /**
-     * Tells the conversation once that its job ended (beside ddd-agents only; without it nothing is written).
+     * Ends the background job of a job that ended in a worker run (DONE or FAILED): ddd-agents ends it once and notifies
+     * the conversation ({@see BrowserDownloadBackgroundJobsService::endBackgroundJobOfDownload()}). Without ddd-agents,
+     * or for a job without a conversation, nothing happens.
      */
-    public function reportEndToConversation(BrowserDownload $browserDownload): void
+    public function endBackgroundJob(BrowserDownload $browserDownload): void
     {
-        if ($browserDownload->reportedAt !== null || $browserDownload->conversationId === null
-            || !class_exists(AgentBrowserModule::AGENTS_PACKAGE_CLASS)
-        ) {
+        if (!$this->hasBackgroundJobs() || $browserDownload->conversationId === null) {
             return;
         }
-        /** @var BrowserDownloadReportsService $browserDownloadReportsService */
-        $browserDownloadReportsService = DDDService::instance()->getService(BrowserDownloadReportsService::class);
-        if ($browserDownloadReportsService->reportEnd($browserDownload)) {
-            $browserDownload->reportedAt = new DateTime();
-            $this->saveJob($browserDownload);
-        }
+        $this->getBrowserDownloadBackgroundJobsService()->endBackgroundJobOfDownload($browserDownload);
     }
 
+    /**
+     * Before a worker slice: whether the job may go on under its background job
+     * ({@see BrowserDownloadBackgroundJobsService::ensureBackgroundJobOfRunningDownload()}). Without ddd-agents, or for a
+     * job without a conversation, it always may.
+     */
+    public function ensureBackgroundJob(BrowserDownload $browserDownload): bool
+    {
+        if (!$this->hasBackgroundJobs() || $browserDownload->conversationId === null) {
+            return true;
+        }
+        return $this->getBrowserDownloadBackgroundJobsService()->ensureBackgroundJobOfRunningDownload($browserDownload);
+    }
+
+    /**
+     * Saves the job. A new row is written whole; a stored row gets every column except its state (`state`, `reason`,
+     * `finishedAt`), which only {@see changeJobState()} writes, so a slice never writes over a stop. The reason of a
+     * running job (a renderer that cannot be reached, a failed run that is tried again) is written only while the stored
+     * row is still RUNNING.
+     */
     public function saveJob(BrowserDownload $browserDownload): BrowserDownload
     {
         DDDService::instance()->deactivateEntityRightsRestrictions();
         try {
-            /** @var BrowserDownload $savedDownload */
-            $savedDownload = $browserDownload->update();
-            return $savedDownload;
+            if (!isset($browserDownload->id)) {
+                /** @var BrowserDownload $savedDownload */
+                $savedDownload = $browserDownload->update();
+                return $savedDownload;
+            }
+            $browserDownload->updatePartialIgnoringRights(...static::WORK_COLUMNS);
+            if ($browserDownload->isRunning()) {
+                $this->writeReasonWhileRunning($browserDownload);
+            }
+            return $browserDownload;
         } finally {
             DDDService::instance()->restoreEntityRightsRestrictionsStateSnapshot();
         }
+    }
+
+    /** Writes the reason of a running job, conditional on the stored row still being RUNNING */
+    protected function writeReasonWhileRunning(BrowserDownload $browserDownload): void
+    {
+        $repoClass = $this->getEntityRepoClassInstance();
+        $baseModelAlias = $repoClass::getBaseModelAlias();
+        $repoClass::createQueryBuilder()
+            ->update($repoClass::BASE_ORM_MODEL, $baseModelAlias)
+            ->set("{$baseModelAlias}.reason", ':reason')
+            ->andWhere("{$baseModelAlias}.id = :browserDownloadId")
+            ->andWhere("{$baseModelAlias}.state = :runningState")
+            ->setParameter('reason', $browserDownload->reason !== null ? mb_substr($browserDownload->reason, 0, 1000) : null)
+            ->setParameter('browserDownloadId', (int)$browserDownload->id)
+            ->setParameter('runningState', BrowserDownload::STATE_RUNNING)
+            ->getQuery()->execute();
+        DoctrineEntityRegistry::getInstance()->forgetEntity($repoClass::class, (int)$browserDownload->id);
+    }
+
+    /** A job the stall pass could not mark: logged to the issues log, the pass goes on with the next job */
+    protected function logStallMarkFailure(BrowserDownload $browserDownload, Throwable $markFailure): void
+    {
+        /** @var IssuesLogService $issuesLogService */
+        $issuesLogService = DDDService::instance()->getService(IssuesLogService::class);
+        $issuesLogService->logThrowable(
+            new RuntimeException('Browser downloads: the stall pass could not mark ' . $browserDownload->getPublicKey() . ' — ' . $markFailure->getMessage(), 0, $markFailure),
+            LogLevel::WARNING,
+            ['browserDownloadId' => $browserDownload->id ?? null, 'conversationId' => $browserDownload->conversationId ?? null],
+            false,
+            IssuesLogService::LOG_MESSAGE_SECTION_CLI
+        );
+    }
+
+    /** The object after a won state change */
+    protected function applyStateChange(BrowserDownload $browserDownload, string $toState, ?string $reason, ?DateTime $finishedAt, ?DateTime $lastProgressAt): void
+    {
+        $browserDownload->state = $toState;
+        $browserDownload->reason = $reason;
+        $browserDownload->finishedAt = $finishedAt;
+        if ($lastProgressAt !== null) {
+            $browserDownload->lastProgressAt = $lastProgressAt;
+        }
+    }
+
+    /** Beside ddd-agents (its background jobs): the agent part of this module is registered */
+    protected function hasBackgroundJobs(): bool
+    {
+        return class_exists(AgentBrowserModule::AGENTS_PACKAGE_CLASS);
+    }
+
+    protected function getBrowserDownloadBackgroundJobsService(): BrowserDownloadBackgroundJobsService
+    {
+        /** @var BrowserDownloadBackgroundJobsService $browserDownloadBackgroundJobsService */
+        $browserDownloadBackgroundJobsService = DDDService::instance()->getService(BrowserDownloadBackgroundJobsService::class);
+        return $browserDownloadBackgroundJobsService;
     }
 
     /** The job's operator (the account that started it), read without rights; null when it is gone or never set */

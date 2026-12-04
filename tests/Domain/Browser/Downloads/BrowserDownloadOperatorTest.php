@@ -54,7 +54,7 @@ class BrowserDownloadOperatorTest extends TestCase
         $this->assertSame(BrowserDownloadsService::NO_OPERATOR_REASON, $browserDownload->reason);
         $this->assertNotNull($browserDownload->finishedAt ?? null);
         $this->assertSame([], $this->operatorBrowserDownloadsService->rightsDuringSlices, 'no slice runs without an operator');
-        $this->assertSame([$browserDownload->getPublicKey()], $this->operatorBrowserDownloadsService->reportedJobs);
+        $this->assertSame([$browserDownload->getPublicKey()], $this->operatorBrowserDownloadsService->endedJobs);
     }
 
     public function testASliceRunsAsTheOperatorWithoutRowRightsAndRestoresThem(): void
@@ -82,6 +82,6 @@ class BrowserDownloadOperatorTest extends TestCase
         $this->assertSame(BrowserDownload::STATE_FAILED, $browserDownload->state);
         $this->assertSame(BrowserDownloadsService::NO_OPERATOR_REASON, $browserDownload->reason);
         $this->assertSame([], $this->operatorBrowserDownloadsService->rightsDuringSlices);
-        $this->assertCount(1, $this->operatorBrowserDownloadsService->reportedJobs);
+        $this->assertCount(1, $this->operatorBrowserDownloadsService->endedJobs);
     }
 }

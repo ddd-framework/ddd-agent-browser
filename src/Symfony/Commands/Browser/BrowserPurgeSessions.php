@@ -18,11 +18,13 @@ use Symfony\Component\Console\Style\SymfonyStyle;
 
 /**
  * Deletes browser sessions and their log after `AI.Browser.sessions.retentionDays` (a daily cron; 500 per run). The
- * same run marks running download jobs without progress as STALLED (resumable) and deletes the rows of download jobs
- * that ended before the retention time; their files stay in the drive.
+ * same run deletes the rows of download jobs that ended before the retention time; their files stay in the drive. A
+ * download with a running background job is marked STALLED by the check of that job (ddd-agents); a RUNNING download
+ * without progress whose worker chain is gone (no background job, e.g. started before the move) is marked STALLED here
+ * ({@see BrowserDownloadsService::markStalledJobsWithoutWorker()}; with a conversation it is reported once).
  */
 #[AsCommand(name: 'app:agent-browser:purge-sessions',
-    aliases: ['app:browser:purge-sessions'], description: 'Deletes browser sessions and their log older than AI.Browser.sessions.retentionDays (500 per run; --dryRun counts), marks stalled download jobs, deletes the rows of ended ones (files stay)')]
+    aliases: ['app:browser:purge-sessions'], description: 'Deletes browser sessions and their log older than AI.Browser.sessions.retentionDays (500 per run; --dryRun counts) and the rows of ended download jobs (files stay)')]
 class BrowserPurgeSessions extends Command
 {
     protected function configure(): void
@@ -41,7 +43,8 @@ class BrowserPurgeSessions extends Command
         /** @var BrowserDownloadsService $browserDownloadsService */
         $browserDownloadsService = DDDService::instance()->getService(BrowserDownloadsService::class);
         if (!$isDryRun) {
-            $symfonyStyle->success('marked ' . $browserDownloadsService->markStalledJobs() . ' download job(s) without progress as stalled');
+            $stalledCount = $browserDownloadsService->markStalledJobsWithoutWorker();
+            $symfonyStyle->success('marked ' . $stalledCount . ' download job(s) without progress and without a worker STALLED');
         }
         $retentionDays = (int)(Config::get('AI.Browser.sessions.retentionDays') ?? 0);
         if ($retentionDays > 0) {

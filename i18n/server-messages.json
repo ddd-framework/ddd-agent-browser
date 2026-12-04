@@ -50,7 +50,8 @@
             "text": "Only a stopped or stalled download job can be resumed.",
             "hint": "Admin browser downloads screen (download jobs of the AI agent: pages, sites and files saved into the cloud drive in the background): error message from the server, shown in a toast when an operator resumes a job that is running, done or failed.",
             "origins": [
-                "BrowserDownloadsAdminService::resumeDownload"
+                "BrowserDownloadsAdminService::resumeDownload",
+                "BrowserDownloadsService::resumeJobByAdministrator"
             ]
         },
         {

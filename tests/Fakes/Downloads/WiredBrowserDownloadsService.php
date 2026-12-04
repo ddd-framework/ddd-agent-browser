@@ -5,16 +5,23 @@ declare(strict_types=1);
 namespace DDD\Tests\Browser\Fakes\Downloads;
 
 use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownload;
+use DDD\Domain\AI\Services\Browser\Agents\BackgroundJobs\BrowserDownloadBackgroundJobsService;
 use DDD\Domain\AI\Services\Browser\BrowserFileSinksService;
 use DDD\Domain\AI\Services\Browser\BrowserRendererService;
 use DDD\Domain\AI\Services\Browser\Downloads\BrowserDownloadFilesService;
 use DDD\Domain\AI\Services\Browser\Downloads\BrowserDownloadPagesService;
 use DDD\Domain\AI\Services\Browser\Downloads\BrowserDownloadsService;
 use DDD\Domain\AI\Services\Browser\Downloads\BrowserDownloadWorkService;
+use DDD\Infrastructure\Base\DateTime\DateTime;
+use DDD\Tests\Browser\Fakes\Downloads\BackgroundJobs\RecordingAgentBackgroundJobsService;
+use DDD\Tests\Browser\Fakes\Downloads\BackgroundJobs\WiredBrowserDownloadBackgroundJobProviderService;
+use DDD\Tests\Browser\Fakes\Downloads\BackgroundJobs\WiredBrowserDownloadBackgroundJobsService;
 
 /**
- * The jobs service of the job tests: rows in memory, queued worker runs and end reports recorded instead of sent.
- * Wires the whole job graph (rows, renderer, sink) from one recording sink.
+ * The jobs service of the job tests: rows in memory, queued worker runs recorded instead of sent, ddd-agents'
+ * background jobs in memory ({@see RecordingAgentBackgroundJobsService}). Wires the whole job graph (rows, renderer,
+ * sink, background jobs) from one recording sink. The stored state of a row (`state`, `reason`, `finishedAt`) is kept
+ * apart from the objects, as in the table: only {@see changeJobState()} writes it, and a save of a stored row leaves it.
  */
 class WiredBrowserDownloadsService extends BrowserDownloadsService
 {
@@ -32,8 +39,17 @@ class WiredBrowserDownloadsService extends BrowserDownloadsService
     /** @var int[] The failed-run count each queued worker run carries */
     public array $queuedFailedSliceCounts = [];
 
-    /** @var string[] The public keys of the jobs whose end was reported */
-    public array $reportedJobs = [];
+    /** @var string[] The public keys of the jobs whose background job was ended (DONE or FAILED in a worker run) */
+    public array $endedJobs = [];
+
+    /** @var array<int, array{state: string, reason: ?string, finishedAt: ?DateTime}> The stored state of each row */
+    public array $storedStates = [];
+
+    public RecordingAgentBackgroundJobsService $recordingAgentBackgroundJobsService;
+
+    public WiredBrowserDownloadBackgroundJobsService $wiredBrowserDownloadBackgroundJobsService;
+
+    public WiredBrowserDownloadBackgroundJobProviderService $wiredBrowserDownloadBackgroundJobProviderService;
 
     public function __construct(public RecordingDownloadFileSink $recordingDownloadFileSink = new RecordingDownloadFileSink())
     {
@@ -49,18 +65,76 @@ class WiredBrowserDownloadsService extends BrowserDownloadsService
         );
         $this->wiredBrowserDownloadWorkService->wiredBrowserDownloadsService = $this;
         $this->scriptedDownloadRendererService->wiredBrowserDownloadWorkService = $this->wiredBrowserDownloadWorkService;
+        $this->recordingAgentBackgroundJobsService = new RecordingAgentBackgroundJobsService();
+        $this->wiredBrowserDownloadBackgroundJobsService = new WiredBrowserDownloadBackgroundJobsService($this, $this->recordingAgentBackgroundJobsService);
+        $this->wiredBrowserDownloadBackgroundJobProviderService = new WiredBrowserDownloadBackgroundJobProviderService($this);
+        $this->recordingAgentBackgroundJobsService->agentBackgroundJobProvider = $this->wiredBrowserDownloadBackgroundJobProviderService;
     }
 
     public function saveJob(BrowserDownload $browserDownload): BrowserDownload
     {
-        $browserDownload->id ??= $this->rows->nextId();
+        if (!isset($browserDownload->id)) {
+            $browserDownload->id = $this->rows->nextId();
+            $this->storedStates[(int)$browserDownload->id] = ['state' => (string)$browserDownload->state, 'reason' => $browserDownload->reason, 'finishedAt' => $browserDownload->finishedAt ?? null];
+        } elseif ($browserDownload->isRunning() && ($this->storedStates[(int)$browserDownload->id]['state'] ?? null) === BrowserDownload::STATE_RUNNING) {
+            $this->storedStates[(int)$browserDownload->id]['reason'] = $browserDownload->reason;
+        }
         $this->rows->downloads[(int)$browserDownload->id] = $browserDownload;
         return $browserDownload;
     }
 
+    /** The row as stored: the object of the row with the stored state */
     public function findWithoutRights(int $browserDownloadId): ?BrowserDownload
     {
-        return $this->rows->downloads[$browserDownloadId] ?? null;
+        $browserDownload = $this->rows->downloads[$browserDownloadId] ?? null;
+        $storedState = $this->storedStates[$browserDownloadId] ?? null;
+        if ($browserDownload === null || $storedState === null) {
+            return $browserDownload;
+        }
+        $browserDownload->state = $storedState['state'];
+        $browserDownload->reason = $storedState['reason'];
+        $browserDownload->finishedAt = $storedState['finishedAt'];
+        return $browserDownload;
+    }
+
+    /** @var array<int, string|null> per write that stopped a download: the state of its newest background job at that moment (what a check would read) */
+    public array $backgroundJobStatesAtStop = [];
+
+    public function changeJobState(BrowserDownload $browserDownload, array $fromStates, string $toState, ?string $reason, ?DateTime $progressBefore = null): bool
+    {
+        $storedState = $this->storedStates[(int)($browserDownload->id ?? 0)] ?? null;
+        if ($storedState === null || !in_array($browserDownload->state, $fromStates, true) || !in_array($storedState['state'], $fromStates, true)) {
+            return false;
+        }
+        $storedDownload = $this->rows->downloads[(int)$browserDownload->id];
+        if ($progressBefore !== null && ($storedDownload->lastProgressAt ?? null) !== null && $storedDownload->lastProgressAt->getTimestamp() >= $progressBefore->getTimestamp()) {
+            return false;
+        }
+        $now = new DateTime();
+        $finishedAt = in_array($toState, [BrowserDownload::STATE_DONE, BrowserDownload::STATE_FAILED], true) ? $now : null;
+        $this->storedStates[(int)$browserDownload->id] = ['state' => $toState, 'reason' => $reason, 'finishedAt' => $finishedAt];
+        if ($toState === BrowserDownload::STATE_STOPPED && $storedState['state'] === BrowserDownload::STATE_RUNNING) {
+            $newestJobState = null;
+            foreach ($this->recordingAgentBackgroundJobsService->agentBackgroundJobs as $agentBackgroundJob) {
+                if ($agentBackgroundJob->reference === (string)$browserDownload->id) {
+                    $newestJobState = $agentBackgroundJob->state;
+                }
+            }
+            $this->backgroundJobStatesAtStop[] = $newestJobState;
+        }
+        $this->applyStateChange($browserDownload, $toState, $reason, $finishedAt, $toState === BrowserDownload::STATE_RUNNING ? $now : null);
+        return true;
+    }
+
+    /** A second object of the same row, as another process loads it (its stop must win over this process's slice) */
+    public function loadCopyOfRow(int $browserDownloadId): BrowserDownload
+    {
+        $browserDownloadCopy = clone $this->rows->downloads[$browserDownloadId];
+        $storedState = $this->storedStates[$browserDownloadId];
+        $browserDownloadCopy->state = $storedState['state'];
+        $browserDownloadCopy->reason = $storedState['reason'];
+        $browserDownloadCopy->finishedAt = $storedState['finishedAt'];
+        return $browserDownloadCopy;
     }
 
     public function queueJob(BrowserDownload $browserDownload, int $waitSeconds = 0, int $failedSliceCount = 0): void
@@ -69,9 +143,15 @@ class WiredBrowserDownloadsService extends BrowserDownloadsService
         $this->queuedFailedSliceCounts[] = $failedSliceCount;
     }
 
-    public function reportEndToConversation(BrowserDownload $browserDownload): void
+    public function endBackgroundJob(BrowserDownload $browserDownload): void
     {
-        $this->reportedJobs[] = $browserDownload->getPublicKey();
+        $this->endedJobs[] = $browserDownload->getPublicKey();
+        parent::endBackgroundJob($browserDownload);
+    }
+
+    protected function getBrowserDownloadBackgroundJobsService(): BrowserDownloadBackgroundJobsService
+    {
+        return $this->wiredBrowserDownloadBackgroundJobsService;
     }
 
     protected function getBrowserDownloadWorkService(): BrowserDownloadWorkService
