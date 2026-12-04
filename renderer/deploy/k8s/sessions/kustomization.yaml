@@ -1,0 +1,24 @@
+# The session renderer over several pods (Kustomize base, an example to copy into the host's overlay): Deployment
+# `browser-renderer-sessions` (RENDER_ROLE=session, 3 replicas), the ClusterIP Service the PHP module calls (port 8080),
+# the headless Service the pods find each other through (port 8081), a PodDisruptionBudget and the NetworkPolicy.
+# A session lives in the pod that opened it; the session key names that pod, and any pod forwards a request to it over
+# the peer port (README.md beside this file, renderer/README.md "Several session pods").
+#
+# The overlay sets the namespace, the image tag, the Secret `browser-renderer-tokens` (keys `prod`: the caller token,
+# `peer`: the required peer token; never rendered here), the session cap per class, the callers' namespace and labels in the NetworkPolicy, and the resources.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: browser-renderer
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: ddd-agent-browser
+    includeSelectors: false
+resources:
+  - deployment.yaml
+  - service.yaml
+  - service-peers.yaml
+  - pdb.yaml
+  - network-policy.yaml
+images:
+  - name: ghcr.io/ddd-framework/ddd-agent-browser-renderer
+    newTag: 0.9.0

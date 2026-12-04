@@ -156,7 +156,8 @@ test('drop-in: the screenshot route renders as before and refuses unknown caller
 test('sessions are filed under their caller class: dev never reaches prod and the other way round; limits per class', async () => {
   const devSession = await session('navigate', { url: `${site}/` }, TOKENS.dev);
   assert.equal(devSession.reason, 'OK');
-  assert.match(devSession.sessionKey, /^[0-9a-f]{32}$/);
+  assert.match(devSession.sessionKey, /^[0-9a-f]{16}\.[0-9a-f]{32}$/);
+  assert.equal(devSession.sessionKey.slice(0, 16), (await (await fetch(`${endpoint}/healthz`)).json()).pod.incarnation);
   assert.match(devSession.snapshot.text, /heading 1 "Willkommen"/);
   const fromProd = await session('snapshot', { sessionKey: devSession.sessionKey }, TOKENS.prod);
   assert.equal(fromProd.reason, 'SESSION_GONE');

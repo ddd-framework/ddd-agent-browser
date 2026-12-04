@@ -21,17 +21,18 @@ One image, two deployments, chosen by `RENDER_ROLE`:
 | Role | Serves | Why its own deployment |
 |---|---|---|
 | `stateless` (default) | `POST /webPageRenderer/screenshot` | short jobs, a fresh context each |
-| `session` | `POST /browser/session/<action>` | long-lived contexts; a Chrome crash ends the process, and must not end the stateless renders. One replica keeps every session on its pod |
+| `session` | `POST /browser/session/<action>` | long-lived contexts; a Chrome crash ends the process, and must not end the stateless renders. One pod, or several pods behind one service ("Several session pods") |
 | `all` | both | local runs and the integration tests |
 
-A route of the other role answers `404`.
+A route of the other role answers `404`. The roles `session` and `all` also open the internal peer port
+(`RENDER_PEER_PORT`, 8081; "Several session pods"); `stateless` has none and ignores `RENDER_PEER_*`.
 
 ## Common contract
 
 | | |
 |---|---|
 | Port | `PORT` (8080) |
-| `GET /healthz` | `200 {"status":"ok","contractVersion":"0.1.0","chromeVersion":"…","role":"session","features":["pageCapture","fileFetch"],"sessions":{"prod":1}}` once Chrome runs, `503 {"status":"starting",…}` before; no auth |
+| `GET /healthz` | `200 {"status":"ok","contractVersion":"0.1.0","chromeVersion":"…","role":"session","features":["pageCapture","fileFetch"],"sessions":{"prod":1},"pod":{"incarnation":"0f1e2d3c4b5a6978"},"caps":{"prod":4},"draining":false,"peerService":null}` once Chrome runs, `503 {"status":"starting",…}` before; no auth. `pod`, `caps`, `draining`, `peerService` only in the session roles; with peers also `"peers":{"seen":2,"reachable":2,"checkedAt":"…"}` and 200 only once the first peer round has ended (whatever it found). It never asks DNS or a peer itself, a lost peer never changes it, and it stays 200 while draining |
 | Contract version | the `version` of `package.json`, which the release workflow sets to the release tag. Within one major the contract only grows |
 | Features | `features` in `/healthz`: `pageCapture` (the `capture` analysis and the `files` action, role `session` or `all`), `fileFetch` (`POST /browser/fetch`, every role). A caller offers a download only when the renderer names it |
 | Auth | header `X-Render-Token`. Every `RENDER_TOKENS_<CLASS>` variable defines a caller class (comma-separated tokens): `RENDER_TOKENS_PROD`, `RENDER_TOKENS_DEV`, or named callers such as `RENDER_TOKENS_ACME_PROD` (class `acme-prod`). Unknown or missing token: `401`. Without any token variable auth is off and every caller is `dev` (local runs only) |
@@ -72,18 +73,23 @@ request (90 s with the Camoufox fallback); `RENDER_QUEUE_MAX` (10) waiting per c
 
 ## Sessions (role `session`)
 
-A session is one fresh browser context for one conversation. The renderer creates a random `sessionKey` (32 hex) and
-files the session under the caller class that opened it: a key works only with a token of the same class, so one
-caller can never address another caller's session. The renderer never learns who the user is.
+A session is one fresh browser context for one conversation. The renderer creates the `sessionKey`
+`<incarnation>.<secret>` (`^[0-9a-f]{16}\.[0-9a-f]{32}$`): the incarnation is drawn at every process start and names
+the pod that holds the session, the secret (128 bit random) makes the key unguessable. The session is filed under the
+caller class that opened it: a key works only with a token of the same class, so one caller can never address another
+caller's session. The renderer never learns who the user is, and never logs a key (at most its incarnation).
 
-**Limits:** 3 tabs; idle close after 5 minutes (15 minutes while a submission waits for a release); at most 30
-minutes; 60 navigations; 200 MB transfer; one action at a time per session (up to 3 queued, then `BUSY`); 1 s between
+**Limits:** 3 tabs; idle close after `RENDER_SESSION_IDLE_SECONDS` (300; `max(idle, 900)` while a submission waits
+for a release); at most `RENDER_SESSION_MAX_SECONDS` (1800); 60 navigations; 200 MB transfer; one action at a time per session (up to 3 queued, then `BUSY`); 1 s between
 two navigations of a session. Each action has a deadline (navigate 45 s, analyse 60 s, capture 180 s, files 60 s, others 30–40 s): `TIMEOUT`.
 
 Every route is `POST /browser/session/<action>` with a JSON body. `sessionKey` is required except for `open` and for
 a `navigate` that opens a session. `tab` (`t1`, `t2`, …) defaults to the active tab. Every answer carries `sessionKey`
 and `reason`. A closed, expired or foreign key answers `reason: SESSION_GONE` with `cause` (idle, maxAge, closed,
-transferLimit, shutdown, unknown): navigate again.
+transferLimit, shutdown, unknown, podGone): navigate again. `podGone`: the pod that held the session is gone. A key of
+up to 64 characters that does not fit the form is `SESSION_GONE` (`unknown`); no string or a longer one is `400`.
+With several pods the session routes have two more faults: `502` (the holding pod closed the connection before
+answering, or refused the peer token) and `504` (it did not answer within 240 s).
 
 | Action | Body | Answer `data` |
 |---|---|---|
@@ -216,7 +222,90 @@ other outcome is the usual JSON `{"status":200,"data":{"reason":"BLOCKED"|"UNRES
 | `RENDER_CAPTURE_STORE_BYTES` | 96,000,000 | bytes a session's capture holds for `files` |
 | `RENDER_CAPTURE_MAX_SCREENSHOT_HEIGHT` | 200,000 | page height the screenshot parts of a capture cover |
 | `RENDER_FETCH_IDLE_TIMEOUT_MS` | 30,000 | a transfer without progress for this long is cut off |
+| `RENDER_SESSION_IDLE_SECONDS` | 300 | idle close of a session (at least 30); with a waiting release `max(idle, 900)` |
+| `RENDER_SESSION_MAX_SECONDS` | 1800 | maximum age of a session (at least the idle time); a bad value stops the start |
+| `RENDER_PEER_SERVICE` | — | peer mode: the DNS name of the **headless** Service of the session pods (never the ClusterIP Service) |
+| `RENDER_PEER_PORT` | 8081 | the internal peer port (roles `session`, `all`); must differ from `PORT`; `0` picks a free port (tests) |
+| `RENDER_PEER_TOKEN` | — | **required in peer mode** (the start fails without it): the secret on the peer port (`X-Render-Peer-Token`), the same on every pod; surrounding white space is trimmed |
+| `RENDER_DRAIN_TIMEOUT_SECONDS` | 600 | peer mode only: how long a pod drains after SIGTERM |
 | `RENDER_TEST_FIXTURE_HOSTS` | — | tests only: host names under `.test` that pass the guard |
+| `RENDER_TEST_FAKE_SESSIONS` | — | tests only, never in production: `1` serves stand-in sessions without Chrome (`test/fixtures/fake-sessions.mjs`) |
+
+## Several session pods
+
+The session role scales over N pods behind one Service without an external store: a session stays in the pod that
+opened it, and its key names that pod. Example manifests: `deploy/k8s/sessions/` (Kustomize, with its own README and
+the acceptance run).
+
+- **Peer mode** = `RENDER_PEER_SERVICE` is set: the DNS name of the headless Service of the session pods (`clusterIP:
+  None`, `publishNotReadyAddresses: true`). Always the headless one, never the ClusterIP Service: through the ClusterIP
+  a pod could reach itself with a rewritten source address. Without it the pod is a single pod (empty peer table).
+- **Two listeners:** the public port (`PORT`) as before plus routing; the internal port (`RENDER_PEER_PORT`, also on a
+  single pod) with the session routes for this pod's sessions only (never forwarded: no loop), `GET /peer/state` and
+  `GET /metrics`. The owner checks `X-Render-Token` on the internal port too (class separation stays), so every pod
+  needs the same caller tokens (a pod with other tokens answers a forwarded request with 401, which the forwarding pod
+  answers as `502`). In peer mode `RENDER_PEER_TOKEN` is required: the session routes and `/peer/state` on the internal
+  port need `X-Render-Peer-Token` (`/metrics` does not; it carries no secret). Every answer of the internal port
+  carries the header `X-Render-Incarnation` (the answering pod).
+- **Peer table:** incarnation → address, filled only from an address that names exactly that incarnation under
+  `/peer/state`, or from the socket address of an incoming peer query (`X-Render-Peer: <incarnation>`). A live entry is
+  never overwritten; it falls when its address stops answering or names another incarnation. At most 64 entries: with
+  more than 65 pods the sessions of pods that found no place in a table answer `podGone` there. Rounds: one at the
+  start (before readiness, at most about 2 s), then every 10 s over the Service's addresses
+  (`dns.lookup(…, {all: true})`) and the table's. Peers named by another pod's `/peer/state` are asked before they are
+  entered. An unknown incarnation triggers one shared rediscovery, at most one per second: a request inside that gap
+  waits for the rest of it (up to about 1 s) and then the round, so a session of a pod that has just started is not
+  reported gone; still unknown → `SESSION_GONE (podGone)`. `/healthz` shows the counts of the last round
+  (`peers.seen`: the addresses it asked, `reachable`: those that answered validly, `checkedAt`); right after a pod ended
+  `seen` may count it until the next round.
+- **Routing on the public port:** token (401 before any peer activity), then only `sessionKey` decides: own
+  incarnation → local; another known incarnation → forwarded to that pod's internal port (a new connection each, fresh
+  headers: `Content-Type`, `Content-Length`, `X-Render-Token`, `X-Render-Peer-Token`; the answer streamed through with
+  status, `Content-Type`, `Content-Length`, `Retry-After`); a key that does not fit → `SESSION_GONE (unknown)`. The
+  target is only ever an address from the table and the configured port: nothing of the caller flows into it.
+  `GET /healthz`, `POST /browser/fetch` and the screenshot route are never forwarded.
+- **Forwarding faults:** connect refused or timed out (2 s, one retry) → `SESSION_GONE (podGone)`, the entry falls;
+  the holder answers with another incarnation (a reused address) → `podGone`; connected but 240 s without a byte → `504`;
+  closed before the answer headers → `502`; a peer that refuses the peer token → `502`; a caller that hangs up ends the
+  upstream request.
+- **Placement of a create** (`open`, `navigate` without key): local when the class has room and the pod does not drain;
+  otherwise, after a fresh round, the ready, non-draining peers with room, most room first (ties at random), one after
+  another (`429`, `503`, `401`, unreachable, or a connection that breaks before the answer headers → next; a candidate
+  that stays silent for 240 s → `504`, metric result `timeout`). At most one round, then `429` `all sessions of this
+  caller are open on every pod; close one or retry later` with `Retry-After: 60`. A create on the internal port is never
+  passed on: full or draining → `429`.
+- **Drain (peer mode):** the first SIGTERM drains: both listeners stay open, open sessions keep working (also through
+  other pods), idle close goes on, a public create is placed elsewhere, an internal one answers `429`. The pod closes
+  when no session is open and no request runs, or after `RENDER_DRAIN_TIMEOUT_SECONDS` (600); a second signal closes at
+  once. `/healthz` stays 200 with `draining: true` (a liveness probe must not kill a draining pod). A single pod closes
+  at once on SIGTERM.
+- **`GET /peer/state`** (internal): `{"incarnation","ready","draining","open":{"<class>":2},"cap":{"<class>":4},
+  "peers":[{"incarnation","address"}]}`.
+- **`GET /metrics`** (internal, Prometheus text, no session key as a label): `renderer_sessions_open{class}`,
+  `renderer_sessions_cap{class}`, `renderer_session_forwards_total{result}`, `renderer_session_placements_total{result}`,
+  `renderer_session_refusals_total{code}`, `renderer_peers_seen`, `renderer_peers_reachable`, `renderer_draining`
+  (`lib/metrics.mjs`). Results of the forwards: `ok`, `podGone`, `timeout`, `broken`, `brokenBody`, `aborted`,
+  `peerTokenRefused`; of the placements: `placed`, `full`, `timeout`, `aborted`. The counters with a fixed set of labels
+  show 0 from the start (`count(name, labels, 0)` declares them), so alerts and `rate()` work on a fresh pod.
+- **Logs:** the line `session action` names `forwardedTo` or `placedOn` (an incarnation); `peer unreachable` with the
+  error code is the signature of a missing NetworkPolicy rule on the peer port.
+
+**Host duties:**
+
+- `RENDER_PEER_TOKEN` is set (required in peer mode), and in addition only renderer pods reach the internal port (a
+  NetworkPolicy); never route the peer port from outside. A new peer token is a replacement of all pods, never a rolling
+  update: old and new pods refuse each other (`502`, `podGone`).
+- Every pod has the same caller tokens (`RENDER_TOKENS_*`); otherwise a forwarded request answers `502`.
+- `RENDER_PEER_SERVICE` names the headless Service; more than one pod without it is a misconfiguration (a request on the
+  wrong pod answers `SESSION_GONE (podGone)`).
+- The cap `RENDER_MAX_SESSIONS_<CLASS>` holds per pod and class: the capacity is N × cap. Without `RENDER_TOKENS_*` the
+  only class is `dev`.
+- `terminationGracePeriodSeconds` ≥ `RENDER_DRAIN_TIMEOUT_SECONDS` + 30. A rolling update runs up to 2N pods for a while
+  (old ones draining, new ones serving); who cannot carry that runs the same image as a StatefulSet or with a shorter
+  drain.
+- Pod-to-pod traffic keeps the source address (no `hostNetwork`, no source NAT between pods): the self-registration on
+  `/peer/state` depends on it.
+- The first rollout with this version replaces the old deployment: every open session ends (the key form changed).
 
 ## Image and runtime
 
@@ -227,7 +316,7 @@ other outcome is the usual JSON `{"status":200,"data":{"reason":"BLOCKED"|"UNRES
 - uid/gid 1000, read-only root filesystem (everything writes to `/tmp` and `/dev/shm`), `TZ=Europe/Berlin`, locale
   `de_DE.UTF-8`, Chrome with `--no-sandbox` under runc.
 - A Chrome crash ends the process (exit 1); the orchestrator restarts it. Open sessions are lost and answer
-  `SESSION_GONE`.
+  `SESSION_GONE` (a new process has a new incarnation: through another pod `podGone`).
 
 ## Run and test locally
 
@@ -239,7 +328,13 @@ curl -s localhost:18080/browser/session/navigate -d '{"url":"https://example.com
 
 cd renderer && npm ci && npm test            # unit tests (no browser)
 npm run test:integration                      # the image against fixture pages (Docker)
+RENDER_IMAGE=ddd-browser-renderer:test node --test --test-concurrency=1 test/integration/peers.test.mjs   # three pods in one Docker network
 ```
+
+The unit tests (`test/*.test.mjs`) need no browser, no network beyond localhost and no fixed port; the image build runs
+them. `test/integration/` and `test/cluster/` never run in the build. The cluster acceptance
+(`test/cluster/acceptance.mjs`, in the image under `/app/test/cluster/`) runs against a deployed Service in phases:
+`deploy/k8s/sessions/README.md` › "Acceptance".
 
 Measurement over typical pages and bot-protected ones: `node measure/measure.mjs --endpoint=http://localhost:18080`.
 

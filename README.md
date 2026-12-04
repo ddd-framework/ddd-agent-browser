@@ -317,7 +317,16 @@ PHP side needs at least `BrowserRendererContract::MINIMUM_CONTRACT_VERSION` with
 contract only grows: the renderer is deployed first, then the PHP release that reads a new field.
 
 - **Health:** `GET /healthz` (no auth): 200 `{status: "ok", contractVersion, chromeVersion, role}` or 503
-  `{status: "starting", contractVersion, role}`. `contractVersion` is the full release tag (e.g. `0.2.0`).
+  `{status: "starting", contractVersion, role}`. `contractVersion` is the full release tag (e.g. `0.2.0`). A session
+  role adds `pod {incarnation}` (16 hex, new at every process start), `caps {<class>: n}`, `draining` and
+  `peerService` (null on a single pod), with peers also `peers {seen, reachable, checkedAt}`. With peers it answers 200
+  once Chrome runs and the first peer round has ended (whatever it found); a lost peer never changes it, and it stays
+  200 while the pod drains. PHP reads `podIncarnation`, `isDraining`, `peersSeen`, `peersReachable` into
+  `BrowserRendererHealth` (null when missing); `BrowserRendererHealth::missesPeers()` (reachable < seen) is a problem of
+  `app:agent-browser:check-renderer`: `the answering pod reaches x of y peers (NetworkPolicy or token on the peer port,
+  or a pod is starting)`; `seen` counts the addresses the pod's last round asked (until the next round, 10 s, it may
+  still count a pod that has just ended), `reachable` those that answered validly.
+  Through the service a random pod answers, so the command names the answering pod.
   `app:agent-browser:check-renderer` compares it by semver compatibility, not by string: same major, core version at least
   `MINIMUM_CONTRACT_VERSION`, a pre-release suffix allowed. The release workflow checks that `CONTRACT_VERSION` is the
   core of the release tag.
@@ -332,10 +341,21 @@ contract only grows: the renderer is deployed first, then the PHP release that r
   `/browser/session/{open,navigate,snapshot,act,screenshot,tabs,analyse,log,close}`.
   - Envelope: every page outcome is HTTP 200 `{status: 200, data: {reason, …}}`; a renderer fault is
     `{status, error}` with that HTTP status.
-  - Every body carries `sessionKey` (random 32 hex) and an optional `tab` (`t1`, default the active tab).
-    `navigate` without `sessionKey` opens a session and returns its key. A key of another caller class, a closed or an
-    expired session answers `reason: SESSION_GONE` with `cause` (idle, maxAge, closed, transferLimit, shutdown,
-    unknown).
+  - Every body carries `sessionKey` and an optional `tab` (`t1`, default the active tab). The key has the form
+    `<incarnation>.<secret>` (`^[0-9a-f]{16}\.[0-9a-f]{32}$`, 49 characters): the incarnation names the pod that holds
+    the session, the 128-bit secret makes it unguessable. PHP keeps it as opaque text (up to 128 characters) and never
+    parses it. `navigate` without `sessionKey` opens a session and returns its key. A key of another caller class, a
+    closed or an expired session answers `reason: SESSION_GONE` with `cause` (idle, maxAge, closed, transferLimit,
+    shutdown, unknown, `podGone`). `podGone`: the pod that held the session is gone (a deleted or crashed pod, an
+    incarnation no pod knows); navigate again. A key of up to 64 characters that does not fit the form is
+    `SESSION_GONE` with `unknown` (not 400); no string or a longer one is 400.
+  - Several session pods behind one service (`RENDER_PEER_SERVICE`, renderer/README.md › "Several session pods"): any
+    pod answers and forwards a request to the pod that holds the session, a create goes to a pod with room. Two more
+    faults of the session routes: 502 (the holding pod closed the connection before answering, or refused the peer
+    token) and 504 (the holding pod did not answer within 240 s; the session counts as alive). A full class on every pod
+    answers 429 `all sessions of this caller are open on every pod; close one or retry later` with `Retry-After: 60`;
+    PHP treats it as busy (`BrowserSessionAnswer::isBusy()`: HTTP 429 or `BUSY`), and 502 / 504 like a transport
+    failure (`BrowserSessionAnswer::isForwardingFailure()`: a download page stays PENDING and the job waits).
   - Refs: `e12`, or with a frame prefix `f3e12` (`BrowserRendererContract::REF_PATTERN`, checked before the call).
   - `navigate` `{url, tab?, newTab?, cookieBanners?}` → `{sessionKey, tab, finalUrl, statusCode, title, redirects[],
     consent: {cmp, action}, challengeVendor?, snapshot: {mode: "outline", text, …}}`
@@ -355,7 +375,9 @@ contract only grows: the renderer is deployed first, then the PHP release that r
     `INVALID_OPTION`, `RELEASE_INVALID`, `ACTION_FAILED`, `ACTION_TIMEOUT`, `TAB_LIMIT`, `NO_SUCH_TAB`, `LIMIT_REACHED`,
     `OUT_OF_RANGE`, `NO_PAGE`, `UNSUPPORTED_FRAME`, `BUSY`; each becomes a tool sentence with the next move
     (`BrowserAgentAnswersService::buildRefusalText()`).
-  - Deadlines in the renderer: navigate 45 s, analyse 60 s, others 30–40 s. PHP waits up to
+  - Deadlines in the renderer: navigate 45 s, analyse 60 s, others 30–40 s; idle close and maximum age of a session
+    are `RENDER_SESSION_IDLE_SECONDS` (300) and `RENDER_SESSION_MAX_SECONDS` (1800), the answer's `limits` carry the
+    values in force. PHP waits up to
     `AI.Browser.renderer.sessionActionTimeoutSeconds` (65); the tools' execution ceilings are above that (80 s, 140 s for
     a tool that may call twice).
   - `screenshot` `{target: viewport|element|fullPage, ref?, fromY?, height?, format?, quality?}` → `{content (base64),

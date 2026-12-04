@@ -23,4 +23,14 @@ class PayloadExposingBrowserSessionAnswer extends ArgusBrowserSessionAnswer
         $this->extraHeaders = $extraHeaders;
         return $this->getLoadPayload()['headers'];
     }
+
+    /**
+     * @param BrowserSessionRequest $browserSessionRequest
+     * @return array<string, mixed> The JSON body the call would send
+     */
+    public function findBodyOfPayload(BrowserSessionRequest $browserSessionRequest): array
+    {
+        $this->browserSessionRequest = $browserSessionRequest;
+        return $this->getLoadPayload()['body'];
+    }
 }

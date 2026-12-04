@@ -67,6 +67,12 @@ class BrowserCheckRenderer extends Command
             ];
         }
         $symfonyStyle->table(['Deployment', 'Base URL', 'Status', 'Role', 'Contract', 'Chrome', 'Check'], $tableRows);
+        foreach ($deploymentChecks as $deploymentCheck) {
+            $podLine = $this->buildPodLine($deploymentCheck);
+            if ($podLine !== null) {
+                $symfonyStyle->text($podLine);
+            }
+        }
         if (!$isHealthy) {
             $symfonyStyle->error('The browser renderer does not fit this package (contract ' . BrowserRendererContract::CONTRACT_VERSION . ', at least ' . BrowserRendererContract::MINIMUM_CONTRACT_VERSION . ').');
             return Command::FAILURE;
@@ -86,8 +92,31 @@ class BrowserCheckRenderer extends Command
             'contractVersion' => $browserRendererDeploymentCheck->health?->contractVersion,
             'chromeVersion' => $browserRendererDeploymentCheck->health?->chromeVersion,
             'httpStatusCode' => $browserRendererDeploymentCheck->health?->httpStatusCode,
+            'podIncarnation' => $browserRendererDeploymentCheck->health?->podIncarnation,
+            'draining' => $browserRendererDeploymentCheck->health?->isDraining,
+            'peersSeen' => $browserRendererDeploymentCheck->health?->peersSeen,
+            'peersReachable' => $browserRendererDeploymentCheck->health?->peersReachable,
             'problems' => $browserRendererDeploymentCheck->problems,
             'note' => $browserRendererDeploymentCheck->note,
         ];
+    }
+
+    /**
+     * The line about the pod that answered (a renderer that names its pod): its incarnation, whether it drains, how many
+     * peers it reaches. Through a service a random pod answers, so a second run may show another one. Null without pod
+     * fields.
+     */
+    public function buildPodLine(BrowserRendererDeploymentCheck $browserRendererDeploymentCheck): ?string
+    {
+        $browserRendererHealth = $browserRendererDeploymentCheck->health;
+        if ($browserRendererHealth?->podIncarnation === null) {
+            return null;
+        }
+        $podLine = $browserRendererDeploymentCheck->deployment . ': answered by pod ' . $browserRendererHealth->podIncarnation
+            . ($browserRendererHealth->isDraining === true ? ' (draining)' : '');
+        if ($browserRendererHealth->peersSeen !== null) {
+            $podLine .= ', reaches ' . ($browserRendererHealth->peersReachable ?? 0) . ' of ' . $browserRendererHealth->peersSeen . ' peers';
+        }
+        return $podLine . ' (through the service a random pod answers; run again to see another)';
     }
 }

@@ -1,0 +1,13 @@
+# The session endpoint of the PHP module (AGENT_BROWSER_RENDERER_SESSION_ENDPOINT = http://browser-renderer-sessions.<namespace>.svc:8080).
+# Any ready pod answers; it forwards to the pod that holds the session.
+apiVersion: v1
+kind: Service
+metadata:
+  name: browser-renderer-sessions
+spec:
+  selector:
+    app.kubernetes.io/name: browser-renderer-sessions
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

@@ -32,7 +32,7 @@ it). Classes and tables keep the `Browser` prefix.
 | Admin | `Presentation\Api\Admin\Browser\BrowserSessionsControllerTrait` (hook `throwForbiddenUnlessBrowserAccessAllowed()`, DTOs in `…\Dtos\`) on `Services\BrowserSessionsAdminService`, the download routes (`/downloads`, `/downloads/{id}`, `…/files`, `…/stop`, `…/resume`; 409 in a wrong state) on `Services\Downloads\BrowserDownloadsAdminService`; renderer check `BrowserRendererService::checkDeployments()` → `Entities\Renderer\BrowserRendererDeploymentChecks` |
 | npm (`web/`) | `@mgamadeus/ddd-agent-browser` (same version): `createBrowserApi`, `./screen` `BrowserSessionsScreen`, `BrowserSessionDetailScreen` (conversation links through `AdminUiProvider.linkComponent` or the `linkComponent` prop), `BrowserRendererCard`, `BrowserConversationLink`, `useCloseBrowserSession`, `BrowserDownloadsScreen`, `BrowserDownloadDetailScreen`, `useBrowserDownloadActions`; texts in `i18n/server-messages.json`; peers ddd-admin-ui ≥ 0.7.0 |
 | Console | `app:agent-browser:check-renderer`, `app:agent-browser:purge-sessions` (also deletes the rows of ended download jobs; aliases `app:browser:*`) |
-| Renderer image | `ghcr.io/ddd-framework/ddd-agent-browser-renderer:<version>` (`renderer/`, contract `BrowserRendererContract::CONTRACT_VERSION`, 0.7.0); `/healthz` names `features` (`pageCapture`: the `capture` analysis and the `files` action; `fileFetch`: the streamed `POST /browser/fetch` with an `offset`); the entrypoint clears a stale Xvfb lock, Chrome runs without the back-forward cache |
+| Renderer image | `ghcr.io/ddd-framework/ddd-agent-browser-renderer:<version>` (`renderer/`, contract `BrowserRendererContract::CONTRACT_VERSION` = the package version); `/healthz` names `features` (`pageCapture`: the `capture` analysis and the `files` action; `fileFetch`: the streamed `POST /browser/fetch` with an `offset`); the entrypoint clears a stale Xvfb lock, Chrome runs without the back-forward cache; the session role runs on one pod or on several behind one Service (`RENDER_PEER_SERVICE` = the headless Service; session key `<incarnation>.<secret>`, any pod forwards to the holder; `renderer/README.md` › "Several session pods", manifests `renderer/deploy/k8s/sessions/`); `/healthz` of a session pod adds `pod.incarnation`, `draining`, `peers {seen, reachable}` → `BrowserRendererHealth::$podIncarnation`, `$isDraining`, `$peersSeen`, `$peersReachable`, `missesPeers()` (a problem of the check command) |
 | Config / env | `config/app/AI/Browser/` (`AI.Browser.*`); env `AGENT_BROWSER_RENDERER_ENDPOINT`, `…_SESSION_ENDPOINT`, `…_TOKEN`, `…_EXTRA_HEADERS` (JSON object: gateway headers on every renderer call, `BrowserRendererService::getExtraHeaders()`, merged by `addExtraHeaders()` (own headers win in any case); a subclass overriding `buildRequestHeaders()` keeps `+ $this->extraHeaders`) |
 
 ## Rules
@@ -67,11 +67,12 @@ it). Classes and tables keep the `Browser` prefix.
 
 | Reason | Next move |
 |---|---|
-| `SESSION_GONE` | navigate again (browserNavigate retries once with a fresh session itself) |
+| `SESSION_GONE` | navigate again (browserNavigate retries once with a fresh session itself); cause `podGone`: the pod that held it is gone |
 | `STALE_REF` | new snapshot (interactive) |
 | `FIELD_REFUSED` | password / payment field: stop, say so |
 | `BLOCKED`, `BOT_CHALLENGE` | no retry, one attempt per site |
-| HTTP 429 | `BUSY`: wait `Retry-After` |
+| HTTP 429 | `BUSY`: wait `Retry-After` (`BrowserSessionAnswer::isBusy()`: 429 or `BUSY`; with several pods: the class is full on every pod) |
+| HTTP 502 / 504 | several pods: the pod that holds the session broke the connection (502) or did not answer in 240 s (504); `BrowserSessionAnswer::isForwardingFailure()`, a download waits like on a transport failure |
 | HTTP 404 | the renderer has no session role: operator |
 | `CONSENT_REQUIRED` with only `kind: dropped` | gone for good, no release: say so, ask nobody |
 | any other reason | `BrowserAgentAnswersService::buildRefusalText()` has one sentence per reason |
@@ -81,7 +82,7 @@ renderer's names (design-tokens.json next to logo.svg / logo.png). PHP waits 65 
 
 ## Host checklist
 
-Endpoints + token env (`AI.Browser.renderer`), `app:agent-browser:check-renderer` in the deploy, the two tables, `AI.Browser.sessions.enabled`,
+Endpoints + token env (`AI.Browser.renderer`), `app:agent-browser:check-renderer` in the deploy, for several session pods the renderer's host duties (`renderer/README.md` › "Several session pods": headless Service, the required peer token plus a NetworkPolicy on 8081, the same caller tokens on every pod, grace period ≥ drain + 30 s), the two tables, `AI.Browser.sessions.enabled`,
 the staff rule (`BrowserAccessService::isInteractiveBrowsingAllowed()` same-path override), the rights
 (`BrowserAccountRights::USE_BROWSER` on the session and design packages and skills, `USE_WEB` on the page tool; mapped
 by the host or ddd-agents' `AI.accountRights`), a `BrowserFileSink`,
@@ -95,6 +96,7 @@ cron `app:agent-browser:purge-sessions`, for downloads the three tables, the tra
 | Symptom | Where |
 |---|---|
 | download tools not offered, a job stays RUNNING / STALLED / FAILED, files `locked` or `scanPending`, 409 on stop / resume | [references/web-downloads.md](references/web-downloads.md) › Troubleshooting |
+| every forwarded request `SESSION_GONE (podGone)`, log `peer unreachable`, check row `the answering pod reaches x of y peers` | the peer token (`RENDER_PEER_TOKEN`, required in peer mode, the same on every pod) or the NetworkPolicy on the peer port 8081 between the session pods (right after a pod starts the check row can show until the next round); `RENDER_PEER_SERVICE` must name the headless Service (`renderer/README.md` › "Several session pods") |
 | `contract … does not serve this package`, a feature missing in `/healthz` | renderer image = package version; renderer first, PHP second (README › "Renderer contract") |
 | `browserExportAssets` missing | `BrowserDesignAssetsMCPPackage` bound to `Agent.Web.BrowserDesign`, a file sink present |
 | a host bound `agent.web.browserDesignAssets` by id and the tool vanished | renamed to `agent.web.browserDesign.assets` (`renames.json`); bind by class |

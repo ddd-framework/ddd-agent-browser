@@ -1,5 +1,68 @@
 # Changelog
 
+## Unreleased
+
+Breaking: the renderer's `sessionKey` has a new form, `<incarnation>.<secret>` (`^[0-9a-f]{16}\.[0-9a-f]{32}$`), and
+the session role runs over several pods behind one Service. Sessions open at the update end with it (a key of the old
+form answers `SESSION_GONE`); PHP keeps the key as opaque text and opens new sessions on the next navigation. Host
+duties: deploy the renderer image before the PHP release as always; the first rollout of a multi-pod session
+deployment replaces the old one; `RENDER_PEER_SERVICE` names the headless Service of the session pods (never the
+ClusterIP Service); `RENDER_PEER_TOKEN` is set on every pod (required in peer mode: the start fails without it; a new
+value means replacing all pods, never a rolling update) and, in addition, only session pods reach the peer port 8081
+(NetworkPolicy); every pod has the same caller tokens;
+`terminationGracePeriodSeconds` ≥ `RENDER_DRAIN_TIMEOUT_SECONDS` + 30; the cap `RENDER_MAX_SESSIONS_<CLASS>` holds per
+pod (capacity = pods × cap). A single session pod without `RENDER_PEER_SERVICE` behaves as before apart from the key
+form and the internal port 8081 it opens (keep it unrouted).
+
+- feat(renderer): sessions over N pods without an external store. The session stays in the pod that opened it; its key
+  names the pod (incarnation, 64 bit drawn at every start; the 128-bit secret keeps it unguessable). Any pod forwards a
+  request for a session of another pod to that pod's internal peer port (`RENDER_PEER_PORT`, 8081; there the session
+  routes are answered locally only), a create goes to a pod with room (most room first; `429` `all sessions of this
+  caller are open on every pod` with `Retry-After: 60` when every pod is full). New causes and faults on the session
+  routes: `SESSION_GONE` with `cause: podGone` (the holding pod is gone), `502` (the holder closed the connection or
+  refused the peer token), `504` (no byte for 240 s). A key of up to 64 characters that does not fit the form answers
+  `SESSION_GONE (unknown)` instead of 400. Peer table from DNS of the headless Service plus self-registration on
+  `GET /peer/state` (authenticated by the required `RENDER_PEER_TOKEN`; only verified entries, at most 64, rounds every
+  10 s, the first one at most about 2 s); no address from the caller ever becomes a forwarding target. A rediscovery
+  inside its one-second gap waits for the rest of it instead of answering `podGone` for a pod that has just started.
+  A placement tries the next candidate also when the connection breaks before the answer headers. — `renderer/README.md` › "Several session pods", README › "Renderer contract".
+- feat(renderer): drain on SIGTERM in peer mode (`lib/peer/drain.mjs`, `createDrain()`): open sessions keep working,
+  creates go elsewhere, the pod closes when empty or after `RENDER_DRAIN_TIMEOUT_SECONDS` (600); a second signal
+  closes at once. A single pod closes at once as before. — `renderer/README.md` › "Several session pods" (Drain).
+- feat(renderer): `/healthz` of the session roles adds `pod {incarnation}`, `caps`, `draining`, `peerService` and, in
+  peer mode, `peers {seen, reachable, checkedAt}`; in peer mode 200 only after the first peer round (whatever it found),
+  never dependent on peers afterwards, 200 while draining. `GET /metrics` on the peer port in Prometheus text
+  (`lib/metrics.mjs`, `createMetrics()`): `renderer_sessions_open`, `renderer_sessions_cap`,
+  `renderer_session_forwards_total`, `renderer_session_placements_total`, `renderer_session_refusals_total`,
+  `renderer_peers_seen`, `renderer_peers_reachable`, `renderer_draining`; a placement whose pod stays silent counts as
+  `timeout`, not `placed`. `count(name, labels, 0)` declares a counter series, so the counters with fixed labels show
+  0 from the start. Answers of the peer port carry `X-Render-Incarnation`. — `renderer/README.md` › "Common contract",
+  "Several session pods".
+- feat(renderer): session times by env: `RENDER_SESSION_IDLE_SECONDS` (300, at least 30; with a waiting release
+  `max(idle, 900)`), `RENDER_SESSION_MAX_SECONDS` (1800, at least the idle time); a bad value stops the start. The
+  answer's `limits` carry the values in force. — `renderer/README.md` › "Environment", "Sessions".
+- feat: `BrowserSessionAnswer::isBusy()` (HTTP 429 or `BUSY`). `BrowserDownloadWorkService::capturePage()` uses it on
+  the navigation and the capture: a 429 (every session of the class open) no longer fails the page; it stays PENDING
+  and the slice waits `AI.Browser.downloads.busyRetrySeconds`. — skill `references/web-downloads.md` › Worker.
+- feat: `BrowserRendererHealth::$podIncarnation`, `$isDraining`, `$peersSeen`, `$peersReachable` (read tolerantly by
+  `ArgusBrowserRendererHealth`, null when the renderer does not send them) and `missesPeers()`;
+  `BrowserRendererService::checkDeployment()` reports `the answering pod reaches x of y peers (NetworkPolicy or token
+  on the peer port, or a pod is starting)`; `app:agent-browser:check-renderer` names the answering pod (`BrowserCheckRenderer::buildPodLine()`)
+  and adds the four fields to its JSON rows. — README › "Renderer contract" (Health), SKILL.md › Pieces (Renderer
+  image) and › Symptom → where.
+- feat: `BrowserSessionAnswer::isForwardingFailure()` (HTTP 502 or 504 of a renderer with several pods).
+  `BrowserDownloadWorkService::capturePage()` treats it like a transport failure on the navigation and the capture: the
+  page stays PENDING, the job waits (bounded by `stallTimeoutSeconds`) instead of failing the page. — skill
+  `references/web-downloads.md` › Worker.
+- docs: example manifests `renderer/deploy/k8s/sessions/` (Kustomize: Deployment with 3 replicas, rolling update with
+  drain, ClusterIP and headless Service, PodDisruptionBudget, NetworkPolicy) with their README and the acceptance run.
+- test(renderer): unit tests of the session key, routing, forwarding, peer table, placement, drain and metrics
+  (`test/drain.test.mjs`, `test/metrics.test.mjs`, `test/peer.test.mjs`); container test with three pods
+  (`test/integration/peers.test.mjs`); cluster acceptance in phases (`test/cluster/acceptance.mjs`, in the image, no
+  dependencies; the token only from `RENDER_ACCEPTANCE_TOKEN`, keys never printed; a 429 at full occupancy counts as
+  busy, an ordered pod delete drains before its sessions are gone). PHP: `BrowserRendererPodsTest`, the 429, 502 and
+  504 cases of `BrowserDownloadJobTest`.
+
 ## 0.8.0
 
 Breaking: a download job's lifecycle towards the conversation and its end report move to the background jobs of

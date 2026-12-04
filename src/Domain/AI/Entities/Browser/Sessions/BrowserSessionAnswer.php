@@ -154,6 +154,26 @@ class BrowserSessionAnswer extends ValueObject
         return $this->httpStatusCode === null && $this->error !== null;
     }
 
+    /**
+     * A renderer of several pods could not complete the call with the pod that holds the session: 502 (that pod closed
+     * the connection before answering, or refused the peer token) or 504 (it did not answer within 240 s; the session
+     * counts as alive). Like a transport failure nothing about the page is known: wait and repeat.
+     */
+    public function isForwardingFailure(): bool
+    {
+        return $this->httpStatusCode === 502 || $this->httpStatusCode === 504;
+    }
+
+    /**
+     * The renderer has no room for this now: HTTP 429 (every session of the caller class is open on every pod, or the
+     * fetch slots are taken; `retryAfterSeconds` says how long) or the page outcome `BUSY` (the session still works on
+     * earlier actions). Nothing about the page is known; wait and repeat.
+     */
+    public function isBusy(): bool
+    {
+        return $this->httpStatusCode === 429 || $this->reason === BrowserRendererContract::REASON_BUSY;
+    }
+
     public function isOk(): bool
     {
         return !$this->isRendererFault() && in_array($this->reason, [BrowserRendererContract::REASON_OK, BrowserRendererContract::REASON_CLOSED], true);

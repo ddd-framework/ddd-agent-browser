@@ -2,6 +2,7 @@
 // sends reaches the page as code: actions are enums, elements are refs from the last snapshot.
 import { ASSET_KINDS } from '../analysis/assets.mjs';
 import { CAPTURE_PARTS, DEFAULT_CAPTURE_PARTS, IMAGE_SELECTIONS } from '../analysis/capture-select.mjs';
+import { MAX_SESSION_KEY_CHARS, SESSION_KEY_PATTERN } from '../peer/session-key.mjs';
 
 export const SESSION_ACTIONS = ['open', 'navigate', 'snapshot', 'act', 'screenshot', 'tabs', 'analyse', 'files', 'log', 'close'];
 export const ACT_KINDS = ['click', 'type', 'select', 'press', 'scroll'];
@@ -33,7 +34,7 @@ const optionalString = (body, field, maximum, pattern = null) => {
   return value;
 };
 
-const SESSION_KEY = /^[0-9a-f]{32}$/;
+const RELEASE_TOKEN = /^[0-9a-f]{32}$/;
 const REF = /^(f\d{1,4})?e\d{1,6}$/;
 const TAB = /^t\d{1,4}$/;
 const CAPTURE_ID = /^c\d{1,9}$/;
@@ -70,9 +71,12 @@ const openOptions = body => ({
  */
 export const validateSessionRequest = (action, body) => {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw badRequest('send a JSON object');
-  const sessionKey = optionalString(body, 'sessionKey', 32, SESSION_KEY);
+  // a key of the right type that misses the pattern is answered SESSION_GONE by the caller of this function (it
+  // checks SESSION_KEY_PATTERN before), so here it only has to be a string
+  const sessionKey = optionalString(body, 'sessionKey', MAX_SESSION_KEY_CHARS);
   const needsKey = !(action === 'open' || action === 'navigate');
-  if (needsKey && !sessionKey) throw badRequest('sessionKey is required (32 hex characters)');
+  if (needsKey && !sessionKey) throw badRequest('sessionKey is required');
+  if (sessionKey && !SESSION_KEY_PATTERN.test(sessionKey)) throw badRequest('sessionKey is not valid');
   const base = { sessionKey, tab: optionalString(body, 'tab', 6, TAB) };
   switch (action) {
     case 'open':
@@ -90,7 +94,7 @@ export const validateSessionRequest = (action, body) => {
       };
     case 'act': {
       const kind = choice(body, 'action', null, ACT_KINDS);
-      const request = { ...base, action: kind, ref: optionalString(body, 'ref', 12, REF), releaseToken: optionalString(body, 'releaseToken', 32, SESSION_KEY) };
+      const request = { ...base, action: kind, ref: optionalString(body, 'ref', 12, REF), releaseToken: optionalString(body, 'releaseToken', 32, RELEASE_TOKEN) };
       if ((kind === 'click' || kind === 'type' || kind === 'select') && !request.ref) throw badRequest(`ref is required for ${kind}`);
       if (kind === 'type') {
         if (typeof body.text !== 'string') throw badRequest('text is required for type');

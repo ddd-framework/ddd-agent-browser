@@ -7,10 +7,17 @@
 //   session               POST /browser/session/<action>   (open, navigate, snapshot, act, screenshot, tabs, analyse, files, log, close)
 //   all                   both (local runs and tests)
 // Both roles: POST /browser/fetch   one public URL as a byte stream (downloads), continued at an offset
-// GET /healthz                 {status, contractVersion, chromeVersion, role, features}: 200 once Chrome runs, else 503 (no auth)
+// GET /healthz                 {status, contractVersion, chromeVersion, role, features, …}: 200 once Chrome runs (and,
+//                              with peers, the first peer round ended), else 503 (no auth)
 // Every page outcome is HTTP 200 {status: 200, data: {reason, …}}; a renderer fault is {status: <code>, error}.
+//
+// Session roles also open the internal peer port (RENDER_PEER_PORT): the session routes answered only here, never
+// forwarded, GET /peer/state and GET /metrics. With RENDER_PEER_SERVICE set, sessions spread over every pod behind that
+// headless service: a session key names the pod that holds it (lib/peer/session-key.mjs), the public port forwards a
+// request there (lib/peer/forward.mjs) and places a create on a pod with room when this one is full or draining.
 import http from 'node:http';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import { validateScreenshotJob } from './lib/job.mjs';
 import { PageRenderer } from './lib/renderer.mjs';
 import { HostPacer } from './lib/pacer.mjs';
@@ -18,13 +25,48 @@ import { getCookieFiltersEngine } from './lib/consent.mjs';
 import { CallerRegistry } from './lib/callers.mjs';
 import { FIXTURE_HOSTS } from './lib/guard.mjs';
 import { launchChrome } from './lib/chrome.mjs';
-import { SessionManager } from './lib/session/manager.mjs';
+import { SessionManager, sessionLimitsFromEnv } from './lib/session/manager.mjs';
 import { SESSION_ACTIONS, validateSessionRequest } from './lib/session/requests.mjs';
 import { guardedStream } from './lib/fetch.mjs';
+import { createIncarnation, parseSessionKey } from './lib/peer/session-key.mjs';
+import { createPeers, PEER_HEADER, PEER_TOKEN_HEADER, PEER_STATE_PATH } from './lib/peer/peers.mjs';
+import { decideRoute, isCreate, placeOnPeers, TRY_NEXT_STATUSES } from './lib/peer/router.mjs';
+import { callerGoneSignal, relayResponse, sendToPeer } from './lib/peer/forward.mjs';
+import { createDrain } from './lib/peer/drain.mjs';
+import { createMetrics, METRICS_CONTENT_TYPE } from './lib/metrics.mjs';
+
+const log = (level, message, fields = {}) =>
+  process.stdout.write(JSON.stringify({ time: new Date().toISOString(), level, message, ...fields }) + '\n');
 
 const integerFromEnv = (name, fallback) => {
   const value = Number.parseInt(process.env[name] ?? '', 10);
   return Number.isFinite(value) && value > 0 ? value : fallback;
+};
+
+/** A configuration error stops the start with its message (no silent correction). */
+const configured = read => {
+  try {
+    return read();
+  } catch (error) {
+    log('error', 'startup failed', { error: String(error.message ?? error) });
+    process.exit(1);
+  }
+};
+
+/** 0 lets the system pick a free port (tests read it from the `listening` line). */
+const portFromEnv = (name, fallback) => {
+  const raw = (process.env[name] ?? '').trim();
+  if (raw === '') return fallback;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 0 || value > 65535) throw new Error(`${name} must be a port number, not ${JSON.stringify(raw)}`);
+  return value;
+};
+
+const secondsFromEnv = (name, fallback) => {
+  const raw = (process.env[name] ?? '').trim();
+  if (raw === '') return fallback;
+  if (!/^\d+$/.test(raw)) throw new Error(`${name} must be a whole number of seconds, not ${JSON.stringify(raw)}`);
+  return Number.parseInt(raw, 10);
 };
 
 /** The contract version is the package version; the release workflow sets it to the release tag. */
@@ -35,7 +77,7 @@ if (!['stateless', 'session', 'all'].includes(ROLE)) throw new Error(`RENDER_ROL
 const SERVES_SCREENSHOTS = ROLE === 'stateless' || ROLE === 'all';
 const SERVES_SESSIONS = ROLE === 'session' || ROLE === 'all';
 
-const PORT = integerFromEnv('PORT', 8080);
+const PORT = configured(() => portFromEnv('PORT', 8080));
 const MAX_BODY_BYTES = 64 * 1024;
 const REQUEST_TIMEOUT_MS = integerFromEnv('RENDER_REQUEST_TIMEOUT_MS', 60_000);
 const FALLBACK_EXTRA_MS = 30_000;
@@ -47,10 +89,25 @@ const CAPTURE_TIMEOUT_MS = 180_000;
 const FETCH_ROUTE = '/browser/fetch';
 const FETCH_IDLE_TIMEOUT_MS = integerFromEnv('RENDER_FETCH_IDLE_TIMEOUT_MS', 30_000);
 
-const log = (level, message, fields = {}) =>
-  process.stdout.write(JSON.stringify({ time: new Date().toISOString(), level, message, ...fields }) + '\n');
+// ---- peers (session roles only; the stateless role ignores RENDER_PEER_*)
+const INCARNATION = createIncarnation();
+const PEER_SERVICE = SERVES_SESSIONS ? ((process.env.RENDER_PEER_SERVICE ?? '').trim() || null) : null;
+const PEER_MODE = PEER_SERVICE !== null;
+const PEER_PORT = SERVES_SESSIONS ? configured(() => portFromEnv('RENDER_PEER_PORT', 8081)) : null;
+const PEER_TOKEN = SERVES_SESSIONS ? (process.env.RENDER_PEER_TOKEN ?? '').trim() : '';
+// a registration on /peer/state is taken without asking back: only the token keeps a stranger from entering the table
+if (PEER_MODE && PEER_TOKEN === '') configured(() => { throw new Error('RENDER_PEER_TOKEN is required with RENDER_PEER_SERVICE (the peers authenticate each other with it)'); });
+const PEER_TOKEN_DIGEST = PEER_TOKEN ? crypto.createHash('sha256').update(PEER_TOKEN).digest() : null;
+const SESSION_LIMITS = SERVES_SESSIONS ? configured(() => sessionLimitsFromEnv(process.env)) : null;
+const DRAIN_TIMEOUT_MS = PEER_MODE ? configured(() => secondsFromEnv('RENDER_DRAIN_TIMEOUT_SECONDS', 600)) * 1000 : null;
+if (SERVES_SESSIONS && PEER_PORT !== 0 && PEER_PORT === PORT) configured(() => { throw new Error(`RENDER_PEER_PORT (${PEER_PORT}) must differ from PORT`); });
+
+// tests run the real server without Chrome: a stand-in session (test/fixtures/fake-sessions.mjs), never in production
+const FAKE_SESSIONS = SERVES_SESSIONS && process.env.RENDER_TEST_FAKE_SESSIONS === '1';
+const fakeSessions = FAKE_SESSIONS ? await import('./test/fixtures/fake-sessions.mjs') : null;
 
 const callers = new CallerRegistry();
+const sessionCapFor = callerClass => callers.limit(callerClass, 'MAX_SESSIONS', 3, 1);
 
 // ---- stateless: per class concurrent pages and a bounded queue (beyond it: 429 + Retry-After)
 const QUEUE_MAX = integerFromEnv('RENDER_QUEUE_MAX', 10);
@@ -90,9 +147,46 @@ const renderer = new PageRenderer({
   noSandbox: process.env.RENDER_CHROME_NO_SANDBOX !== '0',
   camoufoxEnabled: SERVES_SCREENSHOTS && process.env.RENDER_CAMOUFOX !== '0',
 });
+const isChromeReady = () => FAKE_SESSIONS || renderer.isReady();
 const sessions = SERVES_SESSIONS
-  ? new SessionManager({ getBrowser: () => renderer.chrome, maxSessionsFor: callerClass => callers.limit(callerClass, 'MAX_SESSIONS', 3, 1), log })
+  ? new SessionManager({
+    incarnation: INCARNATION,
+    getBrowser: () => renderer.chrome,
+    maxSessionsFor: sessionCapFor,
+    log,
+    limits: SESSION_LIMITS,
+    ...(fakeSessions ? { createSession: fakeSessions.createFakeSession } : {}),
+  })
   : null;
+
+// requests running on either port (the drain waits for them)
+let inFlight = 0;
+const trackInFlight = response => {
+  inFlight++;
+  response.once('close', () => { inFlight--; });
+};
+const drain = PEER_MODE ? createDrain({ timeoutMs: DRAIN_TIMEOUT_MS, countOpen: () => sessions.countOpen(), countInFlight: () => inFlight }) : null;
+const isDraining = () => drain !== null && drain.state !== 'running';
+
+/** @type {ReturnType<typeof createPeers>|null} made once the peer port listens (its port is the peers' target) */
+let peers = null;
+
+const metrics = createMetrics();
+const sessionCaps = () => Object.fromEntries(callers.classes.map(callerClass => [callerClass, sessionCapFor(callerClass)]));
+if (SERVES_SESSIONS) {
+  // every known series from the start with 0 (a fresh pod shows its counters before the first event)
+  for (const result of ['placed', 'full', 'timeout', 'aborted']) metrics.count('renderer_session_placements_total', { result }, 0);
+  for (const code of [400, 401, 413, 429, 503]) metrics.count('renderer_session_refusals_total', { code }, 0);
+  for (const result of ['ok', 'podGone', 'timeout', 'broken', 'brokenBody', 'aborted', 'peerTokenRefused']) metrics.count('renderer_session_forwards_total', { result }, 0);
+  metrics.gauge('renderer_sessions_open', () => {
+    const open = sessions.openByClass();
+    return callers.classes.map(callerClass => ({ labels: { class: callerClass }, value: open[callerClass] ?? 0 }));
+  });
+  metrics.gauge('renderer_sessions_cap', () => Object.entries(sessionCaps()).map(([callerClass, value]) => ({ labels: { class: callerClass }, value })));
+  metrics.gauge('renderer_peers_seen', () => peers?.stats().seen ?? 0);
+  metrics.gauge('renderer_peers_reachable', () => peers?.stats().reachable ?? 0);
+  metrics.gauge('renderer_draining', () => (isDraining() ? 1 : 0));
+}
 
 // ---- HTTP
 const sendJson = (response, statusCode, body, headers = {}) => {
@@ -101,6 +195,11 @@ const sendJson = (response, statusCode, body, headers = {}) => {
   response.end(payload);
 };
 const sendError = (response, statusCode, error, headers = {}) => sendJson(response, statusCode, { status: statusCode, error }, headers);
+/** A session route's own refusal (counted by status code). */
+const refuseSession = (response, statusCode, error, headers = {}) => {
+  metrics.count('renderer_session_refusals_total', { code: statusCode });
+  sendError(response, statusCode, error, headers);
+};
 
 const readBody = request =>
   new Promise((resolve, reject) => {
@@ -115,17 +214,32 @@ const readBody = request =>
       }
       chunks.push(chunk);
     });
-    request.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    request.on('end', () => resolve(Buffer.concat(chunks)));
     request.on('error', reject);
   });
 
+const parseJson = raw => {
+  const text = raw.toString('utf8');
+  try {
+    return text.trim() === '' ? {} : JSON.parse(text);
+  } catch (error) {
+    throw Object.assign(error, { statusCode: 400 });
+  }
+};
+
 const readJson = async request => {
   try {
-    const text = await readBody(request);
-    return text.trim() === '' ? {} : JSON.parse(text);
+    return parseJson(await readBody(request));
   } catch (error) {
     throw Object.assign(error, { statusCode: error.statusCode ?? 400 });
   }
+};
+
+/** The raw body and its session key; a body too large, no JSON or a malformed key throws with its status code. */
+const readSessionBody = async request => {
+  const raw = await readBody(request);
+  const body = parseJson(raw);
+  return { raw, body, ...parseSessionKey(body) };
 };
 
 const handleScreenshot = async (request, response) => {
@@ -172,36 +286,49 @@ const hostOf = url => {
   }
 };
 
-const handleSession = async (request, response, action) => {
-  const callerClass = callers.resolve(request);
-  if (!callerClass) return sendError(response, 401, 'missing or unknown X-Render-Token');
-  if (!renderer.isReady()) return sendError(response, 503, 'chrome is not running yet', { 'Retry-After': '5' });
+const GONE_MESSAGES = {
+  podGone: 'the pod that held the session is gone: navigate again',
+  default: 'the session is closed or unknown: navigate again',
+};
+const sendGone = (response, sessionKey, cause) =>
+  sendJson(response, 200, { status: 200, data: { reason: 'SESSION_GONE', sessionKey, cause, message: GONE_MESSAGES[cause] ?? GONE_MESSAGES.default } });
+
+/**
+ * Runs a session action in this process (both ports end here).
+ *
+ * @param {object} logFields via (public|peer), placedOn
+ */
+const runSessionLocally = async (response, action, callerClass, body, logFields = {}) => {
   const startedAt = Date.now();
   let reason = null;
   try {
-    const body = validateSessionRequest(action, await readJson(request));
+    if (!isChromeReady()) {
+      reason = 'HTTP_503';
+      return refuseSession(response, 503, 'chrome is not running yet', { 'Retry-After': '5' });
+    }
+    const request = validateSessionRequest(action, body);
     let session;
-    if (action === 'open' || (action === 'navigate' && !body.sessionKey)) {
-      session = await sessions.open(callerClass, body);
+    if (isCreate(action, request.sessionKey)) {
+      session = await sessions.open(callerClass, request);
     } else {
-      const found = sessions.get(callerClass, body.sessionKey);
+      const found = sessions.get(callerClass, request.sessionKey);
       if (!found.session) {
         reason = 'SESSION_GONE';
-        return sendJson(response, 200, { status: 200, data: { reason, sessionKey: body.sessionKey, cause: found.cause ?? 'unknown', message: 'the session is closed or unknown: navigate again' } });
+        return sendGone(response, request.sessionKey, found.cause ?? 'unknown');
       }
       session = found.session;
     }
-    const timeoutMs = action === 'analyse' && body.name === 'capture' ? CAPTURE_TIMEOUT_MS : (SESSION_ACTION_TIMEOUT_MS[action] ?? 30_000);
+    const timeoutMs = action === 'analyse' && request.name === 'capture' ? CAPTURE_TIMEOUT_MS : (SESSION_ACTION_TIMEOUT_MS[action] ?? 30_000);
     const work = {
       open: async () => ({ reason: 'OK', limits: session.limitsView(), tabs: await session.tabList() }),
-      navigate: () => session.navigateAction(body),
-      snapshot: () => session.snapshotAction(body),
-      act: () => session.act(body),
-      screenshot: () => session.screenshotAction(body),
-      tabs: () => session.tabsAction(body),
-      analyse: () => session.analyseAction(body),
-      files: async () => session.filesAction(body),
-      log: async () => session.logAction(body),
+      navigate: () => session.navigateAction(request),
+      snapshot: () => session.snapshotAction(request),
+      act: () => session.act(request),
+      screenshot: () => session.screenshotAction(request),
+      tabs: () => session.tabsAction(request),
+      analyse: () => session.analyseAction(request),
+      files: async () => session.filesAction(request),
+      log: async () => session.logAction(request),
       close: async () => {
         await sessions.closeSession(session, 'closed');
         return { reason: 'CLOSED' };
@@ -209,16 +336,193 @@ const handleSession = async (request, response, action) => {
     }[action];
     const data = action === 'close' ? await work() : await session.run(work, timeoutMs);
     reason = data.reason;
-    sendJson(response, 200, { status: 200, data: { sessionKey: session.key, ...data, ...(action === 'navigate' && !body.sessionKey ? { limits: session.limitsView() } : {}) } });
+    sendJson(response, 200, { status: 200, data: { sessionKey: session.key, ...data, ...(action === 'navigate' && !request.sessionKey ? { limits: session.limitsView() } : {}) } });
   } catch (error) {
     const statusCode = error.statusCode ?? 500;
     reason = `HTTP_${statusCode}`;
     log(statusCode >= 500 ? 'error' : 'warn', 'session action failed', { callerClass, action, statusCode, error: String(error.message ?? error).split('\n')[0] });
-    if (!response.headersSent) sendError(response, statusCode, String(error.message ?? error).split('\n')[0], error.retryAfter ? { 'Retry-After': String(error.retryAfter) } : {});
+    if (!response.headersSent) refuseSession(response, statusCode, String(error.message ?? error).split('\n')[0], error.retryAfter ? { 'Retry-After': String(error.retryAfter) } : {});
   } finally {
-    log('info', 'session action', { callerClass, action, reason, totalMs: Date.now() - startedAt });
+    log('info', 'session action', { callerClass, action, reason, totalMs: Date.now() - startedAt, ...logFields });
   }
 };
+
+/** The headers a forwarded request carries: built fresh, nothing of the caller's besides its token. */
+const peerRequestHeaders = request => ({
+  'Content-Type': 'application/json',
+  ...(typeof request.headers['x-render-token'] === 'string' ? { 'X-Render-Token': request.headers['x-render-token'] } : {}),
+  ...(PEER_TOKEN ? { 'X-Render-Peer-Token': PEER_TOKEN } : {}),
+});
+
+const notePeerUnreachable = (entry, code) => {
+  peers.drop(entry.incarnation, code);
+  log('warn', 'peer unreachable', { peer: entry.incarnation, address: entry.address, code });
+};
+
+/** The owner names itself in X-Render-Incarnation: another name means the address now belongs to a new pod. */
+const noteAnsweringPod = (entry, upstream) => {
+  const answeredBy = upstream.headers['x-render-incarnation'];
+  if (typeof answeredBy === 'string' && answeredBy !== entry.incarnation) peers.drop(entry.incarnation, 'the address names another incarnation');
+};
+
+const forwardSession = async (request, response, action, callerClass, parsed, entry) => {
+  const startedAt = Date.now();
+  const signal = callerGoneSignal(response);
+  let result;
+  let statusCode = null;
+  const outcome = await sendToPeer({ address: entry.address, port: peers.port, path: SESSION_PREFIX + action, headers: peerRequestHeaders(request), body: parsed.raw, signal });
+  if (outcome.kind === 'aborted') {
+    result = 'aborted';
+  } else if (outcome.kind === 'unreachable') {
+    notePeerUnreachable(entry, outcome.code);
+    result = 'podGone';
+    statusCode = 200;
+    sendGone(response, parsed.sessionKey, 'podGone');
+  } else if (outcome.kind === 'timeout') {
+    result = 'timeout';
+    statusCode = 504;
+    sendError(response, 504, 'the pod that holds the session did not answer in time');
+  } else if (outcome.kind === 'broken') {
+    result = 'broken';
+    statusCode = 502;
+    sendError(response, 502, 'the pod that holds the session closed the connection');
+  } else if (outcome.upstream.statusCode === 401) {
+    outcome.request.destroy();
+    log('error', 'peer refused the peer token', { peer: entry.incarnation, address: entry.address });
+    result = 'peerTokenRefused';
+    statusCode = 502;
+    sendError(response, 502, 'the peer refused the peer token');
+  } else {
+    noteAnsweringPod(entry, outcome.upstream);
+    statusCode = outcome.upstream.statusCode;
+    const relayed = await relayResponse(outcome.upstream, outcome.request, response);
+    result = relayed === 'ok' ? 'ok' : relayed;
+  }
+  metrics.count('renderer_session_forwards_total', { result });
+  log('info', 'session action', { callerClass, action, reason: null, statusCode, forwardedTo: entry.incarnation, forward: result, totalMs: Date.now() - startedAt });
+};
+
+const placeSession = async (request, response, action, callerClass, raw) => {
+  const startedAt = Date.now();
+  let statusCode = null;
+  // before the first await: a caller that hangs up during the round gets no session created anywhere
+  const signal = callerGoneSignal(response);
+  const { result, placed, candidates } = await placeOnPeers({
+    round: () => peers.round(),
+    entries: () => peers.entries(),
+    callerClass,
+    signal,
+    tryCandidate: async candidate => {
+      const outcome = await sendToPeer({ attempts: 1, address: candidate.address, port: peers.port, path: SESSION_PREFIX + action, headers: peerRequestHeaders(request), body: raw, signal });
+      if (outcome.kind === 'aborted') return 'aborted';
+      if (outcome.kind === 'unreachable') {
+        notePeerUnreachable(candidate, outcome.code);
+        return 'next';
+      }
+      if (outcome.kind === 'broken') return 'next';
+      if (outcome.kind === 'timeout') {
+        statusCode = 504;
+        sendError(response, 504, 'the pod that holds the session did not answer in time');
+        return 'timeout';
+      }
+      if (TRY_NEXT_STATUSES.has(outcome.upstream.statusCode)) {
+        if (outcome.upstream.statusCode === 401) log('error', 'peer refused the peer token', { peer: candidate.incarnation, address: candidate.address });
+        outcome.request.destroy();
+        return 'next';
+      }
+      noteAnsweringPod(candidate, outcome.upstream);
+      statusCode = outcome.upstream.statusCode;
+      await relayResponse(outcome.upstream, outcome.request, response);
+      return 'placed';
+    },
+  });
+  if (result === 'full') {
+    statusCode = 429;
+    refuseSession(response, 429, 'all sessions of this caller are open on every pod; close one or retry later', { 'Retry-After': '60' });
+  }
+  metrics.count('renderer_session_placements_total', { result });
+  log('info', 'session action', { callerClass, action, reason: null, statusCode, placedOn: placed ? placed.incarnation : null, placement: result, candidates, totalMs: Date.now() - startedAt });
+};
+
+/** The public port: token, then only the session key decides where the request runs. */
+const handlePublicSession = async (request, response, action) => {
+  const callerClass = callers.resolve(request);
+  if (!callerClass) return refuseSession(response, 401, 'missing or unknown X-Render-Token');
+  let parsed;
+  try {
+    parsed = await readSessionBody(request);
+  } catch (error) {
+    return refuseSession(response, error.statusCode ?? 400, String(error.message ?? error).split('\n')[0]);
+  }
+  const facts = {
+    action,
+    sessionKey: parsed.sessionKey,
+    incarnation: parsed.incarnation,
+    ownIncarnation: INCARNATION,
+    peerMode: PEER_MODE,
+    peerKnown: PEER_MODE && parsed.incarnation !== null && peers.find(parsed.incarnation) !== null,
+    rediscovered: false,
+    hasLocalRoom: sessions.hasRoomFor(callerClass),
+    draining: isDraining(),
+  };
+  let decision = decideRoute(facts);
+  if (decision.route === 'rediscover') {
+    const entry = await peers.resolve(parsed.incarnation);
+    decision = decideRoute({ ...facts, peerKnown: entry !== null, rediscovered: true });
+  }
+  switch (decision.route) {
+    case 'local':
+      return runSessionLocally(response, action, callerClass, parsed.body, { via: 'public' });
+    case 'gone':
+      log('info', 'session action', { callerClass, action, reason: 'SESSION_GONE', cause: decision.cause, ...(parsed.incarnation ? { pod: parsed.incarnation } : {}) });
+      return sendGone(response, parsed.sessionKey, decision.cause);
+    case 'forward':
+      return forwardSession(request, response, action, callerClass, parsed, peers.find(parsed.incarnation));
+    case 'place':
+      return placeSession(request, response, action, callerClass, parsed.raw);
+    default:
+      throw new Error(`unknown route ${decision.route}`);
+  }
+};
+
+const peerTokenMatches = request => {
+  if (!PEER_TOKEN_DIGEST) return true;
+  const presented = request.headers[PEER_TOKEN_HEADER];
+  return crypto.timingSafeEqual(crypto.createHash('sha256').update(typeof presented === 'string' ? presented : '').digest(), PEER_TOKEN_DIGEST);
+};
+
+/** The internal port: only this pod's sessions, never forwarded, never placed elsewhere. */
+const handlePeerSession = async (request, response, action) => {
+  const callerClass = callers.resolve(request);
+  if (!callerClass) return refuseSession(response, 401, 'missing or unknown X-Render-Token');
+  let parsed;
+  try {
+    parsed = await readSessionBody(request);
+  } catch (error) {
+    return refuseSession(response, error.statusCode ?? 400, String(error.message ?? error).split('\n')[0]);
+  }
+  if (isCreate(action, parsed.sessionKey)) {
+    if (isDraining() || !sessions.hasRoomFor(callerClass)) {
+      log('info', 'session action', { callerClass, action, reason: 'HTTP_429', via: 'peer', draining: isDraining() });
+      return refuseSession(response, 429, isDraining() ? 'this pod is draining' : `all ${sessionCapFor(callerClass)} sessions of this caller are open on this pod`, { 'Retry-After': '60' });
+    }
+  } else if (parsed.sessionKey !== null && parsed.incarnation !== INCARNATION) {
+    // checked before Chrome's readiness: an address reused by a new pod must not look like a busy owner
+    const cause = parsed.incarnation === null ? 'unknown' : 'podGone';
+    log('info', 'session action', { callerClass, action, reason: 'SESSION_GONE', cause, via: 'peer' });
+    return sendGone(response, parsed.sessionKey, cause);
+  }
+  return runSessionLocally(response, action, callerClass, parsed.body, { via: 'peer' });
+};
+
+const peerState = () => ({
+  incarnation: INCARNATION,
+  ready: isChromeReady(),
+  draining: isDraining(),
+  open: sessions.openByClass(),
+  cap: sessionCaps(),
+  peers: peers ? peers.told() : [],
+});
 
 // ---- fetch: per class concurrent transfers (beyond them: 429 + Retry-After)
 const activeFetches = new Map();
@@ -289,63 +593,155 @@ const handleFetch = async (request, response) => {
   }
 };
 
+/** Ready once Chrome runs and, with peers, the first peer round ended (whatever it found); a lost peer never changes it. */
+const isReady = () => isChromeReady() && (!PEER_MODE || (peers?.hasRun ?? false));
+
 const health = () => ({
-  status: renderer.isReady() ? 'ok' : 'starting',
+  status: isReady() ? 'ok' : 'starting',
   contractVersion: CONTRACT_VERSION,
-  chromeVersion: renderer.isReady() ? renderer.chrome.version() : null,
+  chromeVersion: FAKE_SESSIONS ? null : (renderer.isReady() ? renderer.chrome.version() : null),
   role: ROLE,
   features: [...(SERVES_SESSIONS ? ['pageCapture'] : []), 'fileFetch'],
-  ...(sessions ? { sessions: sessions.openByClass() } : {}),
+  ...(sessions ? {
+    sessions: sessions.openByClass(),
+    pod: { incarnation: INCARNATION },
+    caps: sessionCaps(),
+    draining: isDraining(),
+    peerService: PEER_SERVICE,
+    ...(PEER_MODE ? { peers: peers?.stats() ?? { seen: 0, reachable: 0, checkedAt: null } } : {}),
+  } : {}),
 });
+
+/** A handler that throws must not end the process: logged, and a 500 when no answer started yet. */
+const guarded = (handle, request, response, ...args) =>
+  void handle(request, response, ...args).catch(error => {
+    log('error', 'request failed', { path: (request.url ?? '').split('?')[0], error: String(error.message ?? error).split('\n')[0] });
+    if (!response.headersSent) sendError(response, 500, 'internal error');
+    else response.destroy();
+  });
 
 const server = http.createServer((request, response) => {
   const url = new URL(request.url ?? '/', 'http://renderer');
   if (request.method === 'GET' && url.pathname === '/healthz') {
-    return sendJson(response, renderer.isReady() ? 200 : 503, health());
+    return sendJson(response, isReady() ? 200 : 503, health());
   }
   if (SERVES_SCREENSHOTS && request.method === 'POST' && (url.pathname === SCREENSHOT_ROUTE || url.pathname === '/api/batch' + SCREENSHOT_ROUTE)) {
-    return void handleScreenshot(request, response);
+    return guarded(handleScreenshot, request, response);
   }
   if (request.method === 'POST' && url.pathname === FETCH_ROUTE) {
-    return void handleFetch(request, response);
+    trackInFlight(response);
+    return guarded(handleFetch, request, response);
   }
   if (SERVES_SESSIONS && request.method === 'POST' && url.pathname.startsWith(SESSION_PREFIX)) {
     const action = url.pathname.slice(SESSION_PREFIX.length);
-    if (SESSION_ACTIONS.includes(action)) return void handleSession(request, response, action);
+    if (SESSION_ACTIONS.includes(action)) {
+      trackInFlight(response);
+      return guarded(handlePublicSession, request, response, action);
+    }
   }
   sendError(response, 404, `not found (this process serves the role ${ROLE})`);
 });
 server.requestTimeout = REQUEST_TIMEOUT_MS + FALLBACK_EXTRA_MS + 10_000;
 
+const peerServer = SERVES_SESSIONS
+  ? http.createServer((request, response) => {
+    const url = new URL(request.url ?? '/', 'http://renderer');
+    response.setHeader('X-Render-Incarnation', INCARNATION);
+    if (request.method === 'GET' && url.pathname === '/metrics') {
+      const page = metrics.render();
+      response.writeHead(200, { 'Content-Type': METRICS_CONTENT_TYPE, 'Content-Length': Buffer.byteLength(page) });
+      return void response.end(page);
+    }
+    if (!peerTokenMatches(request)) return sendError(response, 401, 'missing or wrong X-Render-Peer-Token');
+    if (request.method === 'GET' && url.pathname === PEER_STATE_PATH) {
+      peers?.register(request.headers[PEER_HEADER], request.socket.remoteAddress);
+      return sendJson(response, 200, peerState());
+    }
+    if (request.method === 'POST' && url.pathname.startsWith(SESSION_PREFIX)) {
+      const action = url.pathname.slice(SESSION_PREFIX.length);
+      if (SESSION_ACTIONS.includes(action)) {
+        trackInFlight(response);
+        return guarded(handlePeerSession, request, response, action);
+      }
+    }
+    sendError(response, 404, 'not found on the peer port');
+  })
+  : null;
+if (peerServer) peerServer.requestTimeout = server.requestTimeout;
+
+const listen = (target, port) => new Promise((resolve, reject) => {
+  target.once('error', reject);
+  target.listen(port, () => {
+    target.off('error', reject);
+    resolve(target.address().port);
+  });
+});
+
 (async () => {
-  server.listen(PORT, () => log('info', 'listening', {
-    port: PORT,
+  // the peer port first: the peer table targets its port, and others may register before the public port opens
+  const peerPort = peerServer ? await listen(peerServer, PEER_PORT) : null;
+  if (PEER_MODE) peers = createPeers({ serviceName: PEER_SERVICE, port: peerPort, incarnation: INCARNATION, peerToken: PEER_TOKEN, log });
+  const port = await listen(server, PORT);
+  log('info', 'listening', {
+    port,
+    peerPort: peerPort ?? undefined,
     role: ROLE,
     contractVersion: CONTRACT_VERSION,
     auth: callers.isAuthEnabled ? 'on' : 'off (no RENDER_TOKENS_*)',
     callerClasses: callers.classes,
     pages: SERVES_SCREENSHOTS ? Object.fromEntries(callers.classes.map(callerClass => [callerClass, laneFor(callerClass).maxActive])) : undefined,
-    sessions: SERVES_SESSIONS ? Object.fromEntries(callers.classes.map(callerClass => [callerClass, callers.limit(callerClass, 'MAX_SESSIONS', 3, 1)])) : undefined,
+    sessions: SERVES_SESSIONS ? sessionCaps() : undefined,
+    pod: SERVES_SESSIONS ? INCARNATION : undefined,
+    peerService: PEER_SERVICE ?? undefined,
+    peerToken: SERVES_SESSIONS ? (PEER_TOKEN ? 'on' : 'off') : undefined,
+    sessionIdleSeconds: SESSION_LIMITS ? SESSION_LIMITS.idleMs / 1000 : undefined,
+    sessionMaxSeconds: SESSION_LIMITS ? SESSION_LIMITS.maxAgeMs / 1000 : undefined,
+    drainTimeoutSeconds: DRAIN_TIMEOUT_MS !== null ? DRAIN_TIMEOUT_MS / 1000 : undefined,
     queueMax: QUEUE_MAX,
-  }));
-  if (FIXTURE_HOSTS.size > 0) log('warn', 'test fixture hosts pass the address guard', { hosts: [...FIXTURE_HOSTS] });
-  const chrome = await renderer.start(await launchChrome({ noSandbox: process.env.RENDER_CHROME_NO_SANDBOX !== '0' }));
-  chrome.on('disconnected', () => {
-    log('error', 'chrome disconnected — exiting so the orchestrator restarts the service');
-    process.exit(1);
   });
-  log('info', 'chrome ready', { version: chrome.version(), cookieList: getCookieFiltersEngine() !== null });
+  if (FIXTURE_HOSTS.size > 0) log('warn', 'test fixture hosts pass the address guard', { hosts: [...FIXTURE_HOSTS] });
+  const peersStarted = peers ? peers.start().then(() => log('info', 'first peer round', peers.stats())) : Promise.resolve();
+  if (FAKE_SESSIONS) {
+    log('warn', 'test sessions without Chrome (RENDER_TEST_FAKE_SESSIONS)');
+  } else {
+    const chrome = await renderer.start(await launchChrome({ noSandbox: process.env.RENDER_CHROME_NO_SANDBOX !== '0' }));
+    chrome.on('disconnected', () => {
+      // closeAndExit closes Chrome itself: a wanted shutdown ends with 0, only an unexpected loss with 1
+      if (closing) return;
+      log('error', 'chrome disconnected — exiting so the orchestrator restarts the service');
+      process.exit(1);
+    });
+    log('info', 'chrome ready', { version: chrome.version(), cookieList: getCookieFiltersEngine() !== null });
+  }
+  await peersStarted;
 })().catch(error => {
   log('error', 'startup failed', { error: String(error.message ?? error) });
   process.exit(1);
 });
 
-const shutdown = async signal => {
-  log('info', 'shutting down', { signal });
+/** Set before the shutdown closes Chrome (handled in this file only: launchChrome leaves the signals to the server). */
+let closing = false;
+const closeAndExit = async (signal, outcome) => {
+  if (closing) return;
+  closing = true;
+  log('info', 'shutting down', { signal, ...(outcome ? { drain: outcome, open: sessions?.countOpen() ?? 0, inFlight } : {}) });
   server.close();
+  peerServer?.close();
+  peers?.stop();
   await sessions?.closeAll('shutdown');
   await renderer.close();
   process.exit(0);
 };
-process.on('SIGTERM', () => void shutdown('SIGTERM'));
-process.on('SIGINT', () => void shutdown('SIGINT'));
+
+/** With peers the first signal drains (sessions stay reachable through the peer table), a second one closes at once. */
+const onSignal = signal => {
+  if (!drain) return void closeAndExit(signal, null);
+  if (drain.state === 'running') {
+    log('info', 'draining', { signal, open: sessions.countOpen(), inFlight, timeoutSeconds: DRAIN_TIMEOUT_MS / 1000 });
+    void drain.begin().then(outcome => closeAndExit(signal, outcome));
+    return;
+  }
+  void drain.force();
+};
+process.on('SIGTERM', () => onSignal('SIGTERM'));
+process.on('SIGINT', () => onSignal('SIGINT'));

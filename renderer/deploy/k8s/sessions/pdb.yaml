@@ -1,0 +1,10 @@
+# A node drain takes one session pod at a time (its sessions end, or drain for up to the grace period).
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: browser-renderer-sessions
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: browser-renderer-sessions

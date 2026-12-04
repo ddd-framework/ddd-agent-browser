@@ -1,0 +1,112 @@
+# Role session over 3 pods. Each pod holds its own sessions (Chrome contexts) and forwards a request for a session of
+# another pod to that pod's peer port (8081); a create goes to a pod with room. Capacity: replicas × the cap per class.
+#
+# Rollout: maxSurge 1 / maxUnavailable 0 starts a new pod before an old one leaves. The old pod drains after SIGTERM
+# (keeps serving its open sessions, takes no new ones) for up to RENDER_DRAIN_TIMEOUT_SECONDS; the grace period is that
+# plus 30 s. During a rollout up to 2 × replicas pods run at once (old ones draining, new ones serving).
+#
+# Probes: readiness AND liveness on /healthz (8080). /healthz never depends on the peers: it answers 200 once Chrome is
+# ready and the first peer round has ended (also without a result or with a failed name lookup); a lost peer never
+# changes it afterwards, and it stays 200 while the pod drains. So the liveness probe cannot kill a pod for its peers.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: browser-renderer-sessions
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: browser-renderer-sessions
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: browser-renderer-sessions
+        app.kubernetes.io/component: sessions
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # RENDER_DRAIN_TIMEOUT_SECONDS (600) + 30 s for closing the sessions and Chrome
+      terminationGracePeriodSeconds: 630
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: renderer
+          image: ghcr.io/ddd-framework/ddd-agent-browser-renderer
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: peer
+              containerPort: 8081
+          env:
+            - name: RENDER_ROLE
+              value: session
+            # always the HEADLESS Service (service-peers.yaml), never the ClusterIP Service: through the ClusterIP a pod
+            # could reach itself with a rewritten source address
+            - name: RENDER_PEER_SERVICE
+              value: browser-renderer-sessions-peers
+            - name: RENDER_PEER_PORT
+              value: "8081"
+            - name: RENDER_DRAIN_TIMEOUT_SECONDS
+              value: "600"
+            # open sessions per caller class AND per pod (total = replicas × this)
+            - name: RENDER_MAX_SESSIONS_PROD
+              value: "4"
+            - name: RENDER_TOKENS_PROD
+              valueFrom:
+                secretKeyRef:
+                  name: browser-renderer-tokens
+                  key: prod
+            # required in peer mode (the start fails without it): the same value on every pod; the NetworkPolicy is the
+            # second lock. A new value is a replacement of all pods, never a rolling update (old and new pods refuse
+            # each other: 502, podGone)
+            - name: RENDER_PEER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: browser-renderer-tokens
+                  key: peer
+          # resources: an example; one session is one Chrome context (about 150–400 MiB with a heavy page)
+          # resources:
+          #   requests:
+          #     cpu: 500m
+          #     memory: 1Gi
+          #   limits:
+          #     memory: 3Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            failureThreshold: 3
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: shm
+              mountPath: /dev/shm
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Gi

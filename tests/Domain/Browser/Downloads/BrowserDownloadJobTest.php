@@ -248,6 +248,87 @@ class BrowserDownloadJobTest extends TestCase
         self::assertSame(BrowserDownloadPage::STATE_PENDING, array_values($this->wiredBrowserDownloadsService->rows->pages)[0]->state, 'the page stays open');
     }
 
+    public function testARendererWithoutAFreeSessionLetsTheJobWait(): void
+    {
+        $scriptedRenderer = $this->wiredBrowserDownloadsService->scriptedDownloadRendererService;
+        $fullAnswer = new BrowserSessionAnswer();
+        $fullAnswer->action = BrowserRendererContract::SESSION_ACTION_NAVIGATE;
+        $fullAnswer->httpStatusCode = 429;
+        $fullAnswer->retryAfterSeconds = 60;
+        $fullAnswer->error = 'all sessions of this caller are open on every pod; close one or retry later';
+        $scriptedRenderer->scriptedAnswers[] = $fullAnswer;
+
+        $browserDownload = $this->wiredBrowserDownloadsService->runJob($this->createJob(BrowserDownload::KIND_PAGE, [static::PAGE_URL]), 60, true, true);
+
+        self::assertSame(BrowserDownload::STATE_RUNNING, $browserDownload->state);
+        self::assertSame([30], $this->wiredBrowserDownloadsService->queuedWaitSeconds, 'the next run waits the retry seconds');
+        self::assertSame(BrowserDownloadPage::STATE_PENDING, array_values($this->wiredBrowserDownloadsService->rows->pages)[0]->state, 'a 429 fails no page');
+        self::assertSame(0, $browserDownload->failedCount);
+    }
+
+    public function testA429OnTheCaptureLetsTheJobWait(): void
+    {
+        $scriptedRenderer = $this->wiredBrowserDownloadsService->scriptedDownloadRendererService;
+        $scriptedRenderer->scriptedAnswers[] = $this->answer(BrowserRendererContract::SESSION_ACTION_NAVIGATE, (object)['reason' => 'OK', 'sessionKey' => '0f1e2d3c4b5a6978.0123456789abcdef0123456789abcdef', 'url' => static::PAGE_URL]);
+        $fullAnswer = new BrowserSessionAnswer();
+        $fullAnswer->action = BrowserRendererContract::SESSION_ACTION_ANALYSE;
+        $fullAnswer->httpStatusCode = 429;
+        $fullAnswer->retryAfterSeconds = 60;
+        $scriptedRenderer->scriptedAnswers[] = $fullAnswer;
+
+        $browserDownload = $this->wiredBrowserDownloadsService->runJob($this->createJob(BrowserDownload::KIND_PAGE, [static::PAGE_URL]), 60, true, true);
+
+        self::assertSame(BrowserDownload::STATE_RUNNING, $browserDownload->state);
+        self::assertSame([30], $this->wiredBrowserDownloadsService->queuedWaitSeconds);
+        self::assertSame(BrowserDownloadPage::STATE_PENDING, array_values($this->wiredBrowserDownloadsService->rows->pages)[0]->state);
+        self::assertSame('0f1e2d3c4b5a6978.0123456789abcdef0123456789abcdef', $browserDownload->sessionKey, 'the session key of a pod is kept unchanged');
+    }
+
+    public function testA502OnTheNavigationFailsNoPageAndTheJobWaits(): void
+    {
+        $scriptedRenderer = $this->wiredBrowserDownloadsService->scriptedDownloadRendererService;
+        $brokenAnswer = new BrowserSessionAnswer();
+        $brokenAnswer->action = BrowserRendererContract::SESSION_ACTION_NAVIGATE;
+        $brokenAnswer->httpStatusCode = 502;
+        $brokenAnswer->error = 'the pod that holds the session closed the connection';
+        $scriptedRenderer->scriptedAnswers[] = $brokenAnswer;
+
+        $browserDownload = $this->wiredBrowserDownloadsService->runJob($this->createJob(BrowserDownload::KIND_PAGE, [static::PAGE_URL]), 60, true, true);
+
+        self::assertSame(BrowserDownload::STATE_RUNNING, $browserDownload->state);
+        self::assertSame([30], $this->wiredBrowserDownloadsService->queuedWaitSeconds, 'the job waits like on an unreachable renderer');
+        self::assertSame(BrowserDownloadPage::STATE_PENDING, array_values($this->wiredBrowserDownloadsService->rows->pages)[0]->state, 'a 502 fails no page');
+        self::assertSame(0, $browserDownload->failedCount);
+        self::assertSame(BrowserDownloadWorkService::RENDERER_UNREACHABLE_REASON_PREFIX . 'the pod that holds the session closed the connection', $browserDownload->reason);
+    }
+
+    public function testA504OnTheCaptureFailsNoPageAndTheNextRunCapturesIt(): void
+    {
+        $scriptedRenderer = $this->wiredBrowserDownloadsService->scriptedDownloadRendererService;
+        $sessionKey = '0f1e2d3c4b5a6978.0123456789abcdef0123456789abcdef';
+        $scriptedRenderer->scriptedAnswers[] = $this->answer(BrowserRendererContract::SESSION_ACTION_NAVIGATE, (object)['reason' => 'OK', 'sessionKey' => $sessionKey, 'url' => static::PAGE_URL]);
+        $silentAnswer = new BrowserSessionAnswer();
+        $silentAnswer->action = BrowserRendererContract::SESSION_ACTION_ANALYSE;
+        $silentAnswer->httpStatusCode = 504;
+        $silentAnswer->error = 'the pod that holds the session did not answer in time';
+        $scriptedRenderer->scriptedAnswers[] = $silentAnswer;
+
+        $browserDownload = $this->wiredBrowserDownloadsService->runJob($this->createJob(BrowserDownload::KIND_PAGE, [static::PAGE_URL]), 60, true, true);
+
+        self::assertSame(BrowserDownload::STATE_RUNNING, $browserDownload->state);
+        self::assertSame([30], $this->wiredBrowserDownloadsService->queuedWaitSeconds);
+        self::assertSame(BrowserDownloadPage::STATE_PENDING, array_values($this->wiredBrowserDownloadsService->rows->pages)[0]->state, 'a 504 fails no page');
+        self::assertSame($sessionKey, $browserDownload->sessionKey, 'the session counts as alive and is kept');
+        self::assertStringStartsWith(BrowserDownloadWorkService::RENDERER_UNREACHABLE_REASON_PREFIX, (string)$browserDownload->reason);
+
+        $this->scriptPageCapture(static::PAGE_URL, 'cap-504', [], [], $sessionKey);
+        $browserDownload = $this->wiredBrowserDownloadsService->runJob($browserDownload, 60, false, false);
+
+        self::assertSame(BrowserDownload::STATE_DONE, $browserDownload->state, 'the holding pod answers again: the page goes through');
+        self::assertSame(BrowserDownloadPage::STATE_DONE, array_values($this->wiredBrowserDownloadsService->rows->pages)[0]->state);
+        self::assertNull($browserDownload->reason);
+    }
+
     public function testAnUnreachableRendererFailsNoPageAndTheJobWaits(): void
     {
         $scriptedRenderer = $this->wiredBrowserDownloadsService->scriptedDownloadRendererService;

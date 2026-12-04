@@ -377,7 +377,10 @@ class BrowserRendererService extends Service
     }
 
     /**
-     * Probes one deployment and names what does not fit this package.
+     * Probes one deployment and names what does not fit this package. With several session pods behind one service a
+     * random pod answers: a pod that knows peers it cannot reach on the peer port is a problem
+     * ({@see BrowserRendererHealth::missesPeers()}); its sessions' requests through another pod would answer
+     * `SESSION_GONE` (`podGone`).
      * @param string $deploymentName
      * @param string $baseUrl
      * @param bool $mustServeSessions
@@ -397,6 +400,9 @@ class BrowserRendererService extends Service
         }
         if ($mustServeSessions && $browserRendererHealth->httpStatusCode !== null && !$browserRendererHealth->servesSessions()) {
             $problems[] = 'role ' . ($browserRendererHealth->role ?? 'unknown') . ' answers no session routes (needs RENDER_ROLE=session or all)';
+        }
+        if ($browserRendererHealth->missesPeers()) {
+            $problems[] = 'the answering pod reaches ' . $browserRendererHealth->peersReachable . ' of ' . $browserRendererHealth->peersSeen . ' peers (NetworkPolicy or token on the peer port, or a pod is starting)';
         }
         $browserRendererDeploymentCheck = new BrowserRendererDeploymentCheck();
         $browserRendererDeploymentCheck->deployment = $deploymentName;

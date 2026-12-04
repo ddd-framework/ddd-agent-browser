@@ -13,7 +13,8 @@ use DDD\Domain\AI\Entities\Browser\Renderer\BrowserRendererHealth;
 
 /**
  * Probes a renderer deployment's `GET /healthz` (no auth). 200 `{status: ok, contractVersion, chromeVersion, role}`, or
- * 503 `{status: starting, contractVersion, role}` while Chrome starts. Never throws.
+ * 503 `{status: starting, contractVersion, role}` while Chrome starts. Read tolerantly beside them: `pod.incarnation`,
+ * `draining` and `peers {seen, reachable}` of a session pod (null when the renderer does not send them). Never throws.
  */
 #[ArgusLoad(loadEndpoint: 'GET:/healthz', cacheLevel: ArgusCache::CACHELEVEL_NONE, timeout: 10)]
 class ArgusBrowserRendererHealth extends BrowserRendererHealth
@@ -72,6 +73,14 @@ class ArgusBrowserRendererHealth extends BrowserRendererHealth
                 $this->features[] = $feature;
             }
         }
+        // the pod fields of a renderer with several session pods; a renderer without them leaves them null
+        $podData = is_object($callResponseData->pod ?? null) ? $callResponseData->pod : null;
+        $podIncarnation = $podData?->incarnation ?? null;
+        $this->podIncarnation = is_string($podIncarnation) && $podIncarnation !== '' ? $podIncarnation : null;
+        $this->isDraining = is_bool($callResponseData->draining ?? null) ? $callResponseData->draining : null;
+        $peersData = is_object($callResponseData->peers ?? null) ? $callResponseData->peers : null;
+        $this->peersSeen = is_int($peersData?->seen ?? null) ? $peersData->seen : null;
+        $this->peersReachable = is_int($peersData?->reachable ?? null) ? $peersData->reachable : null;
         $this->postProcessLoadResponse($callResponseData, true);
     }
 

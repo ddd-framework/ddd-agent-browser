@@ -45,7 +45,7 @@ test('bot challenges are detected, normal pages with vendor scripts are not', ()
   assert.equal(detectBotChallenge({ statusCode: 403, headers: { 'x-datadome': 'protected' }, title: '', html: '' }), 'datadome');
   assert.equal(detectBotChallenge({ statusCode: 403, headers: { server: 'AkamaiGHost' }, title: 'Access Denied', html: 'Reference #18.6a2e3b17.1700000000.1a2b3c' }), 'akamai');
   assert.equal(detectBotChallenge({ statusCode: 403, headers: {}, title: 'Access to this page has been denied', html: '<div id="px-captcha"></div>' }), 'perimeterx');
-  assert.equal(detectBotChallenge({ statusCode: 200, headers: {}, title: 'BARMER', html: '<script src="https://js.datadome.co/tags.js"></script>' }), null);
+  assert.equal(detectBotChallenge({ statusCode: 200, headers: {}, title: 'Example Insurance', html: '<script src="https://js.datadome.co/tags.js"></script>' }), null);
   assert.equal(detectBotChallenge({ statusCode: 404, headers: {}, title: 'Seite nicht gefunden', html: '<h1>404</h1>' }), null);
   assert.equal(detectBotChallenge({ statusCode: 403, headers: {}, title: 'Da ist etwas schiefgelaufen', html: '<p>Ihre Anfrage wurde blockiert.</p><p>Your request was blocked.</p>' }), 'site');
   assert.equal(detectBotChallenge({ statusCode: 200, headers: {}, title: 'Wenn die Anfrage blockiert wird', html: '<p>Ihre Anfrage wurde blockiert, schreibt der Leser</p>' }), null);
@@ -108,7 +108,7 @@ test('own consent rules are site-specific, complete and match only their pages',
   assert.deepEqual(matching('https://www.kleinanzeigen.de/gdpr?redirectTo=https%3A%2F%2Fwww.kleinanzeigen.de%2F'), ['kleinanzeigen.de (own)']);
   assert.deepEqual(matching('https://www.kleinanzeigen.de/s-fahrraeder/k0'), []);
   assert.deepEqual(matching('https://www.tk.de.example.com/'), []);
-  assert.deepEqual(matching('https://www.barmer.de/'), []);
+  assert.deepEqual(matching('https://www.example.org/'), []);
 });
 
 /**

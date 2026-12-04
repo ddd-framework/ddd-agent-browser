@@ -1,0 +1,16 @@
+# Headless Service of the peer port: its DNS name answers every pod's own address (RENDER_PEER_SERVICE). Not-ready and
+# draining pods stay listed, so a new pod finds them and a draining pod's sessions stay reachable. Never route this
+# port from outside the namespace.
+apiVersion: v1
+kind: Service
+metadata:
+  name: browser-renderer-sessions-peers
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/name: browser-renderer-sessions
+  ports:
+    - name: peer
+      port: 8081
+      targetPort: peer

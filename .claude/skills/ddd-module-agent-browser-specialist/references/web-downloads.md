@@ -182,7 +182,12 @@ a local file (`Entities\Files\BrowserFetchedFile`, `BrowserFetchStreamWriter`: c
   (an error outside the slice, e.g. the job row not readable, goes to the failure transport once).
 - A worker that is killed mid-slice leaves the job RUNNING; after `stallTimeoutSeconds` the check of its background
   job marks it STALLED (the conversation is notified) and `resume` continues it.
-- No free renderer session (`BUSY`): the slice waits `busyRetrySeconds` and queues itself again.
+- No free renderer session or a busy one (`BrowserSessionAnswer::isBusy()`: HTTP 429 — the class is full, with several
+  pods on every pod — or the reason `BUSY`), on the navigation or the capture: the page stays PENDING, the slice waits
+  `busyRetrySeconds` and queues itself again (`BrowserDownloadWorkService::capturePage()` answers false). The same for
+  a renderer that is not reached and for a 502 / 504 of a renderer with several pods
+  (`BrowserSessionAnswer::isForwardingFailure()`): the job's reason starts with `waiting for the renderer, it is not
+  reachable:`; without progress for `stallTimeoutSeconds` the job becomes STALLED.
 
 ## Configuration
 

@@ -106,16 +106,20 @@ class BrowserDownloadWorkService extends Service
     /**
      * Captures one pending page: the navigation (a job of its own session; a new session when it is gone), the
      * capture, the page facts, a row per file with the known hashes and URLs marked `duplicate`. Answers false when the
-     * renderer has no free session (the job waits); a page that cannot be captured is FAILED with its reason.
+     * renderer has no free session or the session is busy ({@see BrowserSessionAnswer::isBusy()}: HTTP 429 or `BUSY`;
+     * the page stays PENDING and the job waits); the same when the renderer is not reached or a renderer of several
+     * pods could not reach the pod that holds the session ({@see BrowserSessionAnswer::isForwardingFailure()}: 502,
+     * 504): the page stays PENDING, the job waits (bounded by `stallTimeoutSeconds`). A page that cannot be captured is
+     * FAILED with its reason.
      */
     public function capturePage(BrowserDownload $browserDownload, BrowserDownloadPage $browserDownloadPage, BrowserDownloadSliceResult $browserDownloadSliceResult): bool
     {
         if ($browserDownload->via === BrowserDownload::VIA_URL) {
             $navigateAnswer = $this->navigateJobSession($browserDownload, (string)$browserDownloadPage->url);
-            if ($navigateAnswer->reason === BrowserRendererContract::REASON_BUSY) {
+            if ($navigateAnswer->isBusy()) {
                 return false;
             }
-            if ($navigateAnswer->isTransportFailure()) {
+            if ($navigateAnswer->isTransportFailure() || $navigateAnswer->isForwardingFailure()) {
                 $this->noteRendererUnreachable($browserDownload, $navigateAnswer);
                 return false;
             }
@@ -130,10 +134,10 @@ class BrowserDownloadWorkService extends Service
         $captureRequest->parts = $browserDownloadParameters->parts !== [] ? $browserDownloadParameters->parts : ($browserDownload->kind === BrowserDownload::KIND_SITE ? static::DEFAULT_SITE_PARTS : static::DEFAULT_PAGE_PARTS);
         $captureRequest->images = $browserDownloadParameters->imageSelection;
         $captureAnswer = $this->getBrowserRendererService()->runSessionAction($captureRequest);
-        if ($captureAnswer->reason === BrowserRendererContract::REASON_BUSY) {
+        if ($captureAnswer->isBusy()) {
             return false;
         }
-        if ($captureAnswer->isTransportFailure()) {
+        if ($captureAnswer->isTransportFailure() || $captureAnswer->isForwardingFailure()) {
             $this->noteRendererUnreachable($browserDownload, $captureAnswer);
             return false;
         }

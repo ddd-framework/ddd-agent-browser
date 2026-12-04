@@ -101,7 +101,9 @@ test('session request validation', () => {
   assert.equal(validateSessionRequest('navigate', { url: 'https://example.com/' }).device, 'desktop');
   assert.throws(() => validateSessionRequest('navigate', { url: 'file:///etc/passwd' }), /http or https/);
   assert.throws(() => validateSessionRequest('snapshot', {}), /sessionKey/);
-  const key = 'a'.repeat(32);
+  const key = `0123456789abcdef.${'a'.repeat(32)}`;
+  assert.throws(() => validateSessionRequest('snapshot', { sessionKey: 'a'.repeat(32) }), /sessionKey/);
+  assert.throws(() => validateSessionRequest('snapshot', { sessionKey: key + 'x'.repeat(20) }), /sessionKey/);
   assert.throws(() => validateSessionRequest('act', { sessionKey: key, action: 'type', ref: 'e1', text: 'x'.repeat(201) }), /200/);
   assert.throws(() => validateSessionRequest('act', { sessionKey: key, action: 'press', key: 'Control+V' }), /key/);
   assert.throws(() => validateSessionRequest('act', { sessionKey: key, action: 'click', ref: 'button.x' }), /ref/);
