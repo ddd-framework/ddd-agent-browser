@@ -175,7 +175,7 @@ subclass is the override. Override only the hooks that differ:
 | `isRenderingAvailable(): bool` (public) | an endpoint can be built from the configured stateless deployment | whether the page tools are offered and render (`BrowserRendererService::isPageRenderingAvailable()`, `createPageScreenshotCall()`, `BrowserAgentPagesService::isPageRenderingAvailable()`); answer from the application's own configuration |
 | `buildLoadEndpoint(?string $baseUrl): ?string` | `POST:` + base URL (`AI.Browser.renderer.endpoint`) + `/webPageRenderer/screenshot` | method-prefixed endpoint; a relative path (`POST:/service/v1.0/screenshot`) goes through the application's Argus routing, an absolute URL is called directly; null = not available |
 | `isExternalCall(): bool` | true | true = external call (no application auth or tracking headers); false = internal call with the application's own Argus auth |
-| `buildRequestHeaders(): array` | JSON + `X-Render-Token` | headers, e.g. the auth of the other service |
+| `buildRequestHeaders(): array` | JSON + `X-Render-Token` + the gateway headers (`$this->extraHeaders`, `AI.Browser.renderer.extraHeaders`; the package's own headers win) | headers, e.g. the auth of the other service; an override that still calls the renderer behind a gateway keeps `+ $this->extraHeaders` (or calls the parent) |
 | `buildRequestBody(): array` | `buildRendererBody()` (the camelCase body of the stateless route) | request body from `$url`, `$viewportWidth`, `$viewportHeight`, `$isMobile`, `$fullPage`, `$domTimeoutSeconds`, `$minWaitSeconds` |
 | `findContentOfAnswer(mixed $callResponseData, ?ArgusApiOperation $apiOperation): ?string` | HTTP 200, `data.reason` OK, non-empty `data.content` | the base64 PNG of an answer; null = no image. `$callResponseData` is null when the call got no answer (`$apiOperation->rejectionReason` says why) |
 | `findFailureReasonOfAnswer()` (static) | `data.reason` / `reason`, 429 → BUSY, else TIMEOUT / FETCH_FAILED | the reason of an answer without an image |
@@ -193,7 +193,8 @@ page reuses one capture), the endpoint comes from `buildLoadEndpoint()`, the tim
 lifetime.
 
 Example: another screenshot service on the application's Argus routing with a snake_case API that answers
-`{status: "success", content: "<base64>"}` (the suite's contract test runs such a class through the page tools):
+`{status: "success", content: "<base64>"}` (the suite's contract test runs such a class through the page tools; its
+`buildRequestHeaders()` drops the renderer's token and gateway headers on purpose, the other service needs neither):
 
 ```php
 namespace App\Domain\AI\Repo\Argus\Browser\Pages;
@@ -290,7 +291,9 @@ contract only grows: the renderer is deployed first, then the PHP release that r
   `all`; outside its role the renderer answers 404 (the check command says so).
 - **Caller classes:** the renderer's env `RENDER_TOKENS_<CLASS>` defines a class (e.g. `SHOP_PROD` → caller class
   `shop-prod`) with its own limits; a full class answers 429 with `Retry-After` (the tools say "busy, retry in n s",
-  never retry blindly). PHP sends `X-Render-Token` (the host's token of its caller class).
+  never retry blindly). PHP sends `X-Render-Token` (the host's token of its caller class) and, on every call, the
+  gateway headers of `AI.Browser.renderer.extraHeaders` / `AGENT_BROWSER_RENDERER_EXTRA_HEADERS` (the renderer itself
+  does not read them; a gateway in front of it does).
 - **Session routes:** `POST` JSON under `X-Render-Token`, at
   `/browser/session/{open,navigate,snapshot,act,screenshot,tabs,analyse,log,close}`.
   - Envelope: every page outcome is HTTP 200 `{status: 200, data: {reason, …}}`; a renderer fault is
