@@ -404,7 +404,7 @@ contract only grows: the renderer is deployed first, then the PHP release that r
 
 | Command | |
 |---|---|
-| `app:agent-browser:check-renderer [--format=json]` | the deploy check of both deployments (exit 1 on a problem) |
+| `app:agent-browser:check-renderer [--format=json]` | the deploy check of both deployments (exit 1 on a problem); below the table a line per deployment whose renderer names its pod (`BrowserCheckRenderer::buildPodLine()`: the answering pod, `(draining)`, `reaches x of y peers`; through the service a random pod answers, a second run may show another); the JSON rows carry `podIncarnation`, `draining`, `peersSeen`, `peersReachable` (null without them) |
 | `app:agent-browser:purge-sessions [--dryRun]` | deletes sessions and their log after the retention time (500 per run) and the rows of ended download jobs (their files stay); a download with a running background job is marked STALLED by that job's check, one without a worker chain here (not with `--dryRun`) |
 
 The former names `app:browser:check-renderer` and `app:browser:purge-sessions` stay as aliases.

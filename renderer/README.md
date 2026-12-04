@@ -274,7 +274,7 @@ the acceptance run).
   that stays silent for 240 s → `504`, metric result `timeout`). At most one round, then `429` `all sessions of this
   caller are open on every pod; close one or retry later` with `Retry-After: 60`. A create on the internal port is never
   passed on: full or draining → `429`.
-- **Drain (peer mode):** the first SIGTERM drains: both listeners stay open, open sessions keep working (also through
+- **Drain (peer mode**, `lib/peer/drain.mjs`, `createDrain()`**):** the first SIGTERM drains: both listeners stay open, open sessions keep working (also through
   other pods), idle close goes on, a public create is placed elsewhere, an internal one answers `429`. The pod closes
   when no session is open and no request runs, or after `RENDER_DRAIN_TIMEOUT_SECONDS` (600); a second signal closes at
   once. `/healthz` stays 200 with `draining: true` (a liveness probe must not kill a draining pod). A single pod closes
@@ -284,7 +284,7 @@ the acceptance run).
 - **`GET /metrics`** (internal, Prometheus text, no session key as a label): `renderer_sessions_open{class}`,
   `renderer_sessions_cap{class}`, `renderer_session_forwards_total{result}`, `renderer_session_placements_total{result}`,
   `renderer_session_refusals_total{code}`, `renderer_peers_seen`, `renderer_peers_reachable`, `renderer_draining`
-  (`lib/metrics.mjs`). Results of the forwards: `ok`, `podGone`, `timeout`, `broken`, `brokenBody`, `aborted`,
+  (`lib/metrics.mjs`, `createMetrics()`). Results of the forwards: `ok`, `podGone`, `timeout`, `broken`, `brokenBody`, `aborted`,
   `peerTokenRefused`; of the placements: `placed`, `full`, `timeout`, `aborted`. The counters with a fixed set of labels
   show 0 from the start (`count(name, labels, 0)` declares them), so alerts and `rate()` work on a fresh pod.
 - **Logs:** the line `session action` names `forwardedTo` or `placedOn` (an incarnation); `peer unreachable` with the
