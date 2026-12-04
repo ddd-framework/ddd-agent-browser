@@ -1,11 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.7.4
 
 - feat: headers of a gateway in front of the renderer: `AI.Browser.renderer.extraHeaders` / env
   `AGENT_BROWSER_RENDERER_EXTRA_HEADERS` (JSON object, e.g. `{"X-Gateway-Token": "…"}`), sent with every renderer call
   (session actions, page screenshots, the streamed file fetch, the health probe); the package's own headers win on a
-  clash (`BrowserRendererService::getExtraHeaders()`). `ArgusBrowserSessionAnswer::call()`,
+  clash, in any case of the name (`BrowserRendererService::getExtraHeaders()`, `addExtraHeaders()`). `ArgusBrowserSessionAnswer::call()`,
   `ArgusBrowserRendererHealth::probe()` and `ArgusBrowserPageScreenshot::prepareCall()` take them as a new optional
   last argument. An application that copied `config/app/AI/Browser/renderer.php` adds the keys `extraHeaders` and
   `extraHeadersEnv` to its copy (a config file replaces the module's as a whole); a subclass that overrides

@@ -1,6 +1,6 @@
 {
   "package": "@mgamadeus/ddd-agent-browser",
-  "version": "0.7.3",
+  "version": "0.7.4",
   "generatedBy": "scripts/build-i18n-manifest.mjs",
   "keys": [
     {
