@@ -15,6 +15,11 @@
 // forwarded, GET /peer/state and GET /metrics. With RENDER_PEER_SERVICE set, sessions spread over every pod behind that
 // headless service: a session key names the pod that holds it (lib/peer/session-key.mjs), the public port forwards a
 // request there (lib/peer/forward.mjs) and places a create on a pod with room when this one is full or draining.
+//
+// Signals: lib/early-signals.mjs is the first import (the entrypoint preloads it with --import; it catches SIGTERM /
+// SIGINT while the rest loads); the server takes them over at the end of this file. A signal during the start (Chrome
+// not ready, first peer round) ends the process with 0 and opens nothing more.
+import { takeOverSignals } from './lib/early-signals.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
@@ -147,7 +152,11 @@ const renderer = new PageRenderer({
   noSandbox: process.env.RENDER_CHROME_NO_SANDBOX !== '0',
   camoufoxEnabled: SERVES_SCREENSHOTS && process.env.RENDER_CAMOUFOX !== '0',
 });
-const isChromeReady = () => FAKE_SESSIONS || renderer.isReady();
+/** The stand-in "Chrome" of the tests is ready once its start ended (test/fixtures/fake-sessions.mjs). */
+let fakeChromeReady = false;
+const isChromeReady = () => (FAKE_SESSIONS ? fakeChromeReady : renderer.isReady());
+/** Set by the first step of the shutdown (closeAndExit): the start opens nothing more, /healthz is never ready again. */
+let closing = false;
 const sessions = SERVES_SESSIONS
   ? new SessionManager({
     incarnation: INCARNATION,
@@ -593,8 +602,11 @@ const handleFetch = async (request, response) => {
   }
 };
 
-/** Ready once Chrome runs and, with peers, the first peer round ended (whatever it found); a lost peer never changes it. */
-const isReady = () => isChromeReady() && (!PEER_MODE || (peers?.hasRun ?? false));
+/**
+ * Ready once Chrome runs and, with peers, the first peer round ended (whatever it found); a lost peer never changes it,
+ * a drain neither. Never again once the shutdown began.
+ */
+const isReady = () => !closing && isChromeReady() && (!PEER_MODE || (peers?.hasRun ?? false));
 
 const health = () => ({
   status: isReady() ? 'ok' : 'starting',
@@ -677,11 +689,15 @@ const listen = (target, port) => new Promise((resolve, reject) => {
   });
 });
 
+// Every await of the start checks `closing`: a signal during the start (handled like any signal: drain with nothing to
+// wait for, then closeAndExit) leaves the rest undone, so no listener opens and no session is taken after it.
 (async () => {
   // the peer port first: the peer table targets its port, and others may register before the public port opens
   const peerPort = peerServer ? await listen(peerServer, PEER_PORT) : null;
+  if (closing) return;
   if (PEER_MODE) peers = createPeers({ serviceName: PEER_SERVICE, port: peerPort, incarnation: INCARNATION, peerToken: PEER_TOKEN, log });
   const port = await listen(server, PORT);
+  if (closing) return;
   log('info', 'listening', {
     port,
     peerPort: peerPort ?? undefined,
@@ -700,11 +716,17 @@ const listen = (target, port) => new Promise((resolve, reject) => {
     queueMax: QUEUE_MAX,
   });
   if (FIXTURE_HOSTS.size > 0) log('warn', 'test fixture hosts pass the address guard', { hosts: [...FIXTURE_HOSTS] });
-  const peersStarted = peers ? peers.start().then(() => log('info', 'first peer round', peers.stats())) : Promise.resolve();
+  const peersStarted = peers ? peers.start().then(() => { if (!closing) log('info', 'first peer round', peers.stats()); }) : Promise.resolve();
   if (FAKE_SESSIONS) {
+    await fakeSessions.startFakeChrome();
+    if (closing) return;
+    fakeChromeReady = true;
     log('warn', 'test sessions without Chrome (RENDER_TEST_FAKE_SESSIONS)');
   } else {
-    const chrome = await renderer.start(await launchChrome({ noSandbox: process.env.RENDER_CHROME_NO_SANDBOX !== '0' }));
+    // a shutdown during the launch exits without waiting for it: Patchright kills the Chrome it is starting on exit
+    const launched = await launchChrome({ noSandbox: process.env.RENDER_CHROME_NO_SANDBOX !== '0' });
+    if (closing) return;
+    const chrome = await renderer.start(launched);
     chrome.on('disconnected', () => {
       // closeAndExit closes Chrome itself: a wanted shutdown ends with 0, only an unexpected loss with 1
       if (closing) return;
@@ -715,25 +737,31 @@ const listen = (target, port) => new Promise((resolve, reject) => {
   }
   await peersStarted;
 })().catch(error => {
+  // a start that fails because the shutdown runs is no failure: closeAndExit ends the process with 0
+  if (closing) return;
   log('error', 'startup failed', { error: String(error.message ?? error) });
   process.exit(1);
 });
 
-/** Set before the shutdown closes Chrome (handled in this file only: launchChrome leaves the signals to the server). */
-let closing = false;
+/** Sets `closing` before it closes Chrome (signals are handled in this file only: launchChrome leaves them to the server). */
 const closeAndExit = async (signal, outcome) => {
   if (closing) return;
+  const starting = !isReady();
   closing = true;
-  log('info', 'shutting down', { signal, ...(outcome ? { drain: outcome, open: sessions?.countOpen() ?? 0, inFlight } : {}) });
+  log('info', 'shutting down', { signal, ...(starting ? { starting: true } : {}), ...(outcome ? { drain: outcome, open: sessions?.countOpen() ?? 0, inFlight } : {}) });
   server.close();
   peerServer?.close();
   peers?.stop();
   await sessions?.closeAll('shutdown');
+  // before the start ended there is no Chrome to close (renderer.close() is then a no-op)
   await renderer.close();
   process.exit(0);
 };
 
-/** With peers the first signal drains (sessions stay reachable through the peer table), a second one closes at once. */
+/**
+ * With peers the first signal drains (sessions stay reachable through the peer table), a second one closes at once.
+ * During the start the drain finds no session and no request and ends at once ('empty').
+ */
 const onSignal = signal => {
   if (!drain) return void closeAndExit(signal, null);
   if (drain.state === 'running') {
@@ -743,5 +771,5 @@ const onSignal = signal => {
   }
   void drain.force();
 };
-process.on('SIGTERM', () => onSignal('SIGTERM'));
-process.on('SIGINT', () => onSignal('SIGINT'));
+// a signal that arrived while the modules loaded is handled here as if it arrived now
+takeOverSignals(onSignal);

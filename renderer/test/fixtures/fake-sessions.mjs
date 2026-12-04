@@ -2,8 +2,15 @@
 // unit tests can run the real server (routing, peer port, drain) as a child process in the image build.
 //
 // navigate to a URL with `?sleepMs=<n>` waits that long (a slow action for drain and abort tests); a screenshot answers
-// `height` × 1000 bytes of content.
+// `height` × 1000 bytes of content. RENDER_TEST_FAKE_CHROME_START_MS delays the stand-in's readiness (a signal during the
+// start).
 const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
+
+/**
+ * The stand-in for the Chrome launch: ready after RENDER_TEST_FAKE_CHROME_START_MS (default 0), so a test can signal the
+ * server while it is still starting.
+ */
+export const startFakeChrome = () => sleep(Number.parseInt(process.env.RENDER_TEST_FAKE_CHROME_START_MS ?? '0', 10) || 0);
 
 /**
  * @param {{key: string, callerClass: string, limits: object}} setup The setup SessionManager hands its factory

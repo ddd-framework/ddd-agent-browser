@@ -230,6 +230,7 @@ other outcome is the usual JSON `{"status":200,"data":{"reason":"BLOCKED"|"UNRES
 | `RENDER_DRAIN_TIMEOUT_SECONDS` | 600 | peer mode only: how long a pod drains after SIGTERM |
 | `RENDER_TEST_FIXTURE_HOSTS` | — | tests only: host names under `.test` that pass the guard |
 | `RENDER_TEST_FAKE_SESSIONS` | — | tests only, never in production: `1` serves stand-in sessions without Chrome (`test/fixtures/fake-sessions.mjs`) |
+| `RENDER_TEST_FAKE_CHROME_START_MS` | 0 | tests only, with `RENDER_TEST_FAKE_SESSIONS`: the stand-in is ready only after this long (a signal during the start) |
 
 ## Several session pods
 
@@ -279,6 +280,11 @@ the acceptance run).
   when no session is open and no request runs, or after `RENDER_DRAIN_TIMEOUT_SECONDS` (600); a second signal closes at
   once. `/healthz` stays 200 with `draining: true` (a liveness probe must not kill a draining pod). A single pod closes
   at once on SIGTERM.
+- **Signal during the start:** a SIGTERM or SIGINT before the pod is ready ends it at once with exit code 0 (nothing to
+  drain): before node runs the entrypoint's trap stops Xvfb and exits; in node `lib/early-signals.mjs` (`takeOverSignals()`;
+  preloaded with `--import`, the first import of `server.mjs` too) holds the signal until the server takes over, which
+  then opens no further listener, takes no session and never reports ready on `/healthz`. Only a signal in the first
+  few milliseconds of node's boot is lost (node is PID 1 and has no handler yet).
 - **`GET /peer/state`** (internal): `{"incarnation","ready","draining","open":{"<class>":2},"cap":{"<class>":4},
   "peers":[{"incarnation","address"}]}`.
 - **`GET /metrics`** (internal, Prometheus text, no session key as a label): `renderer_sessions_open{class}`,
@@ -300,9 +306,11 @@ the acceptance run).
   wrong pod answers `SESSION_GONE (podGone)`).
 - The cap `RENDER_MAX_SESSIONS_<CLASS>` holds per pod and class: the capacity is N × cap. Without `RENDER_TOKENS_*` the
   only class is `dev`.
-- `terminationGracePeriodSeconds` ≥ `RENDER_DRAIN_TIMEOUT_SECONDS` + 30. A rolling update runs up to 2N pods for a while
-  (old ones draining, new ones serving); who cannot carry that runs the same image as a StatefulSet or with a shorter
-  drain.
+- A `preStop` hook sleeps 5 s before the SIGTERM, so the pod has left the Service's endpoints on every node before it
+  drains; without it a request can still be routed to a pod that is just leaving (seen as a transport error while
+  scaling down). `terminationGracePeriodSeconds` ≥ `RENDER_DRAIN_TIMEOUT_SECONDS` + 30 + the preStop time (the example:
+  600 + 30 + 5 = 635; the grace period starts with the hook). A rolling update runs up to 2N pods for a while (old ones
+  draining, new ones serving); who cannot carry that runs the same image as a StatefulSet or with a shorter drain.
 - Pod-to-pod traffic keeps the source address (no `hostNetwork`, no source NAT between pods): the self-registration on
   `/peer/state` depends on it.
 - The first rollout with this version replaces the old deployment: every open session ends (the key form changed).
@@ -317,6 +325,10 @@ the acceptance run).
   `de_DE.UTF-8`, Chrome with `--no-sandbox` under runc.
 - A Chrome crash ends the process (exit 1); the orchestrator restarts it. Open sessions are lost and answer
   `SESSION_GONE` (a new process has a new incarnation: through another pod `podGone`).
+- Signals: `docker-entrypoint.sh` is PID 1 until it `exec`s node; a SIGTERM / SIGINT while it waits for the display
+  stops Xvfb and ends the container with 0. Then node handles them (`lib/early-signals.mjs` from its first milliseconds):
+  a single pod closes at once, a peer pod drains, a pod that is still starting ends at once with 0. The stateless role
+  closes at once as well; in a Deployment it takes the same short `preStop` sleep (endpoints first, then the signal).
 
 ## Run and test locally
 

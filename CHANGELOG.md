@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+Host duty for multi-pod session deployments: add the `preStop` sleep (5 s) and raise `terminationGracePeriodSeconds`
+to drain + 30 + 5 (635 with the default drain), as in `renderer/deploy/k8s/sessions/deployment.yaml`.
+
+- fix(renderer): a pod that gets SIGTERM during its start no longer runs on until the end of the grace period. The
+  entrypoint (PID 1 until it `exec`s node) dropped a signal while it waited for Xvfb, and node dropped one before
+  `server.mjs` registered its handler at the end of its module body; node then started normally, took sessions and was
+  killed only at the end of the grace period. Now a trap in `docker-entrypoint.sh` stops Xvfb and exits 0, and
+  `lib/early-signals.mjs` (`takeOverSignals()`; preloaded with `node --import`, also the first import of `server.mjs`)
+  holds a signal from node's first milliseconds until the server takes it over and handles it as a fresh one. A
+  signal before the pod is ready ends it at once with 0: the start opens no further listener, takes no session, does
+  not wait for a Chrome launch in progress (Patchright kills it on exit) and `/healthz` never reports ready again. —
+  `renderer/README.md` › "Several session pods" (Signal during the start) and › "Image and runtime".
+- fix(renderer): example manifest `renderer/deploy/k8s/sessions/deployment.yaml`: `lifecycle.preStop` sleeps 5 s before
+  the SIGTERM, so the pod leaves the Service's endpoints before it drains (scaling down lost a request routed to a
+  leaving pod); `terminationGracePeriodSeconds` 630 → 635. — `renderer/deploy/k8s/sessions/README.md` › Rules (Ending a
+  pod), `renderer/README.md` › Host duties.
+- test(renderer): `test/signals.test.mjs` (an early signal is held and handed over in order; the real server, stand-in
+  sessions, ends with 0 on a signal while its modules load and while its "Chrome" starts — `RENDER_TEST_FAKE_CHROME_START_MS`
+  delays the stand-in, `test/fixtures/signal-before-takeover.mjs` signals before the takeover), `test/entrypoint.test.mjs`
+  (SIGTERM / SIGINT while the entrypoint waits for the display: exit 0 within 2 s, Xvfb stopped, node never started).
+
 ## 0.9.0
 
 Breaking: the renderer's `sessionKey` has a new form, `<incarnation>.<secret>` (`^[0-9a-f]{16}\.[0-9a-f]{32}$`), and

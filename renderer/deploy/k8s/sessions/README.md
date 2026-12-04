@@ -26,9 +26,14 @@ metrics scraper's namespace and the resources.
 - **Probes:** readiness and liveness both on `/healthz` (8080), because `/healthz` never depends on the peers: it answers
   200 once Chrome is ready and the first peer round has ended (also without a result or with a failed name lookup), a
   lost peer never changes it, and it stays 200 while the pod drains.
-- **Rollout:** `maxSurge: 1`, `maxUnavailable: 0`; an old pod drains up to `RENDER_DRAIN_TIMEOUT_SECONDS` (600), so
-  `terminationGracePeriodSeconds` is 630. For a while up to 2 × replicas pods run (old ones draining, new ones serving);
-  who cannot carry that runs the same image as a StatefulSet or with a shorter drain.
+- **Rollout:** `maxSurge: 1`, `maxUnavailable: 0`; an old pod drains up to `RENDER_DRAIN_TIMEOUT_SECONDS` (600). For a
+  while up to 2 × replicas pods run (old ones draining, new ones serving); who cannot carry that runs the same image as
+  a StatefulSet or with a shorter drain.
+- **Ending a pod:** a `preStop` hook (`sleep 5`) runs before the SIGTERM: meanwhile the pod leaves the Service's
+  endpoints on every node, so no new request is routed to a pod that is just leaving (without it, scaling down lost a
+  request now and then). `terminationGracePeriodSeconds` = drain + 30 s + preStop = 635 (the grace period starts with
+  the hook). A pod ended right after its start (Chrome not ready yet) ends at once with exit code 0: it has nothing to
+  drain.
 - **Symptom:** every forwarded request answers `SESSION_GONE (podGone)` and the log shows `peer unreachable` → the
   NetworkPolicy or the peer token blocks 8081 between the pods. `app:agent-browser:check-renderer` names it as
   `the answering pod reaches x of y peers` (right after a pod started or ended this can show until the next round,

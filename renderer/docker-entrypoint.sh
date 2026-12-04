@@ -6,7 +6,22 @@
 # of the Xvfb that died with it. A new Xvfb then refuses the display ("server already active"), the old socket makes
 # the wait below pass, and Chrome loops on a display nobody serves. So both are removed before Xvfb starts, and node
 # only starts when this Xvfb runs and serves the display; otherwise the container exits and is restarted cleanly.
+#
+# Until node runs, this shell is PID 1, and PID 1 drops every signal it has no handler for: a SIGTERM during the wait
+# for the display would be lost, and node would start and take sessions until the grace period ends. So a trap ends the
+# container at once with 0 (nothing to drain yet) and stops Xvfb. sh runs a trap only after the current foreground
+# command, which here is at most `sleep 0.5`. `exec` drops the traps: from then on node handles the signals. node loads
+# lib/early-signals.mjs with --import, before it even reads server.mjs and its modules: a signal is then lost only in the
+# few milliseconds node needs to boot.
 set -eu
+stop_before_start() {
+  # $! is this Xvfb once it was started (the only background job), unset before
+  if [ -n "${!:-}" ]; then kill "$!" 2>/dev/null || true; fi
+  echo "{\"level\":\"info\",\"message\":\"stopped before the renderer started\",\"signal\":\"$1\"}"
+  exit 0
+}
+trap 'stop_before_start SIGTERM' TERM
+trap 'stop_before_start SIGINT' INT
 export DISPLAY="${DISPLAY:-:99}"
 RENDERER_TMP_DIR="${RENDERER_TMP_DIR:-/tmp}"
 DISPLAY_NUMBER="${DISPLAY#:}"
@@ -33,4 +48,4 @@ if [ "$DISPLAY_READY" != yes ] || ! kill -0 "$XVFB_PID" 2>/dev/null; then
   kill "$XVFB_PID" 2>/dev/null || true
   exit 1
 fi
-exec node /app/server.mjs "$@"
+exec node --import /app/lib/early-signals.mjs /app/server.mjs "$@"

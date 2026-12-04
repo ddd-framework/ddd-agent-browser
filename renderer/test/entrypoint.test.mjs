@@ -1,8 +1,9 @@
 // The container entrypoint: a lock file and a socket left in the emptyDir /tmp by an Xvfb that died with the
-// container (OOM restart) must not block the new Xvfb, and node never starts without a display.
+// container (OOM restart) must not block the new Xvfb, and node never starts without a display. A signal before node
+// runs ends the container at once with 0 (the shell is PID 1 then and would drop it without its trap).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -49,13 +50,53 @@ test('a stale lock and socket from a crashed Xvfb are removed, and node starts o
   });
   try {
     assert.equal(run.status, 0, run.stderr);
-    assert.match(run.stdout, /node started \/app\/server\.mjs/);
+    assert.match(run.stdout, /node started --import \/app\/lib\/early-signals\.mjs \/app\/server\.mjs/, 'the signal listeners load before the server');
     assert.notEqual(fs.readFileSync(path.join(run.tmpDirectory, '.X99-lock'), 'utf8').trim(), '4242', 'the lock is the new Xvfb\'s');
   } finally {
     spawnSync('sh', ['-c', `pkill -f "${run.tmpDirectory}" || true`]);
     run.cleanUp();
   }
 });
+
+for (const signal of ['SIGTERM', 'SIGINT']) {
+  test(`a ${signal} while the entrypoint waits for the display ends it at once with 0, stops Xvfb and never starts node`, async () => {
+    // own work directory, stand-ins on the PATH, everything killed by its PID: needs no root and no pkill
+    const workDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'renderer-entrypoint-signal-'));
+    const tmpDirectory = path.join(workDirectory, 'tmp');
+    const binDirectory = path.join(workDirectory, 'bin');
+    const xvfbPidFile = path.join(workDirectory, 'xvfb.pid');
+    const nodeMarker = path.join(workDirectory, 'node-started');
+    fs.mkdirSync(tmpDirectory);
+    fs.mkdirSync(binDirectory);
+    // an Xvfb that never serves the display: the entrypoint stays in its wait loop (at most 10 s)
+    fs.writeFileSync(path.join(binDirectory, 'Xvfb'), `#!/bin/sh\necho $$ > '${xvfbPidFile}'\nexec sleep 30\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(binDirectory, 'node'), `#!/bin/sh\n: > '${nodeMarker}'\n`, { mode: 0o755 });
+    const child = spawn('sh', [entrypointPath], {
+      env: { PATH: `${binDirectory}:/usr/bin:/bin`, RENDERER_TMP_DIR: tmpDirectory, DISPLAY: ':99' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    const exited = new Promise(resolve => child.once('exit', (code, signalCode) => resolve({ code, signalCode })));
+    let xvfbPid = null;
+    try {
+      await new Promise(resolve => setTimeout(resolve, 200));
+      xvfbPid = Number.parseInt(fs.readFileSync(xvfbPidFile, 'utf8'), 10);
+      const signalledAt = Date.now();
+      child.kill(signal);
+      const outcome = await Promise.race([exited, new Promise(resolve => setTimeout(() => resolve('still running'), 2000))]);
+      assert.deepEqual(outcome, { code: 0, signalCode: null }, `the entrypoint ends within 2 s with 0 (${Date.now() - signalledAt} ms)`);
+      assert.equal(fs.existsSync(nodeMarker), false, 'node never starts');
+      assert.match(stdout, new RegExp(`"message":"stopped before the renderer started","signal":"${signal}"`));
+      await new Promise(resolve => setTimeout(resolve, 100));
+      assert.throws(() => process.kill(xvfbPid, 0), { code: 'ESRCH' }, 'Xvfb is stopped');
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      if (xvfbPid) try { process.kill(xvfbPid, 'SIGKILL'); } catch { /* already gone */ }
+      fs.rmSync(workDirectory, { recursive: true, force: true });
+    }
+  });
+}
 
 test('an Xvfb that does not run stops the start: node never runs without a display', () => {
   const run = runEntrypoint('echo "cannot open display" >&2\nexit 1', tmpDirectory => {

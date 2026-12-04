@@ -2,8 +2,11 @@
 # another pod to that pod's peer port (8081); a create goes to a pod with room. Capacity: replicas × the cap per class.
 #
 # Rollout: maxSurge 1 / maxUnavailable 0 starts a new pod before an old one leaves. The old pod drains after SIGTERM
-# (keeps serving its open sessions, takes no new ones) for up to RENDER_DRAIN_TIMEOUT_SECONDS; the grace period is that
-# plus 30 s. During a rollout up to 2 × replicas pods run at once (old ones draining, new ones serving).
+# (keeps serving its open sessions, takes no new ones) for up to RENDER_DRAIN_TIMEOUT_SECONDS. Before the SIGTERM the
+# preStop hook waits 5 s, so the pod has left the Service's endpoints everywhere before it drains (no request routed to
+# a pod that is just leaving). The grace period covers both: drain + 30 s for closing + 5 s preStop. A pod ended right
+# after its start ends at once (nothing to drain). During a rollout up to 2 × replicas pods run at once (old ones
+# draining, new ones serving).
 #
 # Probes: readiness AND liveness on /healthz (8080). /healthz never depends on the peers: it answers 200 once Chrome is
 # ready and the first peer round has ended (also without a result or with a failed name lookup); a lost peer never
@@ -30,8 +33,9 @@ spec:
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
-      # RENDER_DRAIN_TIMEOUT_SECONDS (600) + 30 s for closing the sessions and Chrome
-      terminationGracePeriodSeconds: 630
+      # RENDER_DRAIN_TIMEOUT_SECONDS (600) + 30 s for closing the sessions and Chrome + 5 s preStop (the grace period
+      # starts with the preStop hook)
+      terminationGracePeriodSeconds: 635
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -86,6 +90,11 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
+          # the endpoints drop the pod while this runs; the SIGTERM (drain) follows it (sleep is in the image)
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", "5"]
           readinessProbe:
             httpGet:
               path: /healthz
