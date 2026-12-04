@@ -12,7 +12,7 @@
         </testsuite>
         <!-- integration: a run of its own on the throwaway databases of ddd-agents
              (vendor/mgamadeus/ddd-agents/tests/Integration/docker-compose.yml), on BOTH engines:
-             DDD_AGENTS_TEST_DRIVER=pdo_mysql|pdo_pgsql vendor/bin/phpunit -testsuite integration -->
+             DDD_AGENTS_TEST_DRIVER=pdo_mysql|pdo_pgsql, test suite "integration" (README › Tests) -->
         <testsuite name="integration">
             <directory>tests/Integration</directory>
         </testsuite>

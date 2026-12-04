@@ -21,7 +21,7 @@ application never renders or executes foreign content itself.
 
 ## Install
 
-1. `composer require mgamadeus/ddd-agent-browser` (with `mgamadeus/ddd-agents` ≥ 0.1.37 for the agent tools).
+1. `composer require mgamadeus/ddd-agent-browser` (with `mgamadeus/ddd-agents` ≥ 0.16.0 for the agent tools; older versions are a Composer `conflict`).
 2. Run the renderer (one deployment in role `stateless`, one in role `session` — or one in role `all`) and configure
    `config/app/AI/Browser/renderer.php` (`AI.Browser.renderer`; or the env variables it names):
    `AGENT_BROWSER_RENDERER_ENDPOINT`, `AGENT_BROWSER_RENDERER_SESSION_ENDPOINT`, `AGENT_BROWSER_RENDERER_TOKEN` (the
@@ -185,9 +185,16 @@ pages, sites and files into the host's file sink as download jobs (`BrowserDownl
   download). A resume (`getWebDownload` `action: resume`, the admin's `/resume`) starts a new background job of the
   same download.
 
-Host: the transport `agent_browser_downloads` with a consumer, ddd-agents' transport `ai_background_jobs` with its
-worker and the reaper (`app:agent:reap`) for the checks, the three tables (the schema diff drops the former column
-`BrowserDownloads.reportedAt`).
+- A resume of a job saved from the browser session (`saveWebPage` without an address) is refused once that session has
+  ended or shows another page; the answer says to save the page again. A job saved by address stays resumable.
+- The daily `app:agent-browser:purge-sessions` marks a RUNNING job whose worker chain is gone (no slice, no running
+  background job) STALLED once it is past `stallTimeoutSeconds`.
+
+Host: ddd-agents ≥ 0.16.0, the transport `agent_browser_downloads` with a consumer, ddd-agents' transport
+`ai_background_jobs` with its worker and the reaper cron (`app:agent:reap`) for the checks, the three tables. Upgrading
+from 0.7.x: the schema diff drops the former column `BrowserDownloads.reportedAt` — apply that drop only after the
+release is rolled out (the older code still maps it); a copied `config/app/AI/Browser/downloads.php` drops the key
+`inlineBudgetSeconds` (the window is ddd-agents' `AI.backgroundJobs.detachWindowSeconds`).
 
 ## Customising the renderer call
 
@@ -376,9 +383,20 @@ contract only grows: the renderer is deployed first, then the PHP release that r
 | Command | |
 |---|---|
 | `app:agent-browser:check-renderer [--format=json]` | the deploy check of both deployments (exit 1 on a problem) |
-| `app:agent-browser:purge-sessions [--dryRun]` | deletes sessions and their log after the retention time (500 per run) and the rows of ended download jobs (their files stay); stalled downloads are marked by the check of their background job, not here |
+| `app:agent-browser:purge-sessions [--dryRun]` | deletes sessions and their log after the retention time (500 per run) and the rows of ended download jobs (their files stay); a download with a running background job is marked STALLED by that job's check, one without a worker chain here (not with `--dryRun`) |
 
 The former names `app:browser:check-renderer` and `app:browser:purge-sessions` stay as aliases.
+
+## Tests
+
+`vendor/bin/phpunit` runs the default suite `unit` (no database). The database suite `integration`
+(`tests/Integration`) is a run of its own on the throwaway databases and test support of ddd-agents, on both engines:
+
+```bash
+docker compose -f vendor/mgamadeus/ddd-agents/tests/Integration/docker-compose.yml up -d --wait
+DDD_AGENTS_TEST_DRIVER=pdo_mysql vendor/bin/phpunit --testsuite integration
+DDD_AGENTS_TEST_DRIVER=pdo_pgsql vendor/bin/phpunit --testsuite integration
+```
 
 ## License
 

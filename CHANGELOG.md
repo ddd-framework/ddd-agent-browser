@@ -3,8 +3,8 @@
 ## Unreleased
 
 Breaking: a download job's lifecycle towards the conversation and its end report move to the background jobs of
-`mgamadeus/ddd-agents` (needs the ddd-agents release with `AgentBackgroundJob`; the Composer `conflict` on older
-ddd-agents is set at the release). The host applies the schema diff (column `BrowserDownloads.reportedAt` dropped,
+`mgamadeus/ddd-agents` (needs ddd-agents 0.16.0 with `AgentBackgroundJob`; Composer `conflict` with ddd-agents
+< 0.16.0). The host applies the schema diff (column `BrowserDownloads.reportedAt` dropped,
 only after the code that no longer maps it is rolled out) and runs ddd-agents' transport `ai_background_jobs` with its
 worker and the reaper cron.
 
@@ -79,8 +79,8 @@ worker and the reaper cron.
   `Reported to the agent` (context `browser-download`) leaves `i18n-keys.json`.
 - chore: `i18n/server-messages.json` rebuilt (`resumeJobByAdministrator()` throws the resume conflict too).
 - docs: skill `ddd-module-agent-browser-specialist` (rule 10, `references/web-downloads.md` › Background jobs of
-  ddd-agents), README › Web downloads, agent skill `Agent.Web.Downloads` (30 s, notification on stall and time limit,
-  stopped in a sub-agent).
+  ddd-agents), README › Web downloads and › Tests (`--testsuite integration`), agent skill `Agent.Web.Downloads` (30 s,
+  notification on stall and time limit, stopped in a sub-agent, resume refused for an ended session).
 - test: database suite `integration` (`tests/Integration`, a run of its own on ddd-agents' throwaway databases and test
   support, MariaDB and PostgreSQL): the conditional state writes, the save of a slice over a stop, the provider on the
   real background jobs (admission, start, end, one report), the check before a slice, the stall pass.

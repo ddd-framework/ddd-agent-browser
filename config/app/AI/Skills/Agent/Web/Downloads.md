@@ -24,9 +24,9 @@ the place of `web/<domain>` (pages, assets, logo, `site.json`).
 **Jobs.** Every call is a job. Done within 30 seconds: the answer has the result. Otherwise it names the job (`dl-…`)
 and runs on in the background ("Still running in the background as job #N"); you are notified in this conversation
 when it ends, also when it stalls or reaches its time limit. Do not poll: answer the operator, use `getWebDownload`
-when asked. A stopped or stalled job continues with `getWebDownload`, action `resume`. In a sub-agent a job that does
-not end within the call is stopped: say so. No page or size limit: `saveWebSite`
-without `maxPages` takes the whole site.
+when asked. A stopped or stalled job continues with `getWebDownload`, action `resume` (a page saved from the browser
+session whose session has ended cannot: save it again). In a sub-agent a job that does not end within the call is
+stopped: say so. No page or size limit: `saveWebSite` without `maxPages` takes the whole site.
 
 **Analyse afterwards.** The answer's paths are in the own drive: `readDocument` on `page.md` and `manifest.json`;
 `viewImages` with up to four paths from the manifest; counting, tables and comparisons over many files in the sandbox,
