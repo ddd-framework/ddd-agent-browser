@@ -25,7 +25,10 @@ application never renders or executes foreign content itself.
 2. Run the renderer (one deployment in role `stateless`, one in role `session` — or one in role `all`) and configure
    `config/app/AI/Browser/renderer.php` (`AI.Browser.renderer`; or the env variables it names):
    `AGENT_BROWSER_RENDERER_ENDPOINT`, `AGENT_BROWSER_RENDERER_SESSION_ENDPOINT`, `AGENT_BROWSER_RENDERER_TOKEN` (the
-   token of this application's caller class). A host that keeps other env names overrides the `*Env` keys in its own
+   token of this application's caller class), `AGENT_BROWSER_RENDERER_EXTRA_HEADERS` (a JSON object of headers for a
+   gateway in front of the renderer, e.g. `{"X-Gateway-Token": "…"}`; sent with every call — sessions, page
+   screenshots, file fetch, health probe — the package's own headers win; config key `extraHeaders`,
+   `BrowserRendererService::getExtraHeaders()`). A host that keeps other env names overrides the `*Env` keys in its own
    copy of the file.
 3. `php bin/console app:agent-browser:check-renderer` in the deploy: exit 1 when a deployment is unreachable, not ready,
    speaks an incompatible contract, or the sessions deployment serves no session routes.

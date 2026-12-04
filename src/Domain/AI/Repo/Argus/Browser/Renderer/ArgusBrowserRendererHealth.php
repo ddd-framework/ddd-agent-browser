@@ -20,13 +20,18 @@ class ArgusBrowserRendererHealth extends BrowserRendererHealth
 {
     use ArgusTrait;
 
+    /** @var array<string, string> Headers of a gateway in front of the renderer */
+    protected array $extraHeaders = [];
+
     /**
      * @param string $baseUrl absolute base URL of the deployment
      * @param int $timeoutSeconds
+     * @param array<string, string> $extraHeaders headers of a gateway in front of the renderer
      * @return void
      */
-    public function probe(string $baseUrl, int $timeoutSeconds): void
+    public function probe(string $baseUrl, int $timeoutSeconds, array $extraHeaders = []): void
     {
+        $this->extraHeaders = $extraHeaders;
         $argusSettings = $this->getArgusSettings();
         $argusSettings->argusLoad->loadEndpoint = 'GET:' . rtrim($baseUrl, '/') . BrowserRendererContract::ROUTE_HEALTH;
         $argusSettings->argusLoad->timeout = (float)$timeoutSeconds;
@@ -39,7 +44,11 @@ class ArgusBrowserRendererHealth extends BrowserRendererHealth
 
     protected function getLoadPayload(): ?array
     {
-        return [ArgusApiOperation::EXTERNAL_CALL => true];
+        $loadPayload = [ArgusApiOperation::EXTERNAL_CALL => true];
+        if ($this->extraHeaders !== []) {
+            $loadPayload['headers'] = $this->extraHeaders;
+        }
+        return $loadPayload;
     }
 
     public function handleLoadResponse(

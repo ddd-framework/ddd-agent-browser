@@ -27,16 +27,26 @@ class ArgusBrowserSessionAnswer extends BrowserSessionAnswer
 
     protected ?string $callerToken = null;
 
+    /** @var array<string, string> Headers of a gateway in front of the renderer; the package's own headers win */
+    protected array $extraHeaders = [];
+
     /**
      * Sends the request and waits for its answer; the outcome is on this instance afterwards.
      * @param BrowserSessionRequest $browserSessionRequest
      * @param string $sessionBaseUrl absolute base URL of the sessions deployment
      * @param string|null $callerToken the caller class's token
      * @param int $timeoutSeconds
+     * @param array<string, string> $extraHeaders headers of a gateway in front of the renderer
      * @return void
      */
-    public function call(BrowserSessionRequest $browserSessionRequest, string $sessionBaseUrl, ?string $callerToken, int $timeoutSeconds): void
-    {
+    public function call(
+        BrowserSessionRequest $browserSessionRequest,
+        string $sessionBaseUrl,
+        ?string $callerToken,
+        int $timeoutSeconds,
+        array $extraHeaders = []
+    ): void {
+        $this->extraHeaders = $extraHeaders;
         $this->browserSessionRequest = $browserSessionRequest;
         $this->callerToken = $callerToken;
         $this->action = $browserSessionRequest->action;
@@ -60,7 +70,7 @@ class ArgusBrowserSessionAnswer extends BrowserSessionAnswer
         }
         return [
             'body' => $this->browserSessionRequest?->toRendererBody() ?? [],
-            'headers' => $headers,
+            'headers' => $headers + $this->extraHeaders,
             // a call outside the application's services: no bearer token, no tracking or debug headers
             ArgusApiOperation::EXTERNAL_CALL => true,
         ];

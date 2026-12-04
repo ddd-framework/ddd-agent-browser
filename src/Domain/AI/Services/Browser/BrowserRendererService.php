@@ -68,6 +68,29 @@ class BrowserRendererService extends Service
     }
 
     /**
+     * The headers of a gateway in front of the renderer (`AI.Browser.renderer.extraHeaders`, replaced by the JSON object
+     * in the env variable `extraHeadersEnv` names), sent with every call. A name outside `[A-Za-z0-9-]` or a value that
+     * is no scalar is left out.
+     * @return array<string, string> header name => value
+     */
+    public function getExtraHeaders(): array
+    {
+        $extraHeadersEnv = Config::get('AI.Browser.renderer.extraHeadersEnv');
+        $extraHeadersEnvValue = is_string($extraHeadersEnv) && $extraHeadersEnv !== '' ? $this->readEnv($extraHeadersEnv) : '';
+        $extraHeadersSetting = $extraHeadersEnvValue !== ''
+            ? json_decode($extraHeadersEnvValue, true)
+            : Config::get('AI.Browser.renderer.extraHeaders');
+        $extraHeaders = [];
+        foreach (is_array($extraHeadersSetting) ? $extraHeadersSetting : [] as $headerName => $headerValue) {
+            if (!is_string($headerName) || preg_match('/^[A-Za-z0-9-]+$/', $headerName) !== 1 || !is_scalar($headerValue)) {
+                continue;
+            }
+            $extraHeaders[$headerName] = (string)$headerValue;
+        }
+        return $extraHeaders;
+    }
+
+    /**
      * Runs one session route. A navigation (or a tab opened with a URL) whose host is not public is answered as
      * `BLOCKED` without a call.
      * @param BrowserSessionRequest $browserSessionRequest
@@ -95,7 +118,8 @@ class BrowserRendererService extends Service
             $browserSessionRequest,
             $sessionBaseUrl,
             $this->getCallerToken(),
-            $this->findSessionActionTimeoutSeconds($browserSessionRequest)
+            $this->findSessionActionTimeoutSeconds($browserSessionRequest),
+            $this->getExtraHeaders()
         );
         return $argusBrowserSessionAnswer;
     }
@@ -200,6 +224,11 @@ class BrowserRendererService extends Service
         if ($callerToken !== null) {
             $requestHeaders[] = BrowserRendererContract::TOKEN_HEADER . ': ' . $callerToken;
         }
+        foreach ($this->getExtraHeaders() as $headerName => $headerValue) {
+            if (!in_array(strtolower($headerName), ['content-type', 'accept', strtolower(BrowserRendererContract::TOKEN_HEADER)], true)) {
+                $requestHeaders[] = $headerName . ': ' . $headerValue;
+            }
+        }
         $requestBody = ['url' => $url, 'offset' => $offset];
         if ($referer !== null && preg_match('~^https?://~i', $referer) === 1) {
             $requestBody['referer'] = mb_substr($referer, 0, 2048);
@@ -262,7 +291,11 @@ class BrowserRendererService extends Service
     public function probeHealth(string $baseUrl): BrowserRendererHealth
     {
         $argusBrowserRendererHealth = $this->createHealthProbe();
-        $argusBrowserRendererHealth->probe($baseUrl, max(2, (int)(Config::get('AI.Browser.renderer.healthTimeoutSeconds') ?? 10)));
+        $argusBrowserRendererHealth->probe(
+            $baseUrl,
+            max(2, (int)(Config::get('AI.Browser.renderer.healthTimeoutSeconds') ?? 10)),
+            $this->getExtraHeaders()
+        );
         return $argusBrowserRendererHealth;
     }
 
@@ -399,7 +432,8 @@ class BrowserRendererService extends Service
         $argusBrowserPageScreenshot->prepareCall(
             $this->getBaseUrl(),
             $this->getCallerToken(),
-            max(5, (int)(Config::get('AI.Browser.renderer.screenshotTimeoutSeconds') ?? static::DEFAULT_SCREENSHOT_TIMEOUT_SECONDS))
+            max(5, (int)(Config::get('AI.Browser.renderer.screenshotTimeoutSeconds') ?? static::DEFAULT_SCREENSHOT_TIMEOUT_SECONDS)),
+            $this->getExtraHeaders()
         );
         return $argusBrowserPageScreenshot;
     }

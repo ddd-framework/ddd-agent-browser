@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- feat: headers of a gateway in front of the renderer: `AI.Browser.renderer.extraHeaders` / env
+  `AGENT_BROWSER_RENDERER_EXTRA_HEADERS` (JSON object, e.g. `{"X-Gateway-Token": "…"}`), sent with every renderer call
+  (session actions, page screenshots, the streamed file fetch, the health probe); the package's own headers win on a
+  clash (`BrowserRendererService::getExtraHeaders()`). `ArgusBrowserSessionAnswer::call()`,
+  `ArgusBrowserRendererHealth::probe()` and `ArgusBrowserPageScreenshot::prepareCall()` take them as a new optional
+  last argument. An application that copied `config/app/AI/Browser/renderer.php` adds the keys `extraHeaders` and
+  `extraHeadersEnv` to its copy (a config file replaces the module's as a whole); a subclass that overrides
+  `buildRequestHeaders()` without calling the parent adds `$this->extraHeaders` itself.
+
 ## 0.7.3
 
 - fix: a worker slice reads and writes the job's own rows without row rights and acts as the job's operator; the

@@ -85,17 +85,22 @@ class ArgusBrowserPageScreenshot extends BrowserPageScreenshot
 
     protected ?string $callerToken = null;
 
+    /** @var array<string, string> Headers of a gateway in front of the renderer; the package's own headers win */
+    protected array $extraHeaders = [];
+
     /**
      * Points this loader at its endpoint: {@see buildLoadEndpoint()} becomes the load endpoint, `$timeoutSeconds`
      * the time PHP waits. A refused or timed-out call answers null instead of throwing out of the load.
      * @param string|null $baseUrl absolute base URL of the stateless deployment; null = the configured one
      * @param string|null $callerToken the caller class's token
      * @param int $timeoutSeconds how long PHP waits for the answer
+     * @param array<string, string> $extraHeaders headers of a gateway in front of the renderer
      * @return void
      */
-    public function prepareCall(?string $baseUrl, ?string $callerToken, int $timeoutSeconds): void
+    public function prepareCall(?string $baseUrl, ?string $callerToken, int $timeoutSeconds, array $extraHeaders = []): void
     {
         $this->baseUrl = $baseUrl;
+        $this->extraHeaders = $extraHeaders;
         $this->callerToken = $callerToken;
         $argusSettings = $this->getArgusSettings();
         $this->applyPackageCacheSettingsUnlessDeclared();
@@ -157,7 +162,8 @@ class ArgusBrowserPageScreenshot extends BrowserPageScreenshot
     }
 
     /**
-     * Hook: the request headers. Default: JSON and the caller token as {@see BrowserRendererContract::TOKEN_HEADER}.
+     * Hook: the request headers. Default: JSON, the caller token as {@see BrowserRendererContract::TOKEN_HEADER} and the
+     * gateway headers ({@see $extraHeaders}, `AI.Browser.renderer.extraHeaders`; the package's own headers win).
      * @return array<string, string>
      */
     protected function buildRequestHeaders(): array
@@ -166,7 +172,7 @@ class ArgusBrowserPageScreenshot extends BrowserPageScreenshot
         if ($this->callerToken !== null && $this->callerToken !== '') {
             $headers[BrowserRendererContract::TOKEN_HEADER] = $this->callerToken;
         }
-        return $headers;
+        return $headers + $this->extraHeaders;
     }
 
     /**

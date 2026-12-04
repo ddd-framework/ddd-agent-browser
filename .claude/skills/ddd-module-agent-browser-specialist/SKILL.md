@@ -33,7 +33,7 @@ it). Classes and tables keep the `Browser` prefix.
 | npm (`web/`) | `@mgamadeus/ddd-agent-browser` (same version): `createBrowserApi`, `./screen` `BrowserSessionsScreen`, `BrowserSessionDetailScreen` (conversation links through `AdminUiProvider.linkComponent` or the `linkComponent` prop), `BrowserRendererCard`, `BrowserConversationLink`, `useCloseBrowserSession`, `BrowserDownloadsScreen`, `BrowserDownloadDetailScreen`, `useBrowserDownloadActions`; texts in `i18n/server-messages.json`; peers ddd-admin-ui ≥ 0.7.0 |
 | Console | `app:agent-browser:check-renderer`, `app:agent-browser:purge-sessions` (also marks stalled download jobs and deletes ended ones; aliases `app:browser:*`) |
 | Renderer image | `ghcr.io/ddd-framework/ddd-agent-browser-renderer:<version>` (`renderer/`, contract `BrowserRendererContract::CONTRACT_VERSION`, 0.7.0); `/healthz` names `features` (`pageCapture`: the `capture` analysis and the `files` action; `fileFetch`: the streamed `POST /browser/fetch` with an `offset`); the entrypoint clears a stale Xvfb lock, Chrome runs without the back-forward cache |
-| Config / env | `config/app/AI/Browser/` (`AI.Browser.*`); env `AGENT_BROWSER_RENDERER_ENDPOINT`, `…_SESSION_ENDPOINT`, `…_TOKEN` |
+| Config / env | `config/app/AI/Browser/` (`AI.Browser.*`); env `AGENT_BROWSER_RENDERER_ENDPOINT`, `…_SESSION_ENDPOINT`, `…_TOKEN`, `…_EXTRA_HEADERS` (JSON object: gateway headers on every renderer call, `BrowserRendererService::getExtraHeaders()`; a subclass overriding `buildRequestHeaders()` keeps `+ $this->extraHeaders`) |
 
 ## Rules
 
