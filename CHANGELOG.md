@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.1
 
 Host duty for multi-pod session deployments: add the `preStop` sleep (5 s) and raise `terminationGracePeriodSeconds`
 to drain + 30 + 5 (635 with the default drain), as in `renderer/deploy/k8s/sessions/deployment.yaml`.
