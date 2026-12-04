@@ -84,9 +84,6 @@ class DBBrowserDownloadModel extends DoctrineModel
 	#[ORM\Column(type: 'datetime')]
 	public ?DateTime $finishedAt;
 
-	#[ORM\Column(type: 'datetime')]
-	public ?DateTime $reportedAt;
-
 	#[ORM\Id]
 	#[ORM\GeneratedValue]
 	#[ORM\Column(type: 'integer')]
