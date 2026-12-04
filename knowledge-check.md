@@ -1,62 +1,104 @@
-# Knowledge check 0.8.0
+# Knowledge check 0.9.0
 
-Version: 0.8.0
-Since: v0.7.4
+Version: 0.9.0
+Since: v0.8.0
 
 ## Changelog entries
 
-- feat: each run section of a download job in the worker is a background job of the conversation (`AgentBackgroundJob`, kind `browser.download`, reference = the id of the `BrowserDownload`; a resume is a new background job of the same download). New `BrowserDownloadBackgroundJobProviderService` (provider: `readState()` marks a download without progress STALLED, `collectOutcome()` = `BrowserDownloadReportsService::buildReportText()` with the folder as `fullResultLocation`, `cancel()` = the stop hook, `describeLive()` = `pages 12 of 40, files 88 of 310`, and at the end the end state with the final counts, `done: pages 40 of 40, files 304 of 310`, `buildEndNote()`) and `BrowserDownloadBackgroundJobsService` (detach after the tool's window, start on resume, end, the agent's and the admin's stop). `BrowserDownload` keeps the data of the download and its resumable states STOPPED and STALLED. — skill `ddd-module-agent-browser-specialist`: SKILL.md › Pieces (Downloads row) and rule 10, `references/web-downloads.md` › Job model and › Background jobs of ddd-agents (moment table, provider); README › Web downloads.
-- feat: a tool call works on its job only for ddd-agents' detach window, shared by the calls of one model step (`AgentBackgroundJobsService::findDetachWindowSecondsOfCall()`: what the calls before it in the same step left of `AI.backgroundJobs.detachWindowSeconds`, 30 s, at least 3 s; before 40 s of its own). Work left: `decideAdmission(…, 'browser.download', detachesRunningCall: true)`, `startJob()`, only then the worker run is queued. Refused (a sub-agent, a synchronous drive, no stored conversation, too many jobs) or the turn stopped meanwhile: no worker run, the download stays STOPPED with the reason `not moved to the background: …`, the answer says it is resumable. The answer of a detached job carries ddd-agents' sentence ("Still running in the background as job #N …"). — `references/web-downloads.md` › Job model (detach window) and › Background jobs (refusal rows), › Traps (sub-agent / synchronous drive); README › Web downloads; agent skill `Agent.Web.Downloads` › Jobs (30 seconds, the background sentence, stopped in a sub-agent).
-- feat: exactly one end notification, written by ddd-agents: DONE ends the background job SUCCEEDED, FAILED (four failed slices, operator gone) FAILED, both wake the conversation. STALLED is notified too (as FAILED, it wakes), with the sentence how to resume; after `AI.backgroundJobs.maxRunSeconds` the background job ends TIMED_OUT and the download is STOPPED (resumable); the admin's stop (`BrowserDownloadsAdminService::stopDownload()`) ends it CANCELLED and notifies without waking (the reason stays "stopped by an administrator"); the agent's `getWebDownload stop` ends it CANCELLED without a notification (the answer says it). Both stops stamp the background job before the download is STOPPED, so a check in between cannot end it with a notification of its own. The end report is facts only ("Download dl-7 (…): stalled. …", plus `BrowserDownloadReportsService::RESUME_SENTENCE` for a stopped or stalled job); its reason is a marked passage (`BrowserDownloadReportsService::REASON_SOURCE`: a failed worker run quotes its error message, which can carry texts of the site). — `references/web-downloads.md` › Background jobs (DONE / FAILED / stalled / TIMED_OUT / stops rows), › Admin routes (stop notifies without waking), › Tools (`getWebDownload stop` without notification); README › Web downloads; agent skill › Jobs. `RESUME_SENTENCE` / `REASON_SOURCE` are answer texts (CHANGELOG only).
-- feat: stop hook. A stop, run cancel or deletion of the conversation stamps the background job; ddd-agents then calls the provider's `cancel()`, which stops the download (`BrowserDownloadsService::stopJob()` with the reason of the stop). A late stop hook of an older run section does not stop a download that a resume gave a newer job. — `references/web-downloads.md` › Background jobs (last row: stamp → provider `cancel()`); README › Web downloads › Stops.
-- fix: a running slice never writes over a stop. The state of a job (`state`, `reason`, `finishedAt`) changes only by conditional UPDATEs (new `BrowserDownloadsService::changeJobState()`, DQL for MariaDB and PostgreSQL); `saveJob()` of a stored row writes every other column (`WORK_COLUMNS`) and the reason only while the row is RUNNING. `stopJob()`, `finishJob()`, `abortJob()` and `resumeJob()` go through it; a slice whose end loses keeps the stored state. — SKILL.md rule 10; `references/web-downloads.md` › Job model (conditional UPDATEs, `WORK_COLUMNS`, a losing `finishJob()`).
-- feat: the stall check runs with the background job's check (every 30 s at the latest) instead of once a day in `app:agent-browser:purge-sessions` (new `BrowserDownloadsService::markJobStalledIfWithoutProgress()`, conditional on `lastProgressAt`). — `references/web-downloads.md` › Job model (Stalled), › Worker (killed worker), › Configuration (`stallTimeoutSeconds` read by the check); README › Console row.
-- fix: the answers of `saveWebFile`, `saveWebPage` and `saveWebSite` say where the paths are (`BrowserDownloadAnswersService::PATHS_SENTENCE`: in the own drive, as they are for `readDocument` and `viewImages`, `/workspace/<path>` in the shell, whose start folder is `work/<conversation>/`, where a bare path is not found); the skill `Agent.Web.Downloads` says the same. — agent skill `Agent.Web.Downloads` › Analyse afterwards (own drive, `/workspace/<path>`, start folder). `PATHS_SENTENCE` is an answer text (CHANGELOG only).
-- fix: `getWebDownload` `resume` (and the admin's resume, 409) of a job saved from the conversation's browser session whose session has ended or shows another page is refused with what to do instead (`BrowserDownloadsService::findResumeRefusal()`, `SESSION_ENDED_RESUME_REFUSAL`: save the page again with `saveWebPage`); a resume there made every open page fail. A job saved by address stays resumable without a session (it opens its own). — `references/web-downloads.md` › Tools (`getWebDownload` row: `findResumeRefusal()`, `SESSION_ENDED_RESUME_REFUSAL`) and › Troubleshooting (this pass); README › Web downloads (this pass); agent skill › Jobs (this pass).
-- feat: new `BrowserDownloadsService::stopJobByAdministrator()`, `resumeJobByAdministrator()` (409 also when ddd-agents refuses the new background job; the download stays STOPPED with the refusal), `endBackgroundJob()`, `ensureBackgroundJob()` (before each worker slice: a job whose background job ended is stopped; a job without one gets one), constants `STOPPED_BY_OPERATOR_REASON`, `STOPPED_BY_ADMINISTRATOR_REASON`, `STALLED_REASON_FORMAT`. `hasEndedBackgroundJob()` asks ddd-agents' `AgentBackgroundJobsService::hasJobOfReference()`. — `references/web-downloads.md` › Job model (service method list), › Background jobs (admin resume / stop rows, `ensureBackgroundJob()` before a slice), › Admin routes (409 on refusal). The reason constants are texts (CHANGELOG only).
-- change: `BrowserDownloadsService::resumeJob()` answers `bool` (whether it resumed) instead of the job; `stopJob()` takes an optional reason. The answers name a stopped or stalled job as resumable (`BrowserDownloadAnswersService::buildStoppedLines()`, `RUNNING_SENTENCE`; the build methods take an optional background job sentence). — signature change of a service method; upgrade note in CHANGELOG.md only (no caller outside the package documented).
-- removed: `BrowserDownload::$reportedAt` (column `reportedAt`), `BrowserDownloadsService::reportEndToConversation()`, `BrowserDownloadsService::markStalledJobs()`, `BrowserDownloadReportsService::reportEnd()`, the config key `AI.Browser.downloads.inlineBudgetSeconds`. The signal source `BrowserConversationSignalSource::BROWSER_DOWNLOAD_ENDED` is no longer written; the case stays so that stored signal rows stay readable. — `references/web-downloads.md` › Job model (`reportedAt` no longer mapped, `BROWSER_DOWNLOAD_ENDED` not written), › Configuration (`inlineBudgetSeconds` gone), › Host checklist 4 (drop after rollout, copied config drops the key; this pass); README › Web downloads › Host (this pass).
-- Stored rows: `BrowserDownloads.reportedAt` is no longer read; drop the column with the schema diff after the code is rolled out. A RUNNING download started before this change gets its background job at its next worker slice (`startJobOfConversation()`); ended downloads stay as they are. A RUNNING row whose worker chain is gone (no slice comes; no unreported background job) is marked STALLED by the daily purge run once it is past `stallTimeoutSeconds` (`BrowserDownloadsService::markStalledJobsWithoutWorker()`, at most 200 per run): a download that never had a background job and whose conversation still exists is reported once (a background job is started on the conversation first and ended FAILED at once, `BrowserDownloadBackgroundJobsService::markStalledDownloadWithoutBackgroundJob()`; if that start fails, the download stays RUNNING for the next pass); without a conversation, with a deleted one or after a reported job it stays STALLED without a report. Without ddd-agents the same pass marks stalls. — `references/web-downloads.md` › Background jobs › Rows from before the move (rewritten by this pass), › Job model (Stalled: purge marks rows without a worker chain), › Host checklist 4 and 7, › Troubleshooting; README › Web downloads and › Console (this pass).
-- change (web): the download detail screen no longer shows the row "Reported to the agent" and the type `BrowserDownload` drops `reportedAt` (the end report is the background job's of ddd-agents). The text key `Reported to the agent` (context `browser-download`) leaves `i18n-keys.json`. — no standing knowledge needed (a removed row and field); `web/` README never named it. CHANGELOG.md only.
-- chore: `i18n/server-messages.json` rebuilt (`resumeJobByAdministrator()` throws the resume conflict too). — generated file; CHANGELOG.md only.
-- docs: skill `ddd-module-agent-browser-specialist` (rule 10, `references/web-downloads.md` › Background jobs of ddd-agents), README › Web downloads, agent skill `Agent.Web.Downloads` (30 s, notification on stall and time limit, stopped in a sub-agent). — the knowledge itself.
-- test: database suite `integration` (`tests/Integration`, a run of its own on ddd-agents' throwaway databases and test support, MariaDB and PostgreSQL): the conditional state writes, the save of a slice over a stop, the provider on the real background jobs (admission, start, end, one report), the check before a slice, the stall pass. `BrowserDownloadBackgroundJobTest` with ddd-agents' background jobs in memory (`tests/Fakes/Downloads/BackgroundJobs/`; the jobs' fake keeps the stored state apart from the objects). — README › Tests (new, this pass: default suite `unit`, `--testsuite integration` with `DDD_AGENTS_TEST_DRIVER`); `phpunit.xml.dist` comment.
+- Breaking (head of the entry): the renderer's `sessionKey` has the form `<incarnation>.<secret>`
+  (`^[0-9a-f]{16}\.[0-9a-f]{32}$`), a key of the old form answers `SESSION_GONE`; PHP keeps the key as opaque text.
+  Host duties: renderer image before the PHP release, the first multi-pod rollout replaces the old deployment,
+  `RENDER_PEER_SERVICE` = the headless Service, `RENDER_PEER_TOKEN` required in peer mode (a new value = replace all
+  pods) plus a NetworkPolicy on 8081, the same caller tokens on every pod, `terminationGracePeriodSeconds` ≥
+  `RENDER_DRAIN_TIMEOUT_SECONDS` + 30, the cap per pod. — `renderer/README.md` › "Several session pods" › Host duties
+  and › Environment; README › "Renderer contract" (key form, opaque in PHP); SKILL.md › Host checklist and › Pieces
+  (Renderer image).
+- feat(renderer): sessions over N pods without an external store — the key names the holding pod, any pod forwards to
+  that pod's peer port (`RENDER_PEER_PORT`, 8081, there answered locally only), a create goes to the pod with the most
+  room (`429` with `Retry-After: 60` when every pod is full), `SESSION_GONE` `cause: podGone`, `502` / `504` (240 s), a
+  non-fitting key of up to 64 characters is `SESSION_GONE (unknown)`, the peer table (DNS of the headless Service plus
+  self-registration on `GET /peer/state`, at most 64 entries, rounds every 10 s, the first at most about 2 s, the
+  one-second rediscovery gap waited out), the next candidate also on a connection that breaks before the answer
+  headers. — `renderer/README.md` › "Several session pods" (peer mode, two listeners, peer table, routing, forwarding
+  faults, placement), › Sessions; README › "Renderer contract"; SKILL.md › Symptom → where (podGone row) and the reason
+  table (`SESSION_GONE`, 429, 502 / 504).
+- feat(renderer): drain on SIGTERM in peer mode (`lib/peer/drain.mjs`, `createDrain()`) — open sessions keep working,
+  creates go elsewhere, close when empty or after `RENDER_DRAIN_TIMEOUT_SECONDS` (600), a second signal closes at once;
+  a single pod closes at once. — `renderer/README.md` › "Several session pods" › Drain (module and function named by
+  this pass); `renderer/deploy/k8s/sessions/README.md` and `deployment.yaml` (grace period 630).
+- feat(renderer): `/healthz` of the session roles adds `pod {incarnation}`, `caps`, `draining`, `peerService`, in peer
+  mode `peers {seen, reachable, checkedAt}` (200 after the first peer round, then independent of peers, 200 while
+  draining); `GET /metrics` on the peer port (`lib/metrics.mjs`, `createMetrics()`, eight series, `timeout` for a
+  silent placement, `count(name, labels, 0)` declares fixed-label series); `X-Render-Incarnation` on the peer port. —
+  `renderer/README.md` › "Common contract" (`/healthz` row) and › "Several session pods" (`GET /metrics`, two
+  listeners; `createMetrics()` named by this pass); README › "Renderer contract" › Health.
+- feat(renderer): `RENDER_SESSION_IDLE_SECONDS` (300, at least 30, `max(idle, 900)` with a waiting release),
+  `RENDER_SESSION_MAX_SECONDS` (1800, at least the idle time), a bad value stops the start, `limits` carry the values in
+  force. — `renderer/README.md` › Environment and › Sessions (Limits); README › "Renderer contract" (Deadlines).
+- feat: `BrowserSessionAnswer::isBusy()` (HTTP 429 or `BUSY`); `BrowserDownloadWorkService::capturePage()` keeps the
+  page PENDING on a 429 and the slice waits `AI.Browser.downloads.busyRetrySeconds`. — `references/web-downloads.md` ›
+  Worker and › Configuration (`busyRetrySeconds` 30); SKILL.md reason table (HTTP 429); README › "Renderer contract".
+- feat: `BrowserRendererHealth::$podIncarnation`, `$isDraining`, `$peersSeen`, `$peersReachable` (read tolerantly by
+  `ArgusBrowserRendererHealth`) and `missesPeers()`; `BrowserRendererService::checkDeployment()` reports `the answering
+  pod reaches x of y peers (…)`; `app:agent-browser:check-renderer` names the answering pod
+  (`BrowserCheckRenderer::buildPodLine()`) and adds the four fields to its JSON rows. — README › "Renderer contract" ›
+  Health and › Console (`buildPodLine()` and the JSON fields named by this pass); SKILL.md › Pieces (Renderer image)
+  and › Symptom → where.
+- feat: `BrowserSessionAnswer::isForwardingFailure()` (HTTP 502 or 504); `capturePage()` treats it like a transport
+  failure on the navigation and the capture (page PENDING, the job waits, bounded by `stallTimeoutSeconds`). —
+  `references/web-downloads.md` › Worker (reason prefix `waiting for the renderer, it is not reachable:`); SKILL.md
+  reason table (HTTP 502 / 504); README › "Renderer contract".
+- docs: example manifests `renderer/deploy/k8s/sessions/` (Deployment with 3 replicas, rolling update with drain,
+  ClusterIP and headless Service, PodDisruptionBudget, NetworkPolicy) with README and acceptance run. — the knowledge
+  itself; linked from `renderer/README.md` › "Several session pods" and SKILL.md › Pieces.
+- test(renderer): unit tests (`test/drain.test.mjs`, `test/metrics.test.mjs`, `test/peer.test.mjs`), container test with
+  three pods (`test/integration/peers.test.mjs`), cluster acceptance (`test/cluster/acceptance.mjs`,
+  `RENDER_ACCEPTANCE_TOKEN`); PHP `BrowserRendererPodsTest`, the 429 / 502 / 504 cases of `BrowserDownloadJobTest`. —
+  `renderer/README.md` › Tests; `renderer/deploy/k8s/sessions/README.md` › Acceptance. PHP tests: CHANGELOG.md only.
 
 ## New symbols
 
+No new PHP class, interface or trait since v0.8.0 (the tool counts 0 new symbols). New public members of existing
+classes, all named by the standing knowledge:
+
 | Symbol | Declared in | Knowledge |
 |---|---|---|
-| `BrowserDownloadBackgroundJobProviderService` | src/Domain/AI/Services/Browser/Agents/BackgroundJobs/BrowserDownloadBackgroundJobProviderService.php | .claude/skills/ddd-module-agent-browser-specialist/SKILL.md |
-| `BrowserDownloadBackgroundJobsService` | src/Domain/AI/Services/Browser/Agents/BackgroundJobs/BrowserDownloadBackgroundJobsService.php | .claude/skills/ddd-module-agent-browser-specialist/SKILL.md |
+| `BrowserSessionAnswer::isBusy()` | src/Domain/AI/Entities/Browser/Sessions/BrowserSessionAnswer.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-downloads.md, SKILL.md, README.md |
+| `BrowserSessionAnswer::isForwardingFailure()` | src/Domain/AI/Entities/Browser/Sessions/BrowserSessionAnswer.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-downloads.md, SKILL.md, README.md |
+| `BrowserRendererHealth::$podIncarnation`, `$isDraining`, `$peersSeen`, `$peersReachable` | src/Domain/AI/Entities/Browser/Renderer/BrowserRendererHealth.php | .claude/skills/ddd-module-agent-browser-specialist/SKILL.md, README.md |
+| `BrowserRendererHealth::missesPeers()` | src/Domain/AI/Entities/Browser/Renderer/BrowserRendererHealth.php | .claude/skills/ddd-module-agent-browser-specialist/SKILL.md, README.md |
+| `BrowserCheckRenderer::buildPodLine()` | src/Symfony/Commands/Browser/BrowserCheckRenderer.php | README.md › Console |
+| `createDrain()` (renderer, JS) | renderer/lib/peer/drain.mjs | renderer/README.md |
+| `createMetrics()` (renderer, JS) | renderer/lib/metrics.mjs | renderer/README.md |
 
 ## Knowledge pass (a fresh session, not the one that built the change)
 
-- Checked by: a fresh session that did not build the change; read `git diff v0.7.4..HEAD` (the two new services,
-  `BrowserDownloadsService`, `BrowserPurgeSessions`, `downloads.php`, `phpunit.xml.dist`, `composer.json`) and checked
-  the CHANGELOG, README, SKILL.md, `references/web-downloads.md` and `Agent.Web.Downloads` against it.
-- Skills new or updated, their `description` triggers: no new skill. `ddd-module-agent-browser-specialist` description
-  already names "background jobs browser.download" and "STALLED, STOPPED or FAILED" (1007 chars, no `#`). SKILL.md ›
-  Host checklist gained ddd-agents ≥ 0.16, `ai_background_jobs` with worker, reaper cron `app:agent:reap`, the
-  `reportedAt` drop only after rollout (this pass).
-- References and READMEs updated: `references/web-downloads.md` (by the builder; this pass: `getWebDownload` resume
-  refusal, purge marks RUNNING jobs without a worker chain, Rows from before the move, Host checklist item 1 ddd-agents
-  0.16 and item 4 drop-after-rollout + removed config key, two Troubleshooting rows); README › Install step 1
-  (ddd-agents ≥ 0.16.0), › Web downloads (resume refusal, purge stall pass, host duties), › Console row, new › Tests;
-  agent skill `Agent.Web.Downloads` › Jobs (resume refused for an ended session). `renderer/README.md` and
-  `web/README.md` need no change (no renderer change; the web change only removes a row).
-- Stale knowledge removed: README Install named ddd-agents ≥ 0.1.37 (conflict is now < 0.16.0); README › Console and
-  the reference said the purge no longer marks stalls and that a RUNNING row from before the move is never marked
-  STALLED ("stop it in the admin") — the code's `markStalledJobsWithoutWorker()` does mark it; the reference said the
-  schema diff drops `reportedAt` without the rollout order; the CHANGELOG said the Composer `conflict` is "set at the
-  release" although `composer.json` already has `<0.16.0`. `phpunit.xml.dist` comment named `-testsuite` (now worded
-  without a double dash, which an XML comment may not hold). No mention left of `inlineBudgetSeconds` (except as
-  "gone"), `reportEndToConversation()`, `reportEnd()`, `markStalledJobs()` or "Reported to the agent".
+- Checked by: a fresh session that did not build the change; read `git diff v0.8.0..HEAD` (the PHP changes in
+  `BrowserSessionAnswer`, `BrowserRendererHealth`, `ArgusBrowserRendererHealth`, `BrowserRendererService`,
+  `BrowserDownloadWorkService`, `BrowserCheckRenderer`; the renderer's `server.mjs`, `lib/peer/*`, `lib/metrics.mjs`,
+  `lib/session/manager.mjs`; the manifests in `renderer/deploy/k8s/sessions/`) and checked the CHANGELOG, README,
+  `renderer/README.md`, `renderer/deploy/k8s/sessions/README.md`, SKILL.md and `references/web-downloads.md` against it.
+  Spot-checked in code: the key pattern and the 64-character limit, connect 2 s / idle 240 s, rounds 10 s, first round
+  2 s, at most 64 peers, `Retry-After: 60`, drain 600 s, idle minimum 30 s / 900 s with a waiting release, the eight
+  metric names and the result labels, `X-Render-Incarnation`, the env variables of the code against the Environment
+  table, the manifests (3 replicas, maxSurge 1 / maxUnavailable 0, grace 630, headless Service with
+  `publishNotReadyAddresses`, NetworkPolicy on 8081).
+- Skills new or updated, their `description` triggers: no new skill. SKILL.md (by the builder): Pieces › Renderer image,
+  the reason table (`podGone`, 429, 502 / 504), Host checklist (several session pods), Symptom → where (podGone row).
+  The description is unchanged.
+- References and READMEs updated: by the builder `references/web-downloads.md` › Worker, README › "Renderer contract",
+  `renderer/README.md` (Environment, Sessions, "Several session pods", Tests), the new
+  `renderer/deploy/k8s/sessions/README.md`. This pass: README › Console (`BrowserCheckRenderer::buildPodLine()`, the
+  four JSON fields), `renderer/README.md` › Drain (`lib/peer/drain.mjs`, `createDrain()`) and › `GET /metrics`
+  (`createMetrics()`). `web/README.md` needs no change (no web change).
+- Stale knowledge removed: none found; the session key described as "random 32 hex" in README › "Renderer contract"
+  was already replaced by the builder; SKILL.md › Pieces no longer pins the contract to 0.7.0.
 - Findings of this pass: none in code. Docs gaps listed above, all fixed before the tag.
 - Trigger questions (1–2 per feature, a fresh session picks the right skill):
-  1. "After upgrading the browser module, `saveWebSite` jobs answer with a job id but the conversation is never told
-     when they end — what is missing?" → `ddd-module-agent-browser-specialist` (description: "background jobs
-     browser.download", "a download job is stuck"); `references/web-downloads.md` › Host checklist 8 (transport
-     `ai_background_jobs`, its worker, `app:agent:reap`) and › Troubleshooting.
-  2. "The schema diff wants to drop `BrowserDownloads.reportedAt` — can I apply it now?" → same skill (description:
-     "installing the module"); SKILL.md › Host checklist, reference › Host checklist 4: only after the release is
-     rolled out.
+  1. "After scaling the browser renderer's session deployment to three pods, half of the browser tool calls answer
+     `SESSION_GONE` with cause `podGone` — what is wrong?" → `ddd-module-agent-browser-specialist` (description:
+     renderer, sessions); SKILL.md › Symptom → where (peer token, NetworkPolicy on 8081, headless Service) and
+     `renderer/README.md` › "Several session pods" › Host duties.
+  2. "`app:agent-browser:check-renderer` says `the answering pod reaches 1 of 2 peers` — is the deploy broken?" → same
+     skill; README › "Renderer contract" › Health (`missesPeers()`, a pod that is starting) and › Console (a second run
+     may show another pod).

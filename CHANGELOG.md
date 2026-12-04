@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0
 
 Breaking: the renderer's `sessionKey` has a new form, `<incarnation>.<secret>` (`^[0-9a-f]{16}\.[0-9a-f]{32}$`), and
 the session role runs over several pods behind one Service. Sessions open at the update end with it (a key of the old
