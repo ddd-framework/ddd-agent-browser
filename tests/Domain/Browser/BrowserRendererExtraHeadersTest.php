@@ -41,10 +41,11 @@ class BrowserRendererExtraHeadersTest extends TestCase
         $headers = (new PayloadExposingBrowserSessionAnswer())->findHeadersOfPayload(
             BrowserSessionRequest::forAction(BrowserRendererContract::SESSION_ACTION_NAVIGATE),
             'caller-token',
-            ['X-Gateway-Token' => 'gateway-secret', BrowserRendererContract::TOKEN_HEADER => 'overridden']
+            ['X-Gateway-Token' => 'gateway-secret', 'x-render-token' => 'overridden']
         );
         self::assertSame('gateway-secret', $headers['X-Gateway-Token']);
         self::assertSame('caller-token', $headers[BrowserRendererContract::TOKEN_HEADER]);
+        self::assertArrayNotHasKey('x-render-token', $headers);
     }
 
     public function testThePageScreenshotCallSendsTheGatewayHeaders(): void

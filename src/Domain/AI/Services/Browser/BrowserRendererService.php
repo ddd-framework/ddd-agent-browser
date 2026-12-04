@@ -91,6 +91,24 @@ class BrowserRendererService extends Service
     }
 
     /**
+     * The package's own headers of a call plus the gateway headers; a gateway header whose name (in any case) is one
+     * of the own headers is left out.
+     * @param array<string, string> $ownHeaders
+     * @param array<string, string> $extraHeaders
+     * @return array<string, string>
+     */
+    public static function addExtraHeaders(array $ownHeaders, array $extraHeaders): array
+    {
+        $ownHeaderNames = array_map('strtolower', array_keys($ownHeaders));
+        foreach ($extraHeaders as $headerName => $headerValue) {
+            if (!in_array(strtolower((string)$headerName), $ownHeaderNames, true)) {
+                $ownHeaders[$headerName] = $headerValue;
+            }
+        }
+        return $ownHeaders;
+    }
+
+    /**
      * Runs one session route. A navigation (or a tab opened with a URL) whose host is not public is answered as
      * `BLOCKED` without a call.
      * @param BrowserSessionRequest $browserSessionRequest

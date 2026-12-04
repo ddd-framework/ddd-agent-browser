@@ -172,7 +172,7 @@ class ArgusBrowserPageScreenshot extends BrowserPageScreenshot
         if ($this->callerToken !== null && $this->callerToken !== '') {
             $headers[BrowserRendererContract::TOKEN_HEADER] = $this->callerToken;
         }
-        return $headers + $this->extraHeaders;
+        return BrowserRendererService::addExtraHeaders($headers, $this->extraHeaders);
     }
 
     /**

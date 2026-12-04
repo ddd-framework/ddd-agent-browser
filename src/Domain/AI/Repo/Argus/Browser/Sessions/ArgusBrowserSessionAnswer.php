@@ -11,6 +11,7 @@ use DDD\Domain\Base\Repo\Argus\Utils\ArgusCache;
 use DDD\Domain\AI\Entities\Browser\Renderer\BrowserRendererContract;
 use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSessionAnswer;
 use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSessionRequest;
+use DDD\Domain\AI\Services\Browser\BrowserRendererService;
 
 /**
  * Calls one session route of the renderer's sessions deployment. Never throws for an answer: a page outcome fills the
@@ -70,7 +71,7 @@ class ArgusBrowserSessionAnswer extends BrowserSessionAnswer
         }
         return [
             'body' => $this->browserSessionRequest?->toRendererBody() ?? [],
-            'headers' => $headers + $this->extraHeaders,
+            'headers' => BrowserRendererService::addExtraHeaders($headers, $this->extraHeaders),
             // a call outside the application's services: no bearer token, no tracking or debug headers
             ArgusApiOperation::EXTERNAL_CALL => true,
         ];
