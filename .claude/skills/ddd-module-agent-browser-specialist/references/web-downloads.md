@@ -153,7 +153,11 @@ default `DEFAULT_WEB_ROOT_FOLDER` `web`); `buildWebFolder()` answers `<web root>
 design tools alike. Valid: a relative path of at most `MAX_WEB_ROOT_FOLDER_SEGMENTS` (2) segments, each
 `WEB_ROOT_FOLDER_SEGMENT_PATTERN` (letters, digits, `.`, `-`, `_`; a leading dot allowed, `.` / `..` not), no leading
 or trailing slash (`findInvalidWebRootFolderReason()`). An invalid value throws `InternalErrorException` naming
-`WEB_ROOT_FOLDER_SETTING` on every store. A hidden system folder such as `.agent/web` keeps the downloads out of the
+`WEB_ROOT_FOLDER_SETTING`, the value and the reason wherever a site folder is built: a download tool call fails with
+that text before a job row exists, a design tool's store fails, the worker run of a running page job fails and is
+retried (`handleFailedSlice()`, FAILED with the reason after the fourth run). A value that is no string counts as
+missing (`web`). The root is read when a folder is built, not stored per job: after a change, a running page job puts
+the pages it captures later and their assets under the new root; a site job keeps its folder. A hidden system folder such as `.agent/web` keeps the downloads out of the
 operator's file view; the drive's names allow a leading dot and ddd-agents resolves such a path, but the host's sink
 must accept the folder too: the browser sink of ddd-clouddrive up to 0.14.2 refuses
 a segment with a leading dot and falls back to `<web root>/<domain>` (every file of a site in one folder, the page
@@ -173,8 +177,12 @@ row's `folderPath`; the file names are `BrowserDownloadWorkService::MANIFEST_FIL
 `SITE_LIST_FILE_NAME`. The manifest has a file row of its own (role `BrowserDownloadFile::ROLE_MANIFEST`; page.md is
 `ROLE_TEXT`) that keeps the path the drive answered (a drive that renames a taken name), and the answers name that
 path (`findManifestPath()`); a page done before 0.9.2 has no such row and falls back to `buildManifestPathOfFolder()`
-(the folder + `manifest.json`). The manifest row counts among the job's files and stored bytes, like page.md; a page
-answer names it on its `Manifest:` line, not among the page's files.
+(the folder + `manifest.json`). The manifest row counts like page.md: one more file per done page in `fileCount` /
+`filesDone` ("files X of Y" of the state line, the background job's progress, the admin screens) and in
+`bytesStored`; while the drive scans it, in the count of `SCAN_PENDING_SENTENCE`; refused by the drive, in
+`failedCount` and the progress answer's "Not saved:". No quota reads these counters. A page answer names the manifest
+on its `Manifest:` line, not among the page's files; a manifest the drive refused is left out of that page's
+"Not saved:" and its `Manifest:` line falls back to the derived path, which does not exist.
 
 **Saved pages, loaded once.** `BrowserDownloadAnswersService::findListedSavedPages()` answers a
 `BrowserDownloadSavedPages` (elements `BrowserDownloadSavedPage`: `url`, `folderPath`, `manifestPath`, `markdownPath`;
@@ -208,6 +216,13 @@ the model beside the result and stays out of `ToolCall::$result`:
 
 The end report (`BrowserDownloadReportsService::buildReportText()`) is a background-job outcome without a platform
 note: facts only, no tool call in it; the skill `Agent.Web.Downloads` says how to resume and read the state.
+
+Two texts of ddd-agents still reach the result and read as instructions (open): the detached-job sentence
+(`AgentBackgroundJob::buildDetachedAnswerText()`, "Still running in the background as job #N … do not wait for it …")
+that a running answer quotes as `$backgroundJobText`, and a `Reason:` quoting a refused admission
+(`BrowserDownloadBackgroundJobsService::buildRefusalReason()` around ddd-agents' `buildRefusalText()`, e.g. "Wait for one
+to end, or stop one with …"). ddd-agents exempts its own detached answer from the screening only for calls it detached
+itself (`ToolCall::holdsOnlyPlatformText()`), not for a package that detaches its job and answers with a result.
 
 ## The file sink contract
 

@@ -98,6 +98,20 @@ Removed before release: `findSavedPages()`, `findSavedPageFolderPaths()`.
 
 ## Open points
 
-- The follow-up (facts-only answers, manifest row, single limited lookup, `rootFolder`) was written by the builder
-  session: a knowledge pass by a session that did not build it is due before the tag (read `git diff d798f53..HEAD`
-  against CHANGELOG, `references/web-downloads.md`, README › "Web downloads", SKILL.md and `Agent.Web.Downloads`).
+- None for the tag. The follow-up (facts-only answers, manifest row, single limited lookup, `rootFolder`) was reviewed
+  by a session that did not build it: `git diff d798f53..HEAD` read against CHANGELOG, `references/web-downloads.md`,
+  README › "Web downloads", SKILL.md, `Agent.Web.Downloads`, and ddd-agents' screening
+  (`AgentToolResultScreeningService`, `ToolCall::holdsOnlyPlatformText()`), detached-job text and admission refusals.
+  Result: conventions hold (`BrowserDownloadSavedPage` with `uniqueKey()` by folder, `BrowserDownloadSavedPages` an
+  `ObjectSet`, no `private`, `@var T[]`); old pages without a manifest row fall back to the derived path; the
+  `rootFolder` validation rejects absolute paths, `..`, `.`, empty segments, backslashes and more than two segments,
+  and an invalid value fails loudly (setting, value, reason in the tool error; a worker run retried, then FAILED)
+  without writing anywhere. Docs fixed in this pass: CHANGELOG and reference name which counters the manifest row
+  changes (`fileCount`, `filesDone`, `bytesStored`, the scan-pending count, `failedCount`) and that no quota reads
+  them; where an invalid `rootFolder` fails, that a non-string value counts as missing, and that a change applies to
+  folders built afterwards; the two ddd-agents texts that still reach the screened result. Code findings, reported to
+  the maintainer, not blocking 0.9.2: ddd-agents' detached-job sentence (`$backgroundJobText`) and a `Reason:` quoting
+  an admission refusal still put instructions into the screened result; a manifest the drive refused is skipped in the
+  page answer's "Not saved:" while its `Manifest:` line names a path that does not exist; `buildFailureLines()` still
+  loads every page and file of a job per progress answer; `BrowserDownloadSavedPages` keyed by folder merges two pages
+  that share one folder; a segment may end in a dot (`web.`).

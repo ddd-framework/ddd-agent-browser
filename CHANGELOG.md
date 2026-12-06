@@ -23,12 +23,18 @@
   is "Resumable: it continues where it stood.", the site answer and the end report no longer name a getWebDownload
   call, a file job's heading is `SAVED_FILES_HEADING` without "never run". The guidance moved into the platform note:
   `RUNNING_GUIDANCE`, `RESUME_GUIDANCE`, `SCAN_PENDING_GUIDANCE`, `FILES_FOREIGN_NOTE` (`buildGuidanceLines()`); the
-  end report, a background-job outcome without a platform note, relies on the agent skill. — reference
+  end report, a background-job outcome without a platform note, relies on the agent skill. Still quoted into the
+  result (texts of ddd-agents, open): the detached-job sentence (`AgentBackgroundJob::buildDetachedAnswerText()`) of a
+  call that goes on in the background, and a `Reason:` that quotes a refused background-job admission
+  (`BrowserDownloadBackgroundJobsService::buildRefusalReason()`); both read as instructions. — reference
   `web-downloads.md` › "Where the files land", agent skill `Agent.Web.Downloads` › Jobs.
 - fix(downloads): the manifest of a page is named by the path the drive answered for it, not built from the folder: the
   manifest gets a file row (role `BrowserDownloadFile::ROLE_MANIFEST`, `findManifestPath()`); pages done before have
-  none and keep the folder + `manifest.json`. The manifest row counts among the job's files and stored bytes, like
-  page.md (`ROLE_TEXT`); a page answer names it on its `Manifest:` line only. No schema change.
+  none and keep the folder + `manifest.json`. The manifest row counts like page.md (`ROLE_TEXT`): one more file per
+  done page in `fileCount` / `filesDone` (the "files X of Y" of the state line, the background job's progress and the
+  admin screens) and in `bytesStored`; while the drive scans it, in the count of `SCAN_PENDING_SENTENCE`; refused by
+  the drive, in `failedCount` and the progress answer's "Not saved:". A page answer names it on its `Manifest:` line
+  only. No quota reads these counters. No schema change.
 - fix(downloads): an answer loads its saved pages once, at most 11 page rows and only their page-folder files
   (`findListedSavedPages()` → `BrowserDownloadSavedPages`, `BrowserDownloadPagesService::findPagesOfDownloadInStates()`,
   `BrowserDownloadFilesService::findFilesOfPagesWithRoles()`), shared by the text and the facts; before, every page
@@ -38,8 +44,12 @@
 - feat(downloads): `AI.Browser.downloads.rootFolder` (default `web`, behaviour unchanged): the folder the files of
   sites go under, `<rootFolder>/<domain>` (`BrowserFileSinksService::buildWebFolder()`, `getWebRootFolder()`; also the
   design tools' files). A relative path of at most two segments, no `..`, no slashes at the ends, letters, digits, `.`,
-  `-`, `_`, a leading dot allowed (`.agent/web`: a hidden system folder of the drive); an invalid value throws on every
-  store, naming the setting (`findInvalidWebRootFolderReason()`). The answers name the real folders; tool
+  `-`, `_`, a leading dot allowed (`.agent/web`: a hidden system folder of the drive); an invalid value throws
+  `InternalErrorException` naming the setting and the reason (`findInvalidWebRootFolderReason()`) wherever a site
+  folder is built: a download tool call fails with that text before a job exists, a design tool's store fails, the
+  worker run of a running page job fails (`handleFailedSlice()`: retried, FAILED with the reason after the fourth run);
+  a value that is no string counts as missing (`web`). A change applies to folders built afterwards: a running page job
+  puts the pages it captures later and their assets under the new root. The answers name the real folders; tool
   descriptions, the agent skill and the references say `<web root>` instead of `web/`. Host note: the sink must accept
   the folder — ddd-clouddrive's browser sink up to 0.14.2 refuses a leading-dot segment and falls back to the site
   folder without the page subfolders. A copied `config/app/AI/Browser/downloads.php` may add the key (missing = `web`).
