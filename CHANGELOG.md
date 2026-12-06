@@ -6,10 +6,14 @@
   page under `/de-de/funktionen` lands in `pages/de-de-funktionen/`; a read of `pages/funktionen/manifest.json` failed).
   A page answer names `Folder:`, `Manifest:` and `Text:` per page; `getWebDownload` and the site answer list the saved
   pages with folder and manifest (a finished site first its `site.json`); the end report names the manifests of the
-  saved pages or the `site.json` of a site. The tools answer `WebDownloadMcpResponseDto` with the facts `download`,
-  `state`, `folderPath`, `pageFolderPaths`, `manifestPaths`.
-- fix(downloads): the platform's guidance on a download answer (where the paths are and how the shell reaches them,
-  use them as named, the pictures belong to the site) moved out of the result into the platform note
+  saved pages or the `site.json` of a site. The four tools answer `WebDownloadMcpResponseDto` (a subclass of
+  `BrowserMcpResponseDto`, `text` unchanged) with the facts `download`, `state`, `folderPath`, `pageFolderPaths`,
+  `manifestPaths` (at most 10 pages; in the structured shape, `outputFormat: structured` — the markdown the model reads
+  by default carries the same paths as text). Hosts that pin their agent surface (`AgentSurfaceSnapshotTestCase`)
+  regenerate it: the descriptions of `saveWebPage` and `getWebDownload` and the result type of the four tools changed.
+- fix(downloads): the platform's guidance on a download answer (where the paths are and how the shell reaches them;
+  for page and site jobs also: use them as named, the pictures belong to the site) moved out of the result into the
+  platform note
   (`MCPToolResponsePlatformNoteProvider` of ddd-agents): the injection screening reads only the result. — skill
   reference `web-downloads.md` › "Where the files land", agent skill `Agent.Web.Downloads`.
 
