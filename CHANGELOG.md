@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.2
 
 - fix(downloads): the download tools name the exact saved paths, so the model no longer builds one from the address (a
   page under `/de-de/funktionen` lands in `pages/de-de-funktionen/`; a read of `pages/funktionen/manifest.json` failed).
