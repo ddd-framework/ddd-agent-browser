@@ -36,9 +36,10 @@ class BrowserFileSinksService extends Service
 
     /**
      * @var string One segment of the web root folder: letters, digits, dot, dash, underscore, at most 120 characters; a
-     *      leading dot is allowed (a hidden system folder such as `.agent`), `.` and `..` are not
+     *      leading dot is allowed (a hidden system folder such as `.agent`), a trailing dot is not (`web.`: drives and
+     *      file systems strip or refuse it), nor are `.` and `..`
      */
-    public const string WEB_ROOT_FOLDER_SEGMENT_PATTERN = '/^\.?[\p{L}\p{N}_-][\p{L}\p{N}._-]{0,118}$/u';
+    public const string WEB_ROOT_FOLDER_SEGMENT_PATTERN = '/^\.?[\p{L}\p{N}_-](?:[\p{L}\p{N}._-]{0,117}[\p{L}\p{N}_-])?$/u';
 
     /** @var iterable<BrowserFileSink> */
     protected iterable $fileSinks = [];
@@ -235,7 +236,8 @@ class BrowserFileSinksService extends Service
      * The folder the files of sites go under: `AI.Browser.downloads.rootFolder` (default `web`; e.g. `.agent/web`, a
      * hidden system folder of the drive). Every answer and the folder of every download names it; nothing builds
      * `web/` itself.
-     * @throws InternalErrorException When the setting is no valid folder ({@see findInvalidWebRootFolderReason()})
+     * @throws InternalErrorException When the setting is no valid folder ({@see findInvalidWebRootFolderReason()}) or no
+     *         string
      */
     public function getWebRootFolder(): string
     {
@@ -269,17 +271,30 @@ class BrowserFileSinksService extends Service
                 return 'no empty segment, "." or ".."';
             }
             if (preg_match(static::WEB_ROOT_FOLDER_SEGMENT_PATTERN, $segment) !== 1) {
-                return 'each segment of letters, digits, ".", "-" and "_" (a leading dot allowed), at most 120 characters';
+                return 'each segment of letters, digits, ".", "-" and "_" (a leading dot allowed, no trailing dot), at most 120 characters';
             }
         }
         return null;
     }
 
-    /** The configured web root folder as the setting holds it; null without one (a test or a host subclass may answer its own) */
+    /**
+     * The configured web root folder as the setting holds it; null without one (a test or a host subclass may answer its
+     * own)
+     * @throws InternalErrorException When the setting holds a value that is no string (an array, a number, a bool)
+     */
     protected function findConfiguredWebRootFolder(): ?string
     {
-        $configuredRootFolder = Config::get(static::WEB_ROOT_FOLDER_SETTING);
-        return is_string($configuredRootFolder) ? $configuredRootFolder : null;
+        $configuredRootFolder = $this->readWebRootFolderSetting();
+        if ($configuredRootFolder === null || is_string($configuredRootFolder)) {
+            return $configuredRootFolder;
+        }
+        throw new InternalErrorException(static::WEB_ROOT_FOLDER_SETTING . ' is no valid folder: a string (a relative path such as web or .agent/web), not ' . get_debug_type($configuredRootFolder) . '.');
+    }
+
+    /** The raw value of the setting {@see WEB_ROOT_FOLDER_SETTING}, whatever its type (checked by {@see findConfiguredWebRootFolder()}) */
+    protected function readWebRootFolderSetting(): mixed
+    {
+        return Config::get(static::WEB_ROOT_FOLDER_SETTING);
     }
 
     /**

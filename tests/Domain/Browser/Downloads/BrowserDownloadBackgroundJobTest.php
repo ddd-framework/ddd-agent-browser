@@ -24,6 +24,7 @@ use DDD\Tests\Browser\Fakes\Downloads\BackgroundJobs\RecordingAgentBackgroundJob
 use DDD\Tests\Browser\Fakes\Downloads\OperatorBrowserDownloadsService;
 use DDD\Tests\Browser\Fakes\Downloads\ScriptedFetch;
 use DDD\Tests\Browser\Fakes\Downloads\WiredBrowserDownloadAnswersService;
+use DDD\Tests\Browser\Fakes\Downloads\WiredBrowserDownloadReportsService;
 use DDD\Tests\Browser\Fakes\Downloads\WiredBrowserDownloadsAdminService;
 use DDD\Tests\Browser\Fakes\Downloads\WiredBrowserDownloadsService;
 use PHPUnit\Framework\TestCase;
@@ -69,9 +70,21 @@ class BrowserDownloadBackgroundJobTest extends TestCase
         self::assertEqualsWithDelta(time() + 3600, $agentBackgroundJob->deadlineAt->getTimestamp(), 5, 'the deadline is the start plus AI.backgroundJobs.maxRunSeconds');
         self::assertSame([0], $this->wiredBrowserDownloadsService->queuedWaitSeconds, 'the worker run is queued after the job exists');
         self::assertSame(BrowserDownload::STATE_RUNNING, $browserDownload->state);
-        $answer = (new WiredBrowserDownloadAnswersService($this->wiredBrowserDownloadsService))->buildSiteAnswer($browserDownload, $agentBackgroundJob->buildDetachedAnswerText(3600));
-        self::assertStringContainsString('Still running in the background as job #' . $agentBackgroundJob->id . ' (limit 3600 s)', $answer, 'the answer carries the sentence of ddd-agents');
+        $answersService = new WiredBrowserDownloadAnswersService($this->wiredBrowserDownloadsService);
+        $answer = $answersService->buildSiteAnswer($browserDownload, $agentBackgroundJob);
+        self::assertStringContainsString(sprintf(BrowserDownloadAnswersService::BACKGROUND_JOB_SENTENCE, $agentBackgroundJob->id, 3600), $answer, 'the result names the background job as a fact');
         self::assertStringNotContainsString('Progress: getWebDownload', $answer, 'no invitation to poll beside it');
+        $detachedAnswerText = $agentBackgroundJob->buildDetachedAnswerText(3600);
+        self::assertStringNotContainsString($detachedAnswerText, $answer, 'the sentence of ddd-agents says what to do: never in the screened result');
+        foreach (['do not wait', 'do not check on it', 'Never report it as finished'] as $instructionMark) {
+            self::assertStringNotContainsString($instructionMark, $answer);
+        }
+        $guidanceLines = $answersService->buildGuidanceLines($browserDownload, $agentBackgroundJob);
+        self::assertContains($detachedAnswerText, $guidanceLines, 'the sentence of ddd-agents goes into the platform note');
+        self::assertContains(BrowserDownloadAnswersService::STOP_GUIDANCE, $guidanceLines);
+        self::assertNotContains(BrowserDownloadAnswersService::RUNNING_GUIDANCE, $guidanceLines, 'no "getWebDownload shows its progress" beside "do not check on it"');
+        self::assertStringNotContainsString($detachedAnswerText, $answersService->buildProgressAnswer($browserDownload, $agentBackgroundJob));
+        self::assertStringNotContainsString($detachedAnswerText, $answersService->buildSiteAnswer($browserDownload, $detachedAnswerText), 'a string of a caller from before 0.9.2 is never quoted');
     }
 
     public function testARefusedBackgroundJobLeavesTheDownloadStoppedAndResumable(): void
@@ -86,10 +99,43 @@ class BrowserDownloadBackgroundJobTest extends TestCase
         self::assertSame('not moved to the background: A sub-agent does not move work to the background', $browserDownload->reason);
         self::assertSame([], $this->wiredBrowserDownloadsService->queuedWaitSeconds, 'no worker run');
         self::assertSame([], $this->recordingAgentBackgroundJobsService->startedJobs);
-        $answer = (new WiredBrowserDownloadAnswersService($this->wiredBrowserDownloadsService))->buildSiteAnswer($browserDownload);
-        self::assertStringContainsString('Reason: not moved to the background', $answer);
+        $answersService = new WiredBrowserDownloadAnswersService($this->wiredBrowserDownloadsService);
+        $answer = $answersService->buildSiteAnswer($browserDownload);
+        self::assertStringContainsString('Reason: ' . BrowserDownloadBackgroundJobsService::REFUSED_REASON, $answer, 'the result states the fact');
         self::assertStringContainsString(BrowserDownloadReportsService::RESUME_SENTENCE, $answer, 'the answer says it is resumable');
         self::assertStringNotContainsString('runs on in the background', $answer);
+        self::assertStringNotContainsString('A sub-agent does not move work', $answer, 'the refusal text of ddd-agents stays out of the result');
+        self::assertContains('A sub-agent does not move work to the background.', $answersService->buildGuidanceLines($browserDownload), 'it goes into the platform note');
+    }
+
+    /**
+     * A refusal of ddd-agents says what to do ("Wait for one to end, or stop one with …"): the progress answer and the
+     * end report state the fact, the platform note carries the text; any other reason stays as it is
+     */
+    public function testARefusalReasonIsAFactInTheResultAndTheReportAndItsTextGuidance(): void
+    {
+        $refusalText = 'Not run in the background: 5 background jobs of this conversation have not ended and been reported yet. Wait for one to end, or stop one with stop_background_job.';
+        $this->recordingAgentBackgroundJobsService->agentBackgroundJobAdmission = AgentBackgroundJobAdmission::refused(AgentBackgroundJobAdmission::REFUSAL_REASON_TOO_MANY_JOBS, $refusalText);
+        $browserDownload = $this->createFileJob();
+        self::assertNull($this->wiredBrowserDownloadsService->wiredBrowserDownloadBackgroundJobsService->detachDownloadIntoBackgroundJob($browserDownload, $this->buildProvenance()));
+        $answersService = new WiredBrowserDownloadAnswersService($this->wiredBrowserDownloadsService);
+
+        $progressAnswer = $answersService->buildProgressAnswer($browserDownload);
+        $reportText = (new WiredBrowserDownloadReportsService($this->wiredBrowserDownloadsService))->buildReportText($browserDownload);
+        foreach ([$progressAnswer, $reportText] as $screenedText) {
+            self::assertStringContainsString(BrowserDownloadBackgroundJobsService::REFUSED_REASON, $screenedText);
+            self::assertStringNotContainsString('Wait for one to end', $screenedText);
+            self::assertStringNotContainsString('stop_background_job', $screenedText);
+        }
+        self::assertSame(1, substr_count($progressAnswer, 'Reason: '), 'the progress answer names the reason once');
+        self::assertContains($refusalText, $answersService->buildGuidanceLines($browserDownload));
+        self::assertContains(BrowserDownloadAnswersService::RESUME_GUIDANCE, $answersService->buildGuidanceLines($browserDownload));
+
+        self::assertSame($refusalText, BrowserDownloadBackgroundJobsService::findRefusalTextOfReason(BrowserDownloadBackgroundJobsService::buildRefusalReason($refusalText)));
+        self::assertNull(BrowserDownloadBackgroundJobsService::findRefusalTextOfReason(BrowserDownloadsService::STOPPED_BY_OPERATOR_REASON));
+        self::assertNull(BrowserDownloadBackgroundJobsService::findRefusalTextOfReason(BrowserDownloadBackgroundJobsService::REFUSED_REASON));
+        self::assertSame(BrowserDownloadsService::STOPPED_BY_OPERATOR_REASON, BrowserDownloadBackgroundJobsService::buildFactualReason(BrowserDownloadsService::STOPPED_BY_OPERATOR_REASON));
+        self::assertNull(BrowserDownloadBackgroundJobsService::buildFactualReason(null));
     }
 
     public function testAStopOfTheTurnInTheWindowStopsTheDownloadAndTheExceptionGoesOn(): void

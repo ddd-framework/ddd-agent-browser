@@ -19,7 +19,7 @@ class BrowserDownloadSavedPage extends ValueObject
     /** @var string|null The page folder in the drive (`<web root>/<domain>/pages/<slug>`), without a trailing slash */
     public ?string $folderPath = null;
 
-    /** @var string|null The page's manifest.json in the drive */
+    /** @var string|null The page's manifest.json in the drive; null when the drive refused it */
     public ?string $manifestPath = null;
 
     /** @var string|null The page's page.md in the drive; null without the part `text` */

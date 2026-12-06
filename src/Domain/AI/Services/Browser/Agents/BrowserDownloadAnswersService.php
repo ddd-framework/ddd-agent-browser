@@ -11,7 +11,9 @@ use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadFiles;
 use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadPage;
 use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadSavedPage;
 use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadSavedPages;
+use DDD\Domain\AI\Entities\Conversations\BackgroundJobs\AgentBackgroundJob;
 use DDD\Domain\AI\Entities\MCPPackages\ToolResultUntrustedSegments;
+use DDD\Domain\AI\Services\Browser\Agents\BackgroundJobs\BrowserDownloadBackgroundJobsService;
 use DDD\Domain\AI\Services\Browser\Downloads\BrowserDownloadFilesService;
 use DDD\Domain\AI\Services\Browser\Downloads\BrowserDownloadPagesService;
 use DDD\Domain\AI\Services\Browser\Downloads\BrowserDownloadWorkService;
@@ -26,7 +28,10 @@ use DDD\Infrastructure\Services\DDDService;
  * marks; foreign pictures carry their source. Facts only: every download tool returns untrusted content, so the
  * injection screening of ddd-agents reads each answer (whatever the tool's effect) and removes one that reads as an
  * instruction to an AI. The platform's guidance — the paths, foreign content, what to do while a job runs, is stopped
- * or has files in the malware scan ({@see buildGuidanceLines()}) — goes beside the result as the platform note.
+ * or has files in the malware scan ({@see buildGuidanceLines()}) — goes beside the result as the platform note, and so
+ * do the texts of ddd-agents that say what to do: the sentence of the background job a running job goes on as (the
+ * result names the job: {@see BACKGROUND_JOB_SENTENCE}) and the refusal of a background job a reason quotes (the result
+ * states the fact: {@see BrowserDownloadBackgroundJobsService::REFUSED_REASON}).
  */
 class BrowserDownloadAnswersService extends Service
 {
@@ -62,8 +67,14 @@ class BrowserDownloadAnswersService extends Service
     /** @var string The heading of the stored files too large for the malware scan */
     public const string LOCKED_HEADING = 'Stored but locked (too large for the malware scan; nobody can read them until a scan with a higher limit releases them):';
 
-    /** @var string The fact on a running job without a background job text of ddd-agents */
+    /** @var string The fact on a running job without a background job of this call */
     public const string RUNNING_SENTENCE = 'It runs on in the background; the conversation is told when it ends (also when it stalls).';
+
+    /** @var string The fact on a job that went on as a background job of the conversation (`%s` = its id, `%d` = its limit in seconds) */
+    public const string BACKGROUND_JOB_SENTENCE = 'It runs on in the background as background job #%s (limit %d s); the conversation is told when it ends.';
+
+    /** @var string Guidance beside the result of a job that went on as a background job, after the sentence of ddd-agents */
+    public const string STOP_GUIDANCE = 'getWebDownload with the download, action stop, ends the download (what is stored stays).';
 
     /** @var string Guidance beside the result of a running job */
     public const string RUNNING_GUIDANCE = 'The conversation is told when the download ends: do not poll it. getWebDownload with the download shows its progress; action stop ends it.';
@@ -82,13 +93,15 @@ class BrowserDownloadAnswersService extends Service
 
     /**
      * The answer of a page job: each page, or the progress while it runs or after it was stopped.
-     * @param string|null $backgroundJobText ddd-agents' sentence of the background job the job runs on as
-     *        (`AgentBackgroundJob::buildDetachedAnswerText()`); it replaces {@see RUNNING_SENTENCE}
+     * @param AgentBackgroundJob|string|null $agentBackgroundJob the background job of ddd-agents the job went on as in this
+     *        call: the result names it ({@see BACKGROUND_JOB_SENTENCE}, instead of {@see RUNNING_SENTENCE}); its
+     *        sentence goes into the platform note ({@see buildGuidanceLines()}). A string (the sentence itself, as
+     *        before 0.9.2) is never quoted: it counts as a job without id ({@see RUNNING_SENTENCE})
      */
-    public function buildPagesAnswer(BrowserDownload $browserDownload, ?string $backgroundJobText = null): string
+    public function buildPagesAnswer(BrowserDownload $browserDownload, AgentBackgroundJob|string|null $agentBackgroundJob = null): string
     {
         if (!$browserDownload->isFinished()) {
-            return $this->buildProgressAnswer($browserDownload, $backgroundJobText);
+            return $this->buildProgressAnswer($browserDownload, $agentBackgroundJob);
         }
         $lines = [];
         $browserDownloadFilesService = $this->getBrowserDownloadFilesService();
@@ -104,16 +117,16 @@ class BrowserDownloadAnswersService extends Service
 
     /**
      * The answer of a site job when it starts (or ends within the call, or was stopped at the end of the window)
-     * @param string|null $backgroundJobText see {@see buildPagesAnswer()}
+     * @param AgentBackgroundJob|string|null $agentBackgroundJob see {@see buildPagesAnswer()}
      * @param BrowserDownloadSavedPages|null $browserDownloadSavedPages the listed saved pages when the caller loaded them
      *        already ({@see findListedSavedPages()}); loaded here otherwise
      */
-    public function buildSiteAnswer(BrowserDownload $browserDownload, ?string $backgroundJobText = null, ?BrowserDownloadSavedPages $browserDownloadSavedPages = null): string
+    public function buildSiteAnswer(BrowserDownload $browserDownload, AgentBackgroundJob|string|null $agentBackgroundJob = null, ?BrowserDownloadSavedPages $browserDownloadSavedPages = null): string
     {
         $lines = [$this->buildStateLine($browserDownload)];
         $lines[] = 'Folder: ' . $browserDownload->folderPath . ' (pages under pages/<slug>/, every file of the site once under assets/; site.json lists the pages when the job ends).';
         if ($browserDownload->isRunning()) {
-            $lines[] = $backgroundJobText ?? static::RUNNING_SENTENCE;
+            $lines[] = $this->buildRunningLine($agentBackgroundJob);
         }
         array_push($lines, ...$this->buildStoppedLines($browserDownload));
         array_push($lines, ...$this->buildSavedPageLines($browserDownload, $browserDownloadSavedPages));
@@ -122,12 +135,12 @@ class BrowserDownloadAnswersService extends Service
 
     /**
      * The answer of a file job: each file, or the progress while it runs or after it was stopped
-     * @param string|null $backgroundJobText see {@see buildPagesAnswer()}
+     * @param AgentBackgroundJob|string|null $agentBackgroundJob see {@see buildPagesAnswer()}
      */
-    public function buildFilesAnswer(BrowserDownload $browserDownload, ?string $backgroundJobText = null): string
+    public function buildFilesAnswer(BrowserDownload $browserDownload, AgentBackgroundJob|string|null $agentBackgroundJob = null): string
     {
         if (!$browserDownload->isFinished()) {
-            return $this->buildProgressAnswer($browserDownload, $backgroundJobText);
+            return $this->buildProgressAnswer($browserDownload, $agentBackgroundJob);
         }
         $lines = [static::SAVED_FILES_HEADING];
         foreach ($this->getBrowserDownloadFilesService()->findFiles((int)$browserDownload->id, null, 40)->getElements() as $browserDownloadFile) {
@@ -142,17 +155,17 @@ class BrowserDownloadAnswersService extends Service
 
     /**
      * State and progress of a job, the failures with their reasons and the site list
-     * @param string|null $backgroundJobText see {@see buildPagesAnswer()}
+     * @param AgentBackgroundJob|string|null $agentBackgroundJob see {@see buildPagesAnswer()}
      * @param BrowserDownloadSavedPages|null $browserDownloadSavedPages see {@see buildSiteAnswer()}
      */
-    public function buildProgressAnswer(BrowserDownload $browserDownload, ?string $backgroundJobText = null, ?BrowserDownloadSavedPages $browserDownloadSavedPages = null): string
+    public function buildProgressAnswer(BrowserDownload $browserDownload, AgentBackgroundJob|string|null $agentBackgroundJob = null, ?BrowserDownloadSavedPages $browserDownloadSavedPages = null): string
     {
         $lines = [$this->buildStateLine($browserDownload)];
         if ($browserDownload->isRunning()) {
-            $lines[] = $backgroundJobText ?? static::RUNNING_SENTENCE;
+            $lines[] = $this->buildRunningLine($agentBackgroundJob);
         }
         if ($browserDownload->reason !== null) {
-            $lines[] = 'Reason: ' . $browserDownload->reason;
+            $lines[] = 'Reason: ' . BrowserDownloadBackgroundJobsService::buildFactualReason($browserDownload->reason);
         }
         array_push($lines, ...$this->buildStoppedLines($browserDownload, false));
         $scanPendingLine = $this->buildScanPendingLine($browserDownload);
@@ -174,12 +187,31 @@ class BrowserDownloadAnswersService extends Service
     }
 
     /**
+     * The fact on a running job: the background job it went on as in this call ({@see BACKGROUND_JOB_SENTENCE}), else
+     * {@see RUNNING_SENTENCE}. Never the sentence of ddd-agents: it says what to do and goes into the platform note.
+     */
+    public function buildRunningLine(AgentBackgroundJob|string|null $agentBackgroundJob = null): string
+    {
+        if (!$agentBackgroundJob instanceof AgentBackgroundJob) {
+            return static::RUNNING_SENTENCE;
+        }
+        return sprintf(
+            static::BACKGROUND_JOB_SENTENCE,
+            $agentBackgroundJob->id !== null ? (string)$agentBackgroundJob->id : '?',
+            BrowserDownloadBackgroundJobsService::findLimitSecondsOfJob($agentBackgroundJob)
+        );
+    }
+
+    /**
      * The platform's guidance on a download answer, for the platform note beside the result (never inside it): where the
      * paths are, that they are used as named, that the content is third-party, and what the state allows (a running job
-     * is not polled, a stopped one resumes, files in the malware scan stay locked)
+     * is not polled — with the background job of this call: the sentence of ddd-agents
+     * (`AgentBackgroundJob::buildDetachedAnswerText()`) and {@see STOP_GUIDANCE} —, a stopped one resumes, a refused
+     * background job: the refusal text of ddd-agents, files in the malware scan stay locked)
+     * @param AgentBackgroundJob|null $agentBackgroundJob the background job the job went on as in this call
      * @return string[]
      */
-    public function buildGuidanceLines(BrowserDownload $browserDownload): array
+    public function buildGuidanceLines(BrowserDownload $browserDownload, ?AgentBackgroundJob $agentBackgroundJob = null): array
     {
         $guidanceLines = [static::PATHS_SENTENCE];
         if ($browserDownload->kind !== BrowserDownload::KIND_FILES) {
@@ -189,10 +221,19 @@ class BrowserDownloadAnswersService extends Service
             $guidanceLines[] = static::FILES_FOREIGN_NOTE;
         }
         if ($browserDownload->isRunning()) {
-            $guidanceLines[] = static::RUNNING_GUIDANCE;
+            if ($agentBackgroundJob !== null) {
+                $guidanceLines[] = $agentBackgroundJob->buildDetachedAnswerText(BrowserDownloadBackgroundJobsService::findLimitSecondsOfJob($agentBackgroundJob));
+                $guidanceLines[] = static::STOP_GUIDANCE;
+            } else {
+                $guidanceLines[] = static::RUNNING_GUIDANCE;
+            }
         }
         if (in_array($browserDownload->state, [BrowserDownload::STATE_STOPPED, BrowserDownload::STATE_STALLED], true)) {
             $guidanceLines[] = static::RESUME_GUIDANCE;
+        }
+        $refusalText = BrowserDownloadBackgroundJobsService::findRefusalTextOfReason($browserDownload->reason);
+        if ($refusalText !== null) {
+            $guidanceLines[] = $refusalText;
         }
         if ($browserDownload->id !== null && $this->countPendingScanFiles($browserDownload) > 0) {
             $guidanceLines[] = static::SCAN_PENDING_GUIDANCE;
@@ -223,7 +264,7 @@ class BrowserDownloadAnswersService extends Service
         $lines[] = 'Saved pages:';
         foreach ($browserDownloadSavedPages->getElements() as $browserDownloadSavedPage) {
             $lines[] = '- ' . $browserDownloadSavedPage->url . ': folder ' . $browserDownloadSavedPage->folderPath
-                . '/, manifest ' . $browserDownloadSavedPage->manifestPath;
+                . '/, ' . ($browserDownloadSavedPage->manifestPath !== null ? 'manifest ' . $browserDownloadSavedPage->manifestPath : 'manifest not saved');
         }
         if ($browserDownloadSavedPages->hasMorePages) {
             $lines[] = '- … (' . ($browserDownload->kind === BrowserDownload::KIND_SITE ? 'every page in ' . $this->buildSiteListPath($browserDownload) : 'more pages') . ')';
@@ -296,18 +337,31 @@ class BrowserDownloadAnswersService extends Service
     }
 
     /**
-     * The manifest of a page: the path the drive answered for it (its row, role {@see BrowserDownloadFile::ROLE_MANIFEST}),
-     * else `<page folder>/manifest.json` (a page done before the manifest got a row, or one whose manifest was not stored)
+     * The manifest of a page: the path the drive answered for it (its row, role {@see BrowserDownloadFile::ROLE_MANIFEST});
+     * null when the drive refused it (its row failed or quarantined, none stored): no path exists; else
+     * `<page folder>/manifest.json` (a page done before the manifest got a row)
      */
-    public function findManifestPath(BrowserDownloadFiles $browserDownloadFiles, string $pageFolderPath): string
+    public function findManifestPath(BrowserDownloadFiles $browserDownloadFiles, string $pageFolderPath): ?string
     {
+        $isManifestRefused = false;
         foreach ($browserDownloadFiles->getElements() as $browserDownloadFile) {
-            if ($browserDownloadFile->role === BrowserDownloadFile::ROLE_MANIFEST && $browserDownloadFile->drivePath !== null
-                && in_array($browserDownloadFile->state, BrowserDownloadFile::STORED_STATES, true)) {
+            if ($browserDownloadFile->role !== BrowserDownloadFile::ROLE_MANIFEST) {
+                continue;
+            }
+            if ($browserDownloadFile->drivePath !== null && in_array($browserDownloadFile->state, BrowserDownloadFile::STORED_STATES, true)) {
                 return $browserDownloadFile->drivePath;
             }
+            if (static::isRefusedFile($browserDownloadFile)) {
+                $isManifestRefused = true;
+            }
         }
-        return static::buildManifestPathOfFolder($pageFolderPath);
+        return $isManifestRefused ? null : static::buildManifestPathOfFolder($pageFolderPath);
+    }
+
+    /** A file the drive refused or that failed (failed, quarantined): listed under "Not saved:" */
+    public static function isRefusedFile(BrowserDownloadFile $browserDownloadFile): bool
+    {
+        return in_array($browserDownloadFile->state, [BrowserDownloadFile::STATE_FAILED, BrowserDownloadFile::STATE_QUARANTINED], true);
     }
 
     /** The manifest of a page folder as the job names it: `<folder>/manifest.json` (the fallback of {@see findManifestPath()}) */
@@ -345,7 +399,7 @@ class BrowserDownloadAnswersService extends Service
         }
         $lines = [];
         if ($withReason && $browserDownload->reason !== null) {
-            $lines[] = 'Reason: ' . $browserDownload->reason;
+            $lines[] = 'Reason: ' . BrowserDownloadBackgroundJobsService::buildFactualReason($browserDownload->reason);
         }
         $lines[] = BrowserDownloadReportsService::RESUME_SENTENCE;
         return $lines;
@@ -419,8 +473,11 @@ class BrowserDownloadAnswersService extends Service
         $pageFolderPath = $this->findPageFolderPath($browserDownloadPage, $browserDownloadFiles);
         if ($pageFolderPath !== null) {
             $lines[] = 'Folder: ' . $pageFolderPath . '/';
-            if (in_array($browserDownloadPage->state, [BrowserDownloadPage::STATE_DONE, BrowserDownloadPage::STATE_REPEATED], true)) {
-                $lines[] = 'Manifest: ' . $this->findManifestPath($browserDownloadFiles, $pageFolderPath);
+            $manifestPath = in_array($browserDownloadPage->state, [BrowserDownloadPage::STATE_DONE, BrowserDownloadPage::STATE_REPEATED], true)
+                ? $this->findManifestPath($browserDownloadFiles, $pageFolderPath)
+                : null;
+            if ($manifestPath !== null) {
+                $lines[] = 'Manifest: ' . $manifestPath;
             }
             $pageMarkdownPath = $this->findPageMarkdownPath($browserDownloadFiles);
             if ($pageMarkdownPath !== null) {
@@ -432,12 +489,12 @@ class BrowserDownloadAnswersService extends Service
         $failures = [];
         foreach ($browserDownloadFiles->getElements() as $browserDownloadFile) {
             $role = (string)$browserDownloadFile->role;
+            if (static::isRefusedFile($browserDownloadFile)) {
+                $failures[] = $this->buildFileLine($browserDownloadFile); // a refused manifest too: it has no Manifest: line
+                continue;
+            }
             if ($role === BrowserDownloadFile::ROLE_MANIFEST) {
                 continue; // named on its own line
-            }
-            if (in_array($browserDownloadFile->state, [BrowserDownloadFile::STATE_FAILED, BrowserDownloadFile::STATE_QUARANTINED], true)) {
-                $failures[] = $this->buildFileLine($browserDownloadFile);
-                continue;
             }
             $countsByRole[$role] ??= ['count' => 0, 'bytes' => 0];
             $countsByRole[$role]['count']++;
@@ -508,7 +565,7 @@ class BrowserDownloadAnswersService extends Service
             }
         }
         foreach ($this->getBrowserDownloadFilesService()->findFiles($browserDownloadId)->getElements() as $browserDownloadFile) {
-            if (in_array($browserDownloadFile->state, [BrowserDownloadFile::STATE_FAILED, BrowserDownloadFile::STATE_QUARANTINED], true)) {
+            if (static::isRefusedFile($browserDownloadFile)) {
                 $lines[] = $this->buildFileLine($browserDownloadFile);
             }
             if (count($lines) >= static::LISTED_FAILURES) {

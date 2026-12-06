@@ -35,7 +35,7 @@ class WebDownloadMcpResponseDto extends BrowserMcpResponseDto implements MCPTool
     #[Parameter(in: Parameter::RESPONSE, required: false)]
     public array $pageFolderPaths = [];
 
-    /** @var string[] The manifest of each listed saved page as the drive holds it, in the order of `pageFolderPaths` */
+    /** @var string[] The manifest of each listed saved page as the drive holds it, in the order of `pageFolderPaths`; a page whose manifest the drive refused has none */
     #[Parameter(in: Parameter::RESPONSE, required: false)]
     public array $manifestPaths = [];
 

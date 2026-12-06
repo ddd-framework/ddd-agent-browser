@@ -26,7 +26,7 @@ operator names a folder for a site, pass it as `folder` to `saveWebSite`: the fo
 `<web root>/<domain>` (pages, assets, logo, `site.json`).
 
 **Jobs.** Every call is a job. Done within 30 seconds: the answer has the result. Otherwise it names the job (`dl-…`)
-and runs on in the background ("Still running in the background as job #N"); you are notified in this conversation
+and runs on in the background ("runs on in the background as background job #N"); you are notified in this conversation
 when it ends, also when it stalls or reaches its time limit. Do not poll: answer the operator, use `getWebDownload`
 when asked. A stopped or stalled job continues with `getWebDownload`, action `resume` (a page saved from the browser
 session whose session has ended cannot: save it again). In a sub-agent a job that does not end within the call is

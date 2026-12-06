@@ -193,11 +193,11 @@ pages, sites and files into the host's file sink as download jobs (`BrowserDownl
   background job) STALLED once it is past `stallTimeoutSeconds`.
 - Where it lands: `<web root>/<domain>` per site (`BrowserFileSinksService::buildWebFolder()`); the web root is
   `AI.Browser.downloads.rootFolder` (default `web`; a relative path of at most two segments of letters, digits, `.`,
-  `-`, `_`, no `..`, no leading slash, a leading dot allowed: `.agent/web` puts the downloads into a hidden system
+  `-`, `_`, no `..`, no leading slash, a leading dot allowed, no trailing dot: `.agent/web` puts the downloads into a hidden system
   folder of the drive). It holds for the design tools' files too. An invalid value fails with the setting's name and
   the reason (`InternalErrorException`) wherever a site folder is built: the download tool call before a job exists,
-  a design tool's store, a running page job's worker run (retried, then FAILED); a value that is no string counts as
-  missing. The host's sink must accept the folder: ddd-clouddrive's sink up to 0.14.2
+  a design tool's store, a running page job's worker run (retried, then FAILED); so does a value that is no string
+  (only a missing or empty setting is `web`). The host's sink must accept the folder: ddd-clouddrive's sink up to 0.14.2
   refuses a segment with a leading dot and falls back to `<web root>/<domain>` without the page subfolders.
 
 Host: ddd-agents ≥ 0.16.0, the transport `agent_browser_downloads` with a consumer, ddd-agents' transport

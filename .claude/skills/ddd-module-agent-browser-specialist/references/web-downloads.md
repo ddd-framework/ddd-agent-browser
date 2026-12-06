@@ -151,12 +151,13 @@ side under these names, the manifests refer to the files by name.
 **The web root.** `<web root>` is `AI.Browser.downloads.rootFolder` (`BrowserFileSinksService::getWebRootFolder()`,
 default `DEFAULT_WEB_ROOT_FOLDER` `web`); `buildWebFolder()` answers `<web root>/<domain>` for the downloads and the
 design tools alike. Valid: a relative path of at most `MAX_WEB_ROOT_FOLDER_SEGMENTS` (2) segments, each
-`WEB_ROOT_FOLDER_SEGMENT_PATTERN` (letters, digits, `.`, `-`, `_`; a leading dot allowed, `.` / `..` not), no leading
-or trailing slash (`findInvalidWebRootFolderReason()`). An invalid value throws `InternalErrorException` naming
+`WEB_ROOT_FOLDER_SEGMENT_PATTERN` (letters, digits, `.`, `-`, `_`; a leading dot allowed, a trailing dot such as `web.`
+not, `.` / `..` not), no leading or trailing slash (`findInvalidWebRootFolderReason()`). An invalid value throws `InternalErrorException` naming
 `WEB_ROOT_FOLDER_SETTING`, the value and the reason wherever a site folder is built: a download tool call fails with
 that text before a job row exists, a design tool's store fails, the worker run of a running page job fails and is
-retried (`handleFailedSlice()`, FAILED with the reason after the fourth run). A value that is no string counts as
-missing (`web`). The root is read when a folder is built, not stored per job: after a change, a running page job puts
+retried (`handleFailedSlice()`, FAILED with the reason after the fourth run). A value that is no string (an array, a
+number, a bool) fails the same way ("is no valid folder: a string …, not array"); only a missing or empty setting is
+`web`. The root is read when a folder is built, not stored per job: after a change, a running page job puts
 the pages it captures later and their assets under the new root; a site job keeps its folder. A hidden system folder such as `.agent/web` keeps the downloads out of the
 operator's file view; the drive's names allow a leading dot and ddd-agents resolves such a path, but the host's sink
 must accept the folder too: the browser sink of ddd-clouddrive up to 0.14.2 refuses
@@ -181,8 +182,10 @@ path (`findManifestPath()`); a page done before 0.9.2 has no such row and falls 
 `filesDone` ("files X of Y" of the state line, the background job's progress, the admin screens) and in
 `bytesStored`; while the drive scans it, in the count of `SCAN_PENDING_SENTENCE`; refused by the drive, in
 `failedCount` and the progress answer's "Not saved:". No quota reads these counters. A page answer names the manifest
-on its `Manifest:` line, not among the page's files; a manifest the drive refused is left out of that page's
-"Not saved:" and its `Manifest:` line falls back to the derived path, which does not exist.
+on its `Manifest:` line, not among the page's files. A manifest the drive refused (row failed or quarantined, none
+stored) is listed under that page's "Not saved:" and named nowhere else: no `Manifest:` line, `findManifestPath()`
+answers null, the saved-page lines say "manifest not saved", `getManifestPaths()` and the fact `manifestPaths` leave it
+out (so that list can be shorter than `pageFolderPaths`), the end report names no manifest of that page.
 
 **Saved pages, loaded once.** `BrowserDownloadAnswersService::findListedSavedPages()` answers a
 `BrowserDownloadSavedPages` (elements `BrowserDownloadSavedPage`: `url`, `folderPath`, `manifestPath`, `markdownPath`;
@@ -210,19 +213,30 @@ the model beside the result and stays out of `ToolCall::$result`:
 | `PATHS_SENTENCE` (where the paths are, how the shell reaches them) | every job |
 | `EXACT_PATHS_SENTENCE`, `FOREIGN_NOTE` (use the paths as named; the pictures belong to the site) | page and site jobs |
 | `FILES_FOREIGN_NOTE` (never run or open the files) | file jobs |
-| `RUNNING_GUIDANCE` (no polling; getWebDownload for progress, stop) | a running job |
+| `RUNNING_GUIDANCE` (no polling; getWebDownload for progress, stop) | a running job without a background job of this call |
+| ddd-agents' detached-job sentence (`AgentBackgroundJob::buildDetachedAnswerText()`), then `STOP_GUIDANCE` | a job that went on as a background job in this call |
 | `RESUME_GUIDANCE` (getWebDownload, action resume) | a stopped or stalled job |
+| ddd-agents' refusal text (`BrowserDownloadBackgroundJobsService::findRefusalTextOfReason()`, e.g. "Wait for one to end, or stop one with …") | a job whose background job was refused |
 | `SCAN_PENDING_GUIDANCE` (tell the operator) | files in the malware scan |
 
 The end report (`BrowserDownloadReportsService::buildReportText()`) is a background-job outcome without a platform
 note: facts only, no tool call in it; the skill `Agent.Web.Downloads` says how to resume and read the state.
 
-Two texts of ddd-agents still reach the result and read as instructions (open): the detached-job sentence
-(`AgentBackgroundJob::buildDetachedAnswerText()`, "Still running in the background as job #N … do not wait for it …")
-that a running answer quotes as `$backgroundJobText`, and a `Reason:` quoting a refused admission
-(`BrowserDownloadBackgroundJobsService::buildRefusalReason()` around ddd-agents' `buildRefusalText()`, e.g. "Wait for one
-to end, or stop one with …"). ddd-agents exempts its own detached answer from the screening only for calls it detached
-itself (`ToolCall::holdsOnlyPlatformText()`), not for a package that detaches its job and answers with a result.
+**Texts of ddd-agents stay out of the result.** ddd-agents exempts its own detached answer from the screening only for
+calls it detached itself (`ToolCall::holdsOnlyPlatformText()`), not for a package that detaches its job and answers
+with a result, so its texts that say what to do go into the platform note:
+
+- A job that goes on as a background job: the answers take the `AgentBackgroundJob` (`buildPagesAnswer()`,
+  `buildSiteAnswer()`, `buildFilesAnswer()`, `buildProgressAnswer()`) and the result states
+  `BACKGROUND_JOB_SENTENCE` ("It runs on in the background as background job #N (limit S s); …",
+  `buildRunningLine()`); `buildGuidanceLines($browserDownload, $agentBackgroundJob)` carries ddd-agents' sentence
+  ("… do not wait for it and do not check on it … Never report it as finished") and `STOP_GUIDANCE`. A string passed
+  there (the sentence itself, as callers did before 0.9.2) is never quoted: it counts as a job without id
+  (`RUNNING_SENTENCE`).
+- A refused background job: the reason stored on the download stays `REFUSAL_REASON_PREFIX` + ddd-agents' refusal text
+  (`buildRefusalReason()`; the admin screens show it whole). The result's `Reason:` and the end report's marked reason
+  state the fact `BrowserDownloadBackgroundJobsService::REFUSED_REASON` (`buildFactualReason()`); the refusal text goes
+  into the platform note (`findRefusalTextOfReason()`). Other reasons are facts already and stay as they are.
 
 ## The file sink contract
 
@@ -349,6 +363,6 @@ mounts the two routes and adds them to its navigation and route classification (
 | files stay `scanPending` | the drive's malware scan did not decide yet (scanner reachable?) |
 | 409 on stop / resume | the job is not running (stop) or neither stopped nor stalled (resume) |
 | `app:agent:check-installation` names the download tables | apply the schema diff of the three tables |
-| every store fails with `AI.Browser.downloads.rootFolder … is no valid folder` | the setting: relative, at most two segments, no `..`, no slashes at the ends |
+| every store fails with `AI.Browser.downloads.rootFolder … is no valid folder` | the setting: a string, relative, at most two segments, no `..`, no slashes at the ends, no segment ending in a dot (`web.`) |
 | with `rootFolder` `.agent/web` every file of a site lands flat in `.agent/web/<domain>` | the host's sink refuses a leading-dot segment and falls back (ddd-clouddrive ≤ 0.14.2): a sink version that accepts the folder |
 | a tool answer is replaced by the security removal | an instruction-like line in the result: guidance belongs in `buildGuidanceLines()`, the answer states facts |

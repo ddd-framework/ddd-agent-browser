@@ -50,6 +50,12 @@ class BrowserDownloadBackgroundJobsService extends Service
     /** @var string The reason of a download whose background job ended while the download still ran */
     public const string BACKGROUND_JOB_ENDED_REASON = 'its background job of the conversation ended';
 
+    /** @var string The start of the reason a refused background job leaves on the download, before the refusal text of ddd-agents */
+    public const string REFUSAL_REASON_PREFIX = 'not moved to the background: ';
+
+    /** @var string The fact a result states for a refused background job (the refusal text itself goes into the platform note) */
+    public const string REFUSED_REASON = 'not moved to the background (the conversation refused another background job)';
+
     /**
      * The tool's detach window ended and work is left: the download becomes a background job of the conversation and
      * its next worker run is queued. Refused (a sub-agent, a synchronous drive, no stored conversation, too many jobs):
@@ -271,10 +277,33 @@ class BrowserDownloadBackgroundJobsService extends Service
         return max(0, $deadlineAt->getTimestamp() - $startedAt->getTimestamp());
     }
 
-    /** The reason a refused background job leaves on the download */
+    /** The reason a refused background job leaves on the download: {@see REFUSAL_REASON_PREFIX} and the refusal text of ddd-agents */
     public static function buildRefusalReason(string $refusalText): string
     {
-        return 'not moved to the background: ' . rtrim($refusalText, '. ');
+        return static::REFUSAL_REASON_PREFIX . rtrim($refusalText, '. ');
+    }
+
+    /**
+     * The refusal text of ddd-agents a reason quotes ({@see buildRefusalReason()}), or null for any other reason. The
+     * text says what to do ("Wait for one to end, or stop one with …"): it belongs into the platform note, never into a
+     * screened result.
+     */
+    public static function findRefusalTextOfReason(?string $reason): ?string
+    {
+        if ($reason === null || !str_starts_with($reason, static::REFUSAL_REASON_PREFIX)) {
+            return null;
+        }
+        $refusalText = trim(substr($reason, strlen(static::REFUSAL_REASON_PREFIX)));
+        return $refusalText !== '' ? $refusalText . '.' : null;
+    }
+
+    /**
+     * The reason of a download as a result or a report states it: a refused background job as the fact
+     * {@see REFUSED_REASON} (the refusal text of ddd-agents goes into the platform note), any other reason as it is
+     */
+    public static function buildFactualReason(?string $reason): ?string
+    {
+        return static::findRefusalTextOfReason($reason) !== null ? static::REFUSED_REASON : $reason;
     }
 
     /**

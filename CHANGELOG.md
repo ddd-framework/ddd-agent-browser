@@ -23,18 +23,30 @@
   is "Resumable: it continues where it stood.", the site answer and the end report no longer name a getWebDownload
   call, a file job's heading is `SAVED_FILES_HEADING` without "never run". The guidance moved into the platform note:
   `RUNNING_GUIDANCE`, `RESUME_GUIDANCE`, `SCAN_PENDING_GUIDANCE`, `FILES_FOREIGN_NOTE` (`buildGuidanceLines()`); the
-  end report, a background-job outcome without a platform note, relies on the agent skill. Still quoted into the
-  result (texts of ddd-agents, open): the detached-job sentence (`AgentBackgroundJob::buildDetachedAnswerText()`) of a
-  call that goes on in the background, and a `Reason:` that quotes a refused background-job admission
-  (`BrowserDownloadBackgroundJobsService::buildRefusalReason()`); both read as instructions. — reference
+  end report, a background-job outcome without a platform note, relies on the agent skill. — reference
   `web-downloads.md` › "Where the files land", agent skill `Agent.Web.Downloads` › Jobs.
+- fix(downloads): the texts of ddd-agents that say what to do no longer reach the screened result. A download that goes
+  on as a background job: the result states `BrowserDownloadAnswersService::BACKGROUND_JOB_SENTENCE` ("It runs on in
+  the background as background job #N (limit S s); …", `buildRunningLine()`); ddd-agents' sentence
+  (`AgentBackgroundJob::buildDetachedAnswerText()`, "do not wait for it and do not check on it … Never report it as
+  finished") and `STOP_GUIDANCE` go into the platform note instead of `RUNNING_GUIDANCE`. `buildPagesAnswer()`,
+  `buildSiteAnswer()`, `buildFilesAnswer()` and `buildProgressAnswer()` take the `AgentBackgroundJob` (parameter
+  `$agentBackgroundJob`, type `AgentBackgroundJob|string|null`; a string — the sentence, as passed before — is never
+  quoted and counts as a job without id), `buildGuidanceLines()` takes it as an optional second argument. A refused
+  background job: the stored reason is unchanged (`REFUSAL_REASON_PREFIX` + the refusal text, shown whole on the admin
+  screens); the result's `Reason:` and the end report's marked reason state
+  `BrowserDownloadBackgroundJobsService::REFUSED_REASON` (`buildFactualReason()`), the refusal text ("Wait for one to
+  end, or stop one with …") goes into the platform note (`findRefusalTextOfReason()`). — reference `web-downloads.md`
+  › "Where the files land" (Texts of ddd-agents stay out of the result), agent skill `Agent.Web.Downloads` › Jobs.
 - fix(downloads): the manifest of a page is named by the path the drive answered for it, not built from the folder: the
   manifest gets a file row (role `BrowserDownloadFile::ROLE_MANIFEST`, `findManifestPath()`); pages done before have
   none and keep the folder + `manifest.json`. The manifest row counts like page.md (`ROLE_TEXT`): one more file per
   done page in `fileCount` / `filesDone` (the "files X of Y" of the state line, the background job's progress and the
   admin screens) and in `bytesStored`; while the drive scans it, in the count of `SCAN_PENDING_SENTENCE`; refused by
-  the drive, in `failedCount` and the progress answer's "Not saved:". A page answer names it on its `Manifest:` line
-  only. No quota reads these counters. No schema change.
+  the drive, in `failedCount` and the "Not saved:" of the progress answer and of the page answer. A page answer names
+  a stored manifest on its `Manifest:` line only. A manifest the drive refused has no path: no `Manifest:` line,
+  `findManifestPath()` answers null, the saved-page lines say "manifest not saved", `getManifestPaths()` / the fact
+  `manifestPaths` leave it out (shorter than `pageFolderPaths` then). No quota reads these counters. No schema change.
 - fix(downloads): an answer loads its saved pages once, at most 11 page rows and only their page-folder files
   (`findListedSavedPages()` → `BrowserDownloadSavedPages`, `BrowserDownloadPagesService::findPagesOfDownloadInStates()`,
   `BrowserDownloadFilesService::findFilesOfPagesWithRoles()`), shared by the text and the facts; before, every page
@@ -44,11 +56,13 @@
 - feat(downloads): `AI.Browser.downloads.rootFolder` (default `web`, behaviour unchanged): the folder the files of
   sites go under, `<rootFolder>/<domain>` (`BrowserFileSinksService::buildWebFolder()`, `getWebRootFolder()`; also the
   design tools' files). A relative path of at most two segments, no `..`, no slashes at the ends, letters, digits, `.`,
-  `-`, `_`, a leading dot allowed (`.agent/web`: a hidden system folder of the drive); an invalid value throws
+  `-`, `_`, a leading dot allowed (`.agent/web`: a hidden system folder of the drive), no segment ending in a dot
+  (`web.`); an invalid value throws
   `InternalErrorException` naming the setting and the reason (`findInvalidWebRootFolderReason()`) wherever a site
   folder is built: a download tool call fails with that text before a job exists, a design tool's store fails, the
   worker run of a running page job fails (`handleFailedSlice()`: retried, FAILED with the reason after the fourth run);
-  a value that is no string counts as missing (`web`). A change applies to folders built afterwards: a running page job
+  a value that is no string (an array, a number, a bool) throws the same way (`readWebRootFolderSetting()`, protected;
+  only a missing or empty setting is `web`). A change applies to folders built afterwards: a running page job
   puts the pages it captures later and their assets under the new root. The answers name the real folders; tool
   descriptions, the agent skill and the references say `<web root>` instead of `web/`. Host note: the sink must accept
   the folder — ddd-clouddrive's browser sink up to 0.14.2 refuses a leading-dot segment and falls back to the site
@@ -58,7 +72,9 @@
 - fix: the docblock of `BrowserDownloadWorkService::DEFAULT_PAGE_PARTS` is back on its constant; the role `text` is
   `BrowserDownloadFile::ROLE_TEXT`; the response DTO says it lists at most 10 pages.
 - test(downloads): `BrowserDownloadAnswersTest` (facts in the answers, guidance per state, the drive-answered manifest,
-  the fallback of old pages, one limited lookup), `BrowserWebRootFolderTest`, integration
+  the fallback of old pages, a refused manifest, one limited lookup), `BrowserWebRootFolderTest` (also a trailing dot,
+  a value that is no string), `BrowserDownloadBackgroundJobTest` (the background job and a refusal as facts, their
+  texts in the platform note), integration
   `BrowserDownloadSavedPagesDatabaseTest` (MariaDB and PostgreSQL).
 
 ## 0.9.1

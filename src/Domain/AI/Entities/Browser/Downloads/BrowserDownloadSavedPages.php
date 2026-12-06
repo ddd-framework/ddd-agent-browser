@@ -26,9 +26,18 @@ class BrowserDownloadSavedPages extends ObjectSet
         return array_values(array_map(static fn (BrowserDownloadSavedPage $browserDownloadSavedPage): string => (string)$browserDownloadSavedPage->folderPath, $this->getElements()));
     }
 
-    /** @return string[] The manifests, in the order of {@see getFolderPaths()} */
+    /**
+     * @return string[] The manifests the drive holds, in the order of {@see getFolderPaths()}; a page whose manifest the
+     *         drive refused has none (its folder is listed, its manifest not)
+     */
     public function getManifestPaths(): array
     {
-        return array_values(array_map(static fn (BrowserDownloadSavedPage $browserDownloadSavedPage): string => (string)$browserDownloadSavedPage->manifestPath, $this->getElements()));
+        $manifestPaths = [];
+        foreach ($this->getElements() as $browserDownloadSavedPage) {
+            if ($browserDownloadSavedPage->manifestPath !== null) {
+                $manifestPaths[] = $browserDownloadSavedPage->manifestPath;
+            }
+        }
+        return $manifestPaths;
     }
 }

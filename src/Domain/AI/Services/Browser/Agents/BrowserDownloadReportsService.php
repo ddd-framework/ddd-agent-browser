@@ -9,6 +9,7 @@ use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadFile;
 use DDD\Domain\AI\Entities\Drives\AgentDriveFile;
 use DDD\Domain\AI\Entities\MCPPackages\ToolResultUntrustedSegments;
 use DDD\Domain\AI\Services\Browser\Agents\BackgroundJobs\BrowserDownloadBackgroundJobProviderService;
+use DDD\Domain\AI\Services\Browser\Agents\BackgroundJobs\BrowserDownloadBackgroundJobsService;
 use DDD\Domain\AI\Services\Browser\Downloads\BrowserDownloadFilesService;
 use DDD\Infrastructure\Services\DDDService;
 use DDD\Infrastructure\Services\Service;
@@ -56,7 +57,8 @@ class BrowserDownloadReportsService extends Service
             (string)$browserDownload->folderPath
         );
         if ($browserDownload->reason !== null) {
-            $reportText .= ' Reason: ' . ToolResultUntrustedSegments::wrapSingleLine(static::REASON_SOURCE, (string)$browserDownload->reason) . '.';
+            // a refused background job as the fact: the refusal text of ddd-agents says what to do
+            $reportText .= ' Reason: ' . ToolResultUntrustedSegments::wrapSingleLine(static::REASON_SOURCE, (string)BrowserDownloadBackgroundJobsService::buildFactualReason($browserDownload->reason)) . '.';
         }
         $pendingScanCount = $this->getBrowserDownloadFilesService()->countFiles((int)$browserDownload->id, [BrowserDownloadFile::STATE_SCAN_PENDING]);
         if ($pendingScanCount > 0) {

@@ -38,10 +38,10 @@ class BrowserWebRootFolderTest extends TestCase
 
     public function testTheRootIsAPlainRelativeFolderOfAtMostTwoSegments(): void
     {
-        foreach (['web', '.agent/web', 'Web_Downloads', 'agent-files/web.v2', '.web'] as $validRootFolder) {
+        foreach (['web', '.agent/web', 'Web_Downloads', 'agent-files/web.v2', '.web', 'a', '.a', str_repeat('a', 119), '.' . str_repeat('a', 119)] as $validRootFolder) {
             self::assertNull(BrowserFileSinksService::findInvalidWebRootFolderReason($validRootFolder), $validRootFolder);
         }
-        foreach (['/web', 'web/', '../web', 'a/../web', '.', '..', 'a//b', 'a/b/c', 'we b', 'web\\x', '..agent/web', '.agent/.', str_repeat('a', 121)] as $invalidRootFolder) {
+        foreach (['/web', 'web/', '../web', 'a/../web', '.', '..', 'a//b', 'a/b/c', 'we b', 'web\\x', '..agent/web', '.agent/.', 'web.', '.agent/web.', 'web../x', str_repeat('a', 121)] as $invalidRootFolder) {
             self::assertNotNull(BrowserFileSinksService::findInvalidWebRootFolderReason($invalidRootFolder), $invalidRootFolder);
         }
     }
@@ -51,6 +51,30 @@ class BrowserWebRootFolderTest extends TestCase
         $this->expectException(InternalErrorException::class);
         $this->expectExceptionMessage(BrowserFileSinksService::WEB_ROOT_FOLDER_SETTING);
         (new ConfiguredRootBrowserFileSinksService('../outside'))->buildWebFolder('https://example.com/');
+    }
+
+    /** A segment ending in a dot is refused with its reason: drives and file systems strip or refuse a trailing dot */
+    public function testASegmentEndingInADotIsRefused(): void
+    {
+        self::assertStringContainsString('no trailing dot', (string)BrowserFileSinksService::findInvalidWebRootFolderReason('web.'));
+        $this->expectException(InternalErrorException::class);
+        $this->expectExceptionMessage(BrowserFileSinksService::WEB_ROOT_FOLDER_SETTING . ' "web." is no valid folder');
+        (new ConfiguredRootBrowserFileSinksService('web.'))->getWebRootFolder();
+    }
+
+    /** A setting that is no string (an array, a number, a bool) fails loudly instead of falling back to `web` */
+    public function testASettingThatIsNoStringFailsWithItsName(): void
+    {
+        foreach ([['.agent', 'web'], 42, true] as $configuredValue) {
+            try {
+                (new ConfiguredRootBrowserFileSinksService($configuredValue))->buildWebFolder('https://example.com/');
+                self::fail('no fallback to web for ' . get_debug_type($configuredValue));
+            } catch (InternalErrorException $internalErrorException) {
+                self::assertStringContainsString(BrowserFileSinksService::WEB_ROOT_FOLDER_SETTING . ' is no valid folder: a string', $internalErrorException->getMessage());
+                self::assertStringContainsString(get_debug_type($configuredValue), $internalErrorException->getMessage());
+            }
+        }
+        self::assertSame('web', (new ConfiguredRootBrowserFileSinksService(null))->getWebRootFolder(), 'a missing setting stays web');
     }
 
     /** A download under `.agent/web`: the job, its pages, the answers and the end report name the configured root */

@@ -10,6 +10,7 @@ use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadParameters;
 use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadSavedPages;
 use DDD\Domain\AI\Entities\Browser\Renderer\BrowserRendererContract;
 use DDD\Domain\AI\Entities\Conversations\Agent\AgentToolCallProvenance;
+use DDD\Domain\AI\Entities\Conversations\BackgroundJobs\AgentBackgroundJob;
 use DDD\Domain\AI\Entities\Conversations\Agent\Decisions\OwnerConsent\OwnerConsentReservations;
 use DDD\Domain\AI\Entities\MCPPackages\MCPPackage;
 use DDD\Domain\AI\Entities\MCPPackages\MCPRequiresAccountRights;
@@ -126,8 +127,8 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
         );
         $this->markConsentsUsed($browserAgentSessionsService, $callProvenance, $ownerConsentReservations);
         $browserDownload = $browserDownloadsService->runJob($browserDownload, $this->findDetachWindowSeconds($callProvenance), false);
-        $backgroundJobText = $this->detachIntoBackgroundJob($browserDownload, $callProvenance);
-        return $this->buildDownloadResponse($browserDownload, $browserDownloadAnswersService->buildPagesAnswer($browserDownload, $backgroundJobText), $browserDownloadAnswersService);
+        $agentBackgroundJob = $this->detachIntoBackgroundJob($browserDownload, $callProvenance);
+        return $this->buildDownloadResponse($browserDownload, $browserDownloadAnswersService->buildPagesAnswer($browserDownload, $agentBackgroundJob), $browserDownloadAnswersService, null, $agentBackgroundJob);
     }
 
     /**
@@ -185,13 +186,14 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
         );
         $this->markConsentsUsed($browserAgentSessionsService, $callProvenance, $ownerConsentReservations);
         $browserDownload = $browserDownloadsService->runJob($browserDownload, $this->findDetachWindowSeconds($callProvenance), false);
-        $backgroundJobText = $this->detachIntoBackgroundJob($browserDownload, $callProvenance);
+        $agentBackgroundJob = $this->detachIntoBackgroundJob($browserDownload, $callProvenance);
         $browserDownloadSavedPages = $browserDownloadAnswersService->findListedSavedPages($browserDownload);
         return $this->buildDownloadResponse(
             $browserDownload,
-            $browserDownloadAnswersService->buildSiteAnswer($browserDownload, $backgroundJobText, $browserDownloadSavedPages),
+            $browserDownloadAnswersService->buildSiteAnswer($browserDownload, $agentBackgroundJob, $browserDownloadSavedPages),
             $browserDownloadAnswersService,
-            $browserDownloadSavedPages
+            $browserDownloadSavedPages,
+            $agentBackgroundJob
         );
     }
 
@@ -235,8 +237,8 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
         );
         $this->markConsentsUsed($browserAgentSessionsService, $callProvenance, $ownerConsentReservations);
         $browserDownload = $browserDownloadsService->runJob($browserDownload, $this->findDetachWindowSeconds($callProvenance), false);
-        $backgroundJobText = $this->detachIntoBackgroundJob($browserDownload, $callProvenance);
-        return $this->buildDownloadResponse($browserDownload, $browserDownloadAnswersService->buildFilesAnswer($browserDownload, $backgroundJobText), $browserDownloadAnswersService);
+        $agentBackgroundJob = $this->detachIntoBackgroundJob($browserDownload, $callProvenance);
+        return $this->buildDownloadResponse($browserDownload, $browserDownloadAnswersService->buildFilesAnswer($browserDownload, $agentBackgroundJob), $browserDownloadAnswersService, null, $agentBackgroundJob);
     }
 
     /**
@@ -266,7 +268,7 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
             throw new BadRequestException('No download ' . $requestDto->download . ' in this conversation: use the id a save tool answered (dl-…).');
         }
         $action = $requestDto->action !== null ? strtolower(trim($requestDto->action)) : null;
-        $backgroundJobText = null;
+        $agentBackgroundJob = null;
         if ($action === 'stop') {
             $browserDownload = $this->getBrowserDownloadBackgroundJobsService()->stopDownloadByAgent($browserDownload);
         } elseif ($action === 'resume') {
@@ -278,7 +280,6 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
             }
             if ($browserDownloadsService->resumeJob($browserDownload)) {
                 $agentBackgroundJob = $this->getBrowserDownloadBackgroundJobsService()->startBackgroundJobOfResumedDownload($browserDownload, $callProvenance);
-                $backgroundJobText = ($agentBackgroundJob !== null ? $agentBackgroundJob->buildDetachedAnswerText(BrowserDownloadBackgroundJobsService::findLimitSecondsOfJob($agentBackgroundJob)) : null);
             }
         } elseif ($action !== null && $action !== '') {
             throw new BadRequestException('`action` is `stop` or `resume`; leave it out for the state.');
@@ -288,9 +289,10 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
         $browserDownloadSavedPages = $browserDownloadAnswersService->findListedSavedPages($browserDownload);
         return $this->buildDownloadResponse(
             $browserDownload,
-            $browserDownloadAnswersService->buildProgressAnswer($browserDownload, $backgroundJobText, $browserDownloadSavedPages),
+            $browserDownloadAnswersService->buildProgressAnswer($browserDownload, $agentBackgroundJob, $browserDownloadSavedPages),
             $browserDownloadAnswersService,
-            $browserDownloadSavedPages
+            $browserDownloadSavedPages,
+            $agentBackgroundJob
         );
     }
 
@@ -299,12 +301,15 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
      * and manifest) and the platform's guidance as the platform note, beside the result
      * @param BrowserDownloadSavedPages|null $browserDownloadSavedPages the listed saved pages the answer text was built
      *        from; loaded here when the answer had none (a page or file job)
+     * @param AgentBackgroundJob|null $agentBackgroundJob the background job the download went on as in this call: the
+     *        result names it, its sentence of ddd-agents goes into the platform note
      */
     protected function buildDownloadResponse(
         BrowserDownload $browserDownload,
         string $answerText,
         BrowserDownloadAnswersService $browserDownloadAnswersService,
-        ?BrowserDownloadSavedPages $browserDownloadSavedPages = null
+        ?BrowserDownloadSavedPages $browserDownloadSavedPages = null,
+        ?AgentBackgroundJob $agentBackgroundJob = null
     ): WebDownloadMcpResponseDto {
         $browserDownloadSavedPages ??= $browserDownloadAnswersService->findListedSavedPages($browserDownload);
         $webDownloadMcpResponseDto = WebDownloadMcpResponseDto::withText($answerText);
@@ -313,7 +318,7 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
         $webDownloadMcpResponseDto->folderPath = $browserDownload->folderPath;
         $webDownloadMcpResponseDto->pageFolderPaths = $browserDownloadSavedPages->getFolderPaths();
         $webDownloadMcpResponseDto->manifestPaths = $browserDownloadSavedPages->getManifestPaths();
-        foreach ($browserDownloadAnswersService->buildGuidanceLines($browserDownload) as $guidanceLine) {
+        foreach ($browserDownloadAnswersService->buildGuidanceLines($browserDownload, $agentBackgroundJob) as $guidanceLine) {
             $webDownloadMcpResponseDto->addGuidanceLine($guidanceLine);
         }
         return $webDownloadMcpResponseDto;
@@ -421,16 +426,16 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
 
     /**
      * A job still running after the detach window becomes a background job of the conversation (its next worker run
-     * queued); answers ddd-agents' sentence of that job, or null (the job ended within the window, or the background job
-     * was refused and the job is STOPPED with the refusal as its reason).
+     * queued); answers that background job, or null (the job ended within the window, or the background job was refused
+     * and the job is STOPPED with the refusal as its reason). Its sentence of ddd-agents goes into the platform note,
+     * never into the screened result.
      */
-    protected function detachIntoBackgroundJob(BrowserDownload $browserDownload, AgentToolCallProvenance $callProvenance): ?string
+    protected function detachIntoBackgroundJob(BrowserDownload $browserDownload, AgentToolCallProvenance $callProvenance): ?AgentBackgroundJob
     {
         if (!$browserDownload->isRunning()) {
             return null;
         }
-        $agentBackgroundJob = $this->getBrowserDownloadBackgroundJobsService()->detachDownloadIntoBackgroundJob($browserDownload, $callProvenance);
-        return ($agentBackgroundJob !== null ? $agentBackgroundJob->buildDetachedAnswerText(BrowserDownloadBackgroundJobsService::findLimitSecondsOfJob($agentBackgroundJob)) : null);
+        return $this->getBrowserDownloadBackgroundJobsService()->detachDownloadIntoBackgroundJob($browserDownload, $callProvenance);
     }
 
     /**

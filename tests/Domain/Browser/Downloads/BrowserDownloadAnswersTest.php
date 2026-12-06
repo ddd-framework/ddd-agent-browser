@@ -210,7 +210,39 @@ class BrowserDownloadAnswersTest extends TestCase
         $failedManifestFile->state = BrowserDownloadFile::STATE_FAILED;
         $failedManifestFile->drivePath = 'web/example.com/pages/funktionen/other.json';
         $oldPageFiles->add($failedManifestFile);
-        self::assertSame('web/example.com/pages/funktionen/manifest.json', $answersService->findManifestPath($oldPageFiles, 'web/example.com/pages/funktionen'), 'a manifest not stored is not named');
+        self::assertNull($answersService->findManifestPath($oldPageFiles, 'web/example.com/pages/funktionen'), 'a manifest the drive refused has no path: neither its own nor the folder fallback');
+    }
+
+    /**
+     * A manifest the drive refused: listed under "Not saved:" (it counts in `failedCount`), no `Manifest:` line and no
+     * manifest in the saved-page lines, the facts or the end report (the fallback path does not exist)
+     */
+    public function testARefusedManifestIsListedAsNotSavedAndNamedNowhere(): void
+    {
+        $recordingDownloadFileSink = new RecordingDownloadFileSink();
+        $recordingDownloadFileSink->quarantinedFileNames[] = BrowserDownloadWorkService::MANIFEST_FILE_NAME;
+        $wiredBrowserDownloadsService = new WiredBrowserDownloadsService($recordingDownloadFileSink);
+        $browserDownload = $this->runSavedPageJob($wiredBrowserDownloadsService, 'https://www.example.com/de-de/funktionen');
+        $answersService = new WiredBrowserDownloadAnswersService($wiredBrowserDownloadsService);
+        self::assertSame(1, (int)$browserDownload->failedCount, 'the refused manifest counts as failed');
+
+        $pagesAnswer = $answersService->buildPagesAnswer($browserDownload);
+        self::assertStringContainsString('Folder: web/example.com/pages/de-de-funktionen/', $pagesAnswer);
+        self::assertStringNotContainsString('Manifest:', $pagesAnswer, 'no path of a manifest that does not exist');
+        self::assertMatchesRegularExpression('~Not saved:\n- manifest\.json: quarantined~', $pagesAnswer, 'the refused manifest is listed with what failed');
+
+        $browserDownloadSavedPages = $answersService->findListedSavedPages($browserDownload);
+        self::assertSame(['web/example.com/pages/de-de-funktionen'], $browserDownloadSavedPages->getFolderPaths());
+        self::assertSame([], $browserDownloadSavedPages->getManifestPaths());
+        self::assertNull($browserDownloadSavedPages->first()?->manifestPath);
+
+        $progressAnswer = $answersService->buildProgressAnswer($browserDownload);
+        self::assertStringContainsString('folder web/example.com/pages/de-de-funktionen/, manifest not saved', $progressAnswer);
+        self::assertStringContainsString('- manifest.json: quarantined', $progressAnswer);
+        self::assertStringNotContainsString('de-de-funktionen/manifest.json', $progressAnswer);
+
+        $reportText = (new WiredBrowserDownloadReportsService($wiredBrowserDownloadsService))->buildReportText($browserDownload);
+        self::assertStringNotContainsString('manifest.json', $reportText);
     }
 
     /** The saved pages of an answer come from one lookup of at most LISTED_SAVED_PAGES + 1 pages, shared by text and facts */

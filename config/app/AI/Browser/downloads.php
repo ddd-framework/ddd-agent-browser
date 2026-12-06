@@ -15,9 +15,9 @@ declare(strict_types=1);
  */
 return [
     // the folder of the drive the files of sites go under: `<rootFolder>/<domain>` (pages, assets, logo, files; also the
-    // design tools' files). A relative path of at most 2 segments, letters, digits, `.`, `-`, `_`, no `..`, no leading
-    // slash; a leading dot is allowed (`.agent/web`: a hidden system folder of the drive; the host's file sink must
-    // accept such a folder). An invalid value fails every store with the setting's name.
+    // design tools' files). A string: a relative path of at most 2 segments, letters, digits, `.`, `-`, `_`, no `..`, no
+    // leading slash, no segment ending in a dot; a leading dot is allowed (`.agent/web`: a hidden system folder of the
+    // drive; the host's file sink must accept such a folder). An invalid value fails every store with the setting's name.
     'rootFolder' => 'web',
     // seconds one worker run works before it queues the job again (no worker is bound for long)
     'workerSliceSeconds' => 240,

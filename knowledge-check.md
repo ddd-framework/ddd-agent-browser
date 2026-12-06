@@ -27,22 +27,34 @@ Since: v0.9.1
   `SCAN_PENDING_SENTENCE` (count only), `BrowserDownloadReportsService::RESUME_SENTENCE` ("Resumable: …"),
   `SAVED_FILES_HEADING` are facts. — `references/web-downloads.md` › "Where the files land" (guidance table);
   agent skill `Agent.Web.Downloads` › Jobs.
+- fix(downloads): texts of ddd-agents out of the screened result — a background job as the fact
+  `BACKGROUND_JOB_SENTENCE` (`buildRunningLine()`), ddd-agents' detached-job sentence and `STOP_GUIDANCE` in the
+  platform note (`buildGuidanceLines()` with the `AgentBackgroundJob`); a refused background job as the fact
+  `BrowserDownloadBackgroundJobsService::REFUSED_REASON` in the `Reason:` lines and the end report
+  (`buildFactualReason()`), the refusal text in the platform note (`findRefusalTextOfReason()`,
+  `REFUSAL_REASON_PREFIX`). — `references/web-downloads.md` › "Where the files land" (Texts of ddd-agents stay out of
+  the result, guidance table); agent skill `Agent.Web.Downloads` › Jobs (quoted answer sentence).
 - fix(downloads): the manifest's own file row (`BrowserDownloadFile::ROLE_MANIFEST`, `PAGE_FOLDER_ROLES`, `ROLE_TEXT`)
-  keeps the path the drive answered; `findManifestPath()` falls back to `buildManifestPathOfFolder()` for older pages.
-  — `references/web-downloads.md` › "Where the files land" (Exact paths in every answer).
+  keeps the path the drive answered; `findManifestPath()` falls back to `buildManifestPathOfFolder()` for older pages;
+  a manifest the drive refused is listed under "Not saved:" and has no path (`findManifestPath()` null,
+  `isRefusedFile()`, "manifest not saved", left out of `getManifestPaths()`). — `references/web-downloads.md` › "Where
+  the files land" (Exact paths in every answer).
 - fix(downloads): the saved pages of an answer are loaded once and limited (`findListedSavedPages()`,
   `BrowserDownloadSavedPages`, `BrowserDownloadSavedPage`, `BrowserDownloadPagesService::findPagesOfDownloadInStates()`,
   `BrowserDownloadFilesService::findFilesOfPagesWithRoles()`). — `references/web-downloads.md` › "Where the files land"
   (Saved pages, loaded once).
 - feat(downloads): `AI.Browser.downloads.rootFolder` (`BrowserFileSinksService::getWebRootFolder()`,
   `findInvalidWebRootFolderReason()`, `WEB_ROOT_FOLDER_SETTING`, `DEFAULT_WEB_ROOT_FOLDER`,
-  `MAX_WEB_ROOT_FOLDER_SEGMENTS`, `WEB_ROOT_FOLDER_SEGMENT_PATTERN`). — README › "Web downloads";
+  `MAX_WEB_ROOT_FOLDER_SEGMENTS`, `WEB_ROOT_FOLDER_SEGMENT_PATTERN`; no segment ending in a dot, a value that is no
+  string fails like an invalid one, `readWebRootFolderSetting()`). — README › "Web downloads";
   `references/web-downloads.md` › "Where the files land" (The web root), › Configuration, › Troubleshooting; SKILL.md
   (Refs line); agent skill `Agent.Web.Downloads` › Where it lands; `config/app/AI/Browser/downloads.php`.
 - fix: docblock of `DEFAULT_PAGE_PARTS`, the DTO's 10-page note. — no knowledge beyond the code.
 - test(downloads): `BrowserDownloadAnswersTest` (exact folder and manifest in every answer, the drive-answered folder
   and manifest, the old-page fallback, one limited lookup, facts in the answers and guidance per state),
-  `BrowserWebRootFolderTest`, integration `BrowserDownloadSavedPagesDatabaseTest`. — test files; CHANGELOG.md only.
+  a refused manifest, `BrowserWebRootFolderTest` (trailing dot, a value that is no string),
+  `BrowserDownloadBackgroundJobTest` (background job and refusal as facts, their texts as guidance), integration
+  `BrowserDownloadSavedPagesDatabaseTest`. — test files; CHANGELOG.md only.
 
 ## New symbols
 
@@ -54,16 +66,18 @@ Since: v0.9.1
 
 New public members of existing classes, named in `references/web-downloads.md`:
 `BrowserDownloadAnswersService::LISTED_SAVED_PAGES`, `EXACT_PATHS_SENTENCE`, `RUNNING_GUIDANCE`, `RESUME_GUIDANCE`,
-`SCAN_PENDING_GUIDANCE`, `FILES_FOREIGN_NOTE`, `SAVED_FILES_HEADING`, `buildGuidanceLines()`, `findListedSavedPages()`,
+`SCAN_PENDING_GUIDANCE`, `FILES_FOREIGN_NOTE`, `SAVED_FILES_HEADING`, `BACKGROUND_JOB_SENTENCE`, `STOP_GUIDANCE`,
+`buildRunningLine()`, `isRefusedFile()`, `buildGuidanceLines()`, `findListedSavedPages()`,
 `findPageFolderPath()`, `findManifestPath()`, `buildManifestPathOfFolder()`, `buildSavedPageLines()`;
 `BrowserDownloadReportsService::buildSavedPagesText()`; `BrowserDownloadWorkService::MANIFEST_FILE_NAME`,
 `PAGE_MARKDOWN_FILE_NAME`, `SITE_LIST_FILE_NAME`; `BrowserDownloadFile::ROLE_TEXT`, `ROLE_MANIFEST`,
 `PAGE_FOLDER_ROLES`; `BrowserDownloadPagesService::findPagesOfDownloadInStates()`;
-`BrowserDownloadFilesService::findFilesOfPagesWithRoles()`; `BrowserFileSinksService::getWebRootFolder()`,
+`BrowserDownloadFilesService::findFilesOfPagesWithRoles()`; `BrowserDownloadBackgroundJobsService::REFUSAL_REASON_PREFIX`,
+`REFUSED_REASON`, `findRefusalTextOfReason()`, `buildFactualReason()`; `BrowserFileSinksService::getWebRootFolder()`,
 `findInvalidWebRootFolderReason()`, `WEB_ROOT_FOLDER_SETTING`, `DEFAULT_WEB_ROOT_FOLDER`,
 `MAX_WEB_ROOT_FOLDER_SEGMENTS`, `WEB_ROOT_FOLDER_SEGMENT_PATTERN`. Helpers without own knowledge (internal steps of
 the above): `findPageMarkdownPath()`, `buildSiteListPath()`, `countPendingScanFiles()`,
-`findConfiguredWebRootFolder()` (protected), `BrowserDownloadSavedPages::getFolderPaths()`, `getManifestPaths()`.
+`findConfiguredWebRootFolder()`, `readWebRootFolderSetting()` (protected), `BrowserDownloadSavedPages::getFolderPaths()`, `getManifestPaths()`.
 Removed before release: `findSavedPages()`, `findSavedPageFolderPaths()`.
 
 ## Knowledge pass (a session that did not build the change)
@@ -109,9 +123,10 @@ Removed before release: `findSavedPages()`, `findSavedPageFolderPaths()`.
   without writing anywhere. Docs fixed in this pass: CHANGELOG and reference name which counters the manifest row
   changes (`fileCount`, `filesDone`, `bytesStored`, the scan-pending count, `failedCount`) and that no quota reads
   them; where an invalid `rootFolder` fails, that a non-string value counts as missing, and that a change applies to
-  folders built afterwards; the two ddd-agents texts that still reach the screened result. Code findings, reported to
-  the maintainer, not blocking 0.9.2: ddd-agents' detached-job sentence (`$backgroundJobText`) and a `Reason:` quoting
-  an admission refusal still put instructions into the screened result; a manifest the drive refused is skipped in the
-  page answer's "Not saved:" while its `Manifest:` line names a path that does not exist; `buildFailureLines()` still
-  loads every page and file of a job per progress answer; `BrowserDownloadSavedPages` keyed by folder merges two pages
-  that share one folder; a segment may end in a dot (`web.`).
+  folders built afterwards. Code findings of that review, fixed before the tag: ddd-agents' detached-job sentence and a
+  `Reason:` quoting an admission refusal reached the screened result (now facts in the result, the texts in the
+  platform note); a manifest the drive refused was missing from the page answer's "Not saved:" while its `Manifest:`
+  line named a path that does not exist (now listed, no path named); a segment could end in a dot (`web.`) and a
+  value that is no string fell back to `web` (both now fail with the setting's name). Not blocking 0.9.2, kept for a
+  later release: `buildFailureLines()` still loads every page and file of a job per progress answer;
+  `BrowserDownloadSavedPages` keyed by folder merges two pages that share one folder.
