@@ -28,9 +28,9 @@ use DDD\Domain\AI\Services\Browser\Downloads\BrowserDownloadsService;
 use DDD\Infrastructure\Exceptions\BadRequestException;
 use DDD\Domain\AI\Services\Conversations\BackgroundJobs\AgentBackgroundJobsService;
 use DDD\Infrastructure\Services\DDDService;
-use DDD\Presentation\Mcp\Client\Browser\Dtos\BrowserMcpResponseDto;
 use DDD\Presentation\Mcp\Client\Browser\Dtos\WebDownloadGetRequestDto;
 use DDD\Presentation\Mcp\Client\Browser\Dtos\WebFileSaveRequestDto;
+use DDD\Presentation\Mcp\Client\Browser\Dtos\WebDownloadMcpResponseDto;
 use DDD\Presentation\Mcp\Client\Browser\Dtos\WebPageSaveRequestDto;
 use DDD\Presentation\Mcp\Client\Browser\Dtos\WebSiteSaveRequestDto;
 
@@ -77,8 +77,10 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
      * Save web pages into the own drive: per page a folder web/<domain>/pages/<slug>/ with manifest.json (page facts,
      * every file with role, type from the bytes, size, source URL, alt text), page.md, page.html, source.html and
      * screenshots in 2000 px parts; pictures and other files once per site under web/<domain>/assets/, the logo files in
-     * web/<domain>/. Without `url` and `urls`: the page open in the browser session, as it is now (after clicks). Read
-     * the result with readDocument (page.md, manifest.json) and viewImages; count and compare in the sandbox.
+     * web/<domain>/. The slug is made from the whole address path (/de-de/funktionen → pages/de-de-funktionen/): the
+     * answer names each page's folder, manifest and page.md exactly (getWebDownload again for a job that ran on). Without
+     * `url` and `urls`: the page open in the browser session, as it is now (after clicks). Read the result with
+     * readDocument (page.md, manifest.json) and viewImages; count and compare in the sandbox.
      *
      * @example {"url": "https://example.com/product"}
      * @example {"urls": ["https://a.example/", "https://b.example/"], "parts": ["text", "images", "screenshots"]}
@@ -97,7 +99,7 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
         BrowserDownloadsService $browserDownloadsService,
         BrowserDownloadAnswersService $browserDownloadAnswersService,
         AgentToolCallProvenance $callProvenance
-    ): BrowserMcpResponseDto {
+    ): WebDownloadMcpResponseDto {
         $browserAgentSessionsService->requireInteractiveBrowsing();
         $urls = $this->collectUrls($requestDto->url, $requestDto->urls, __FUNCTION__);
         $browserDownloadParameters = new BrowserDownloadParameters();
@@ -123,7 +125,7 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
         $this->markConsentsUsed($browserAgentSessionsService, $callProvenance, $ownerConsentReservations);
         $browserDownload = $browserDownloadsService->runJob($browserDownload, $this->findDetachWindowSeconds($callProvenance), false);
         $backgroundJobText = $this->detachIntoBackgroundJob($browserDownload, $callProvenance);
-        return BrowserMcpResponseDto::withText($browserDownloadAnswersService->buildPagesAnswer($browserDownload, $backgroundJobText));
+        return $this->buildDownloadResponse($browserDownload, $browserDownloadAnswersService->buildPagesAnswer($browserDownload, $backgroundJobText), $browserDownloadAnswersService);
     }
 
     /**
@@ -150,7 +152,7 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
         BrowserDownloadsService $browserDownloadsService,
         BrowserDownloadAnswersService $browserDownloadAnswersService,
         AgentToolCallProvenance $callProvenance
-    ): BrowserMcpResponseDto {
+    ): WebDownloadMcpResponseDto {
         $browserAgentSessionsService->requireInteractiveBrowsing();
         $urls = $this->collectUrls($requestDto->url, [], __FUNCTION__);
         if ($urls === []) {
@@ -182,7 +184,7 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
         $this->markConsentsUsed($browserAgentSessionsService, $callProvenance, $ownerConsentReservations);
         $browserDownload = $browserDownloadsService->runJob($browserDownload, $this->findDetachWindowSeconds($callProvenance), false);
         $backgroundJobText = $this->detachIntoBackgroundJob($browserDownload, $callProvenance);
-        return BrowserMcpResponseDto::withText($browserDownloadAnswersService->buildSiteAnswer($browserDownload, $backgroundJobText));
+        return $this->buildDownloadResponse($browserDownload, $browserDownloadAnswersService->buildSiteAnswer($browserDownload, $backgroundJobText), $browserDownloadAnswersService);
     }
 
     /**
@@ -206,7 +208,7 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
         BrowserDownloadsService $browserDownloadsService,
         BrowserDownloadAnswersService $browserDownloadAnswersService,
         AgentToolCallProvenance $callProvenance
-    ): BrowserMcpResponseDto {
+    ): WebDownloadMcpResponseDto {
         $browserAgentSessionsService->requireInteractiveBrowsing();
         $urls = $this->collectUrls($requestDto->url, $requestDto->urls, __FUNCTION__);
         if ($urls === []) {
@@ -226,12 +228,12 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
         $this->markConsentsUsed($browserAgentSessionsService, $callProvenance, $ownerConsentReservations);
         $browserDownload = $browserDownloadsService->runJob($browserDownload, $this->findDetachWindowSeconds($callProvenance), false);
         $backgroundJobText = $this->detachIntoBackgroundJob($browserDownload, $callProvenance);
-        return BrowserMcpResponseDto::withText($browserDownloadAnswersService->buildFilesAnswer($browserDownload, $backgroundJobText));
+        return $this->buildDownloadResponse($browserDownload, $browserDownloadAnswersService->buildFilesAnswer($browserDownload, $backgroundJobText), $browserDownloadAnswersService);
     }
 
     /**
      * The state of a download job of this conversation: progress (pages, files, bytes), what failed with its reason,
-     * the folder and, for a site, site.json. `stop` ends it (what is stored stays), `resume` continues a stopped or
+     * the folder, the folder and manifest of each saved page and, for a site, site.json. `stop` ends it (what is stored stays), `resume` continues a stopped or
      * stalled job where it stood. A running job notifies the conversation by itself when it ends: do not poll it.
      *
      * @example {"download": "dl-42"}
@@ -249,7 +251,7 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
         BrowserDownloadsService $browserDownloadsService,
         BrowserDownloadAnswersService $browserDownloadAnswersService,
         AgentToolCallProvenance $callProvenance
-    ): BrowserMcpResponseDto {
+    ): WebDownloadMcpResponseDto {
         $browserAgentSessionsService->requireInteractiveBrowsing();
         $browserDownload = $browserDownloadsService->findJobOfConversation($requestDto->download, $callProvenance->getTreeRootConversationIdForToolCall());
         if ($browserDownload === null) {
@@ -275,7 +277,25 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
         }
         $browserDownload = $browserDownloadsService->refreshScanStates($browserDownload);
         $browserDownload = $browserDownloadsService->refreshCounters($browserDownload);
-        return BrowserMcpResponseDto::withText($browserDownloadAnswersService->buildProgressAnswer($browserDownload, $backgroundJobText));
+        return $this->buildDownloadResponse($browserDownload, $browserDownloadAnswersService->buildProgressAnswer($browserDownload, $backgroundJobText), $browserDownloadAnswersService);
+    }
+
+    /**
+     * The answer of a download tool: the markdown answer, the exact paths as facts (job, folder, each saved page's folder
+     * and manifest) and the platform's guidance on them as the platform note, beside the result
+     */
+    protected function buildDownloadResponse(BrowserDownload $browserDownload, string $answerText, BrowserDownloadAnswersService $browserDownloadAnswersService): WebDownloadMcpResponseDto
+    {
+        $webDownloadMcpResponseDto = WebDownloadMcpResponseDto::withText($answerText);
+        $webDownloadMcpResponseDto->download = $browserDownload->id !== null ? $browserDownload->getPublicKey() : null;
+        $webDownloadMcpResponseDto->state = $browserDownload->state;
+        $webDownloadMcpResponseDto->folderPath = $browserDownload->folderPath;
+        $webDownloadMcpResponseDto->pageFolderPaths = $browserDownloadAnswersService->findSavedPageFolderPaths($browserDownload);
+        $webDownloadMcpResponseDto->manifestPaths = array_map(BrowserDownloadAnswersService::buildManifestPathOfFolder(...), $webDownloadMcpResponseDto->pageFolderPaths);
+        foreach ($browserDownloadAnswersService->buildGuidanceLines($browserDownload) as $guidanceLine) {
+            $webDownloadMcpResponseDto->addGuidanceLine($guidanceLine);
+        }
+        return $webDownloadMcpResponseDto;
     }
 
     /**

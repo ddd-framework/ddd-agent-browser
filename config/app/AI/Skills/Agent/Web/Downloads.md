@@ -17,7 +17,9 @@ it kept, needs its pictures or logo, or wants many pages or files analysed.
 
 **Where it lands.** `web/<domain>/pages/<slug>/` per page: `manifest.json` (page facts, every file with role, type,
 size, alt text, source URL), `page.md`, `page.html`, screenshots in parts. Pictures and other files once per site in
-`web/<domain>/assets/`, the logo files in `web/<domain>/`. `saveWebFile` goes to `web/<domain>/files` or the
+`web/<domain>/assets/`, the logo files in `web/<domain>/`. The slug comes from the whole address path
+(`/de-de/funktionen` → `pages/de-de-funktionen/`): take each page's folder and manifest path from the answer, the end
+notification or `getWebDownload`, never build one from the address. `saveWebFile` goes to `web/<domain>/files` or the
 operator's folder. When the operator names a folder for a site, pass it as `folder` to `saveWebSite`: the folder takes
 the place of `web/<domain>` (pages, assets, logo, `site.json`).
 

@@ -16,8 +16,9 @@ use DDD\Infrastructure\Services\Service;
 /**
  * The end report of a download job: the outcome text of its background job
  * ({@see BrowserDownloadBackgroundJobProviderService::collectOutcome()}), which ddd-agents puts into the one end
- * notification of the conversation. Facts only: the job, its state, counts, folder, the reason and, for a stopped or
- * stalled job, how to resume it; the start URL is third-party text in marks.
+ * notification of the conversation. Facts only: the job, its state, counts, folder, the exact manifests of the saved
+ * pages (or site.json of a site), the reason and, for a stopped or stalled job, how to resume it; the start URL is
+ * third-party text in marks.
  *
  * Before the move to the background jobs of ddd-agents this service wrote the report itself as the signal
  * `BROWSER_DOWNLOAD_ENDED` ({@see \DDD\Domain\AI\Entities\AI\Conversations\SignalSources\BrowserConversationSignalSource});
@@ -60,16 +61,42 @@ class BrowserDownloadReportsService extends Service
         if ($pendingScanCount > 0) {
             $reportText .= ' ' . sprintf(BrowserDownloadAnswersService::SCAN_PENDING_SENTENCE, $pendingScanCount, $browserDownload->getPublicKey());
         }
+        $reportText .= $this->buildSavedPagesText($browserDownload);
         if (in_array($browserDownload->state, [BrowserDownload::STATE_STOPPED, BrowserDownload::STATE_STALLED], true)) {
             $reportText .= ' ' . static::RESUME_SENTENCE;
         }
         return $reportText . ' Details: getWebDownload with download ' . $browserDownload->getPublicKey() . '.';
     }
 
+    /**
+     * The exact paths of the saved pages, so the next read never builds one from the address: for a finished site job
+     * its site.json (every page with its folder), else the manifest of each saved page (at most
+     * {@see BrowserDownloadAnswersService::LISTED_SAVED_PAGES}); empty for a file job or a job without a saved page
+     */
+    public function buildSavedPagesText(BrowserDownload $browserDownload): string
+    {
+        $browserDownloadAnswersService = $this->getBrowserDownloadAnswersService();
+        if ($browserDownload->kind === BrowserDownload::KIND_SITE && $browserDownload->isFinished()) {
+            return ' Pages and their folders: ' . $browserDownloadAnswersService->buildSiteListPath($browserDownload) . '.';
+        }
+        $manifestPaths = array_map(
+            BrowserDownloadAnswersService::buildManifestPathOfFolder(...),
+            $browserDownloadAnswersService->findSavedPageFolderPaths($browserDownload)
+        );
+        return $manifestPaths !== [] ? ' Saved pages (manifest of each): ' . implode(', ', $manifestPaths) . '.' : '';
+    }
+
     /** A size as the drive's file lines show it (binary units: 256 MB, 1 GB), the one formatter of the download answers and of the sink's reasons */
     public static function formatBytes(int $bytes): string
     {
         return AgentDriveFile::formatSize($bytes);
+    }
+
+    protected function getBrowserDownloadAnswersService(): BrowserDownloadAnswersService
+    {
+        /** @var BrowserDownloadAnswersService $browserDownloadAnswersService */
+        $browserDownloadAnswersService = DDDService::instance()->getService(BrowserDownloadAnswersService::class);
+        return $browserDownloadAnswersService;
     }
 
     protected function getBrowserDownloadFilesService(): BrowserDownloadFilesService

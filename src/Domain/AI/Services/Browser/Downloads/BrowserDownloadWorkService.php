@@ -42,6 +42,15 @@ use DDD\Infrastructure\Services\DDDService;
 class BrowserDownloadWorkService extends Service
 {
     /** @var string[] The parts of a page download when the operator named none */
+    /** @var string The file of a page folder that lists the page and every file of it (written when the page is done) */
+    public const string MANIFEST_FILE_NAME = 'manifest.json';
+
+    /** @var string The page's text as markdown in its folder (with the part `text`) */
+    public const string PAGE_MARKDOWN_FILE_NAME = 'page.md';
+
+    /** @var string The file of a site job that lists every page with its state and folder (written when the job ends) */
+    public const string SITE_LIST_FILE_NAME = 'site.json';
+
     public const array DEFAULT_PAGE_PARTS = ['text', 'html', 'images', 'screenshots'];
 
     /** @var string[] The parts of a site download when the operator named none */
@@ -481,7 +490,7 @@ class BrowserDownloadWorkService extends Service
     {
         $browserDownloadFiles = $this->getBrowserDownloadFilesService()->findFiles((int)$browserDownload->id, (int)$browserDownloadPage->id);
         $manifestJson = (string)json_encode($this->buildManifestData($browserDownload, $browserDownloadPage, $browserDownloadFiles), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
-        $this->storeMadeFile($browserDownload, $browserDownloadPage, (string)$browserDownloadPage->folderPath, 'manifest.json', $manifestJson, 'application/json');
+        $this->storeMadeFile($browserDownload, $browserDownloadPage, (string)$browserDownloadPage->folderPath, static::MANIFEST_FILE_NAME, $manifestJson, 'application/json');
         $isRepeated = $browserDownload->kind === BrowserDownload::KIND_SITE && $browserDownloadPage->textHash !== null
             && $this->getBrowserDownloadPagesService()->hasOtherPageWithTextHash($browserDownloadPage, $browserDownloadPage->textHash);
         if ($browserDownload->kind === BrowserDownload::KIND_SITE && !$isRepeated) {
@@ -571,7 +580,7 @@ class BrowserDownloadWorkService extends Service
             'foreignContent' => ['value' => true, 'note' => static::FOREIGN_CONTENT_NOTE],
         ];
         $siteJson = (string)json_encode($siteData, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
-        $this->storeMadeFile($browserDownload, null, (string)$browserDownload->folderPath, 'site.json', $siteJson, 'application/json');
+        $this->storeMadeFile($browserDownload, null, (string)$browserDownload->folderPath, static::SITE_LIST_FILE_NAME, $siteJson, 'application/json');
     }
 
     /**
@@ -723,7 +732,7 @@ class BrowserDownloadWorkService extends Service
         $title = $browserPageText->title ?? $browserDownloadPage->title;
         $pageMarkdown = ($title !== null && $title !== '' ? '# ' . $title . "\n\n" : '')
             . 'Source: ' . ($browserDownloadPage->finalUrl ?? $browserDownloadPage->url) . "\n\n" . $markdown . "\n";
-        $this->storeMadeFile($browserDownload, $browserDownloadPage, (string)$browserDownloadPage->folderPath, 'page.md', $pageMarkdown, 'text/markdown', 'text');
+        $this->storeMadeFile($browserDownload, $browserDownloadPage, (string)$browserDownloadPage->folderPath, static::PAGE_MARKDOWN_FILE_NAME, $pageMarkdown, 'text/markdown', 'text');
     }
 
     /**

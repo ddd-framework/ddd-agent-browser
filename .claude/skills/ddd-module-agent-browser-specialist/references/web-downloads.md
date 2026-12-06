@@ -148,6 +148,23 @@ stalls.
 The names are the sink contract's target convention (docblock of `Services\BrowserFileSink`): store them side by
 side under these names, the manifests refer to the files by name.
 
+**Exact paths in every answer.** The slug of a page folder is made from the whole address path
+(`BrowserFileSinksService::buildPageSlug()`: `/de-de/funktionen` → `pages/de-de-funktionen`), so a path the model builds
+from the address misses. The answers name it: a page answer `Folder:`, `Manifest:` and `Text:` (page.md) per page; the
+state of a job (`getWebDownload`, also while it runs) and a site answer list the saved pages (DONE or REPEATED, their
+manifest is written) with folder and manifest, at most `BrowserDownloadAnswersService::LISTED_SAVED_PAGES`, a finished
+site first its `site.json`; the end report (`BrowserDownloadReportsService::buildSavedPagesText()`) names the manifests
+or `site.json`. The folder is the one the drive answered for the page's stored files
+(`BrowserDownloadAnswersService::findPageFolderPath()`), else the page row's `folderPath`; the file names are
+`BrowserDownloadWorkService::MANIFEST_FILE_NAME`, `PAGE_MARKDOWN_FILE_NAME`, `SITE_LIST_FILE_NAME`.
+
+**Facts in the result, guidance in the platform note.** The four download tools answer `Dtos\WebDownloadMcpResponseDto`:
+the markdown answer plus the facts `download`, `state`, `folderPath`, `pageFolderPaths`, `manifestPaths`
+(`findSavedPageFolderPaths()`). The platform's guidance — where the paths are and how the shell reaches them
+(`PATHS_SENTENCE`), use them as named (`EXACT_PATHS_SENTENCE`), the pictures belong to the site (`FOREIGN_NOTE`);
+`buildGuidanceLines()` — goes into the platform note (ddd-agents' `MCPToolResponsePlatformNoteProvider`), which reaches
+the model beside the result and stays out of `ToolCall::$result`, the text the injection screening reads.
+
 ## The file sink contract
 
 `Services\BrowserFileSink` (tag `browser.file_sink`, one implementation per host, the first wins):

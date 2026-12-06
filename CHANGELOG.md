@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- fix(downloads): the download tools name the exact saved paths, so the model no longer builds one from the address (a
+  page under `/de-de/funktionen` lands in `pages/de-de-funktionen/`; a read of `pages/funktionen/manifest.json` failed).
+  A page answer names `Folder:`, `Manifest:` and `Text:` per page; `getWebDownload` and the site answer list the saved
+  pages with folder and manifest (a finished site first its `site.json`); the end report names the manifests of the
+  saved pages or the `site.json` of a site. The tools answer `WebDownloadMcpResponseDto` with the facts `download`,
+  `state`, `folderPath`, `pageFolderPaths`, `manifestPaths`.
+- fix(downloads): the platform's guidance on a download answer (where the paths are and how the shell reaches them,
+  use them as named, the pictures belong to the site) moved out of the result into the platform note
+  (`MCPToolResponsePlatformNoteProvider` of ddd-agents): the injection screening reads only the result. — skill
+  reference `web-downloads.md` › "Where the files land", agent skill `Agent.Web.Downloads`.
+
 ## 0.9.1
 
 Host duty for multi-pod session deployments: add the `preStop` sleep (5 s) and raise `terminationGracePeriodSeconds`

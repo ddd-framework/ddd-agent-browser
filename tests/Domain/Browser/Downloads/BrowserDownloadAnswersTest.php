@@ -7,12 +7,16 @@ namespace DDD\Tests\Browser\Domain\Browser\Downloads;
 use DDD\Domain\AI\Entities\Browser\Captures\BrowserCaptureFile;
 use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownload;
 use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadFile;
+use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadFiles;
+use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadPage;
 use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadParameters;
 use DDD\Domain\AI\Entities\Browser\Files\BrowserFileSinkContext;
 use DDD\Domain\AI\Entities\Browser\Renderer\BrowserRendererContract;
 use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSessionAnswer;
 use DDD\Domain\AI\Services\Browser\Agents\BrowserDownloadAnswersService;
+use DDD\Domain\AI\Entities\MCPPackages\MCPToolResponsePlatformNoteProvider;
 use DDD\Domain\AI\Services\Browser\Agents\BrowserDownloadReportsService;
+use DDD\Presentation\Mcp\Client\Browser\Dtos\WebDownloadMcpResponseDto;
 use DDD\Tests\Browser\Fakes\Downloads\ScriptedFetch;
 use DDD\Tests\Browser\Fakes\Downloads\WiredBrowserDownloadAnswersService;
 use DDD\Tests\Browser\Fakes\Downloads\WiredBrowserDownloadReportsService;
@@ -54,7 +58,8 @@ class BrowserDownloadAnswersTest extends TestCase
         self::assertLessThan(strpos($pagesAnswer, 'deco-'), strpos($pagesAnswer, 'bank-'), 'the larger picture first');
         self::assertStringContainsString('- gone.png: failed', $pagesAnswer);
         self::assertStringContainsString('HTTP 403', $pagesAnswer);
-        self::assertStringContainsString(BrowserDownloadAnswersService::FOREIGN_NOTE, $pagesAnswer, 'ask before the media library');
+        self::assertStringNotContainsString(BrowserDownloadAnswersService::FOREIGN_NOTE, $pagesAnswer, 'guidance stays out of the screened result');
+        self::assertContains(BrowserDownloadAnswersService::FOREIGN_NOTE, (new WiredBrowserDownloadAnswersService($wiredBrowserDownloadsService))->buildGuidanceLines($browserDownload), 'ask before the media library: in the platform note');
 
         $reportText = (new WiredBrowserDownloadReportsService($wiredBrowserDownloadsService))->buildReportText($browserDownload);
         self::assertStringContainsString('): done.', $reportText);
@@ -93,8 +98,69 @@ class BrowserDownloadAnswersTest extends TestCase
         $filesAnswer = (new WiredBrowserDownloadAnswersService($wiredBrowserDownloadsService))->buildFilesAnswer($browserDownload);
 
         self::assertStringContainsString('- rfc2606.txt: web/rfc-editor.org/files/rfc2606.txt', $filesAnswer);
-        self::assertStringContainsString(BrowserDownloadAnswersService::PATHS_SENTENCE, $filesAnswer);
-        self::assertStringContainsString('in the shell write /workspace/<path>', $filesAnswer);
+        self::assertStringNotContainsString(BrowserDownloadAnswersService::PATHS_SENTENCE, $filesAnswer, 'guidance stays out of the screened result');
+        $guidanceLines = (new WiredBrowserDownloadAnswersService($wiredBrowserDownloadsService))->buildGuidanceLines($browserDownload);
+        self::assertSame([BrowserDownloadAnswersService::PATHS_SENTENCE], $guidanceLines, 'a file job: where the paths are, nothing on page folders');
+        self::assertStringContainsString('in the shell write /workspace/<path>', $guidanceLines[0]);
+    }
+
+    /**
+     * A page under /de-de/funktionen is saved in pages/de-de-funktionen/: the answer, the end report and the state of the
+     * job name the folder and its manifest exactly, so the model never builds `pages/funktionen/manifest.json` itself.
+     */
+    public function testASavedPageNamesItsExactFolderAndManifestEverywhere(): void
+    {
+        $wiredBrowserDownloadsService = new WiredBrowserDownloadsService();
+        $browserDownload = $this->runSavedPageJob($wiredBrowserDownloadsService, 'https://www.example.com/de-de/funktionen');
+        self::assertSame(BrowserDownload::STATE_DONE, $browserDownload->state);
+        $answersService = new WiredBrowserDownloadAnswersService($wiredBrowserDownloadsService);
+
+        $pagesAnswer = $answersService->buildPagesAnswer($browserDownload);
+        self::assertStringContainsString('Folder: web/example.com/pages/de-de-funktionen/', $pagesAnswer);
+        self::assertStringContainsString('Manifest: web/example.com/pages/de-de-funktionen/manifest.json', $pagesAnswer);
+        self::assertStringNotContainsString(BrowserDownloadAnswersService::EXACT_PATHS_SENTENCE, $pagesAnswer, 'guidance goes into the platform note');
+
+        self::assertSame(['web/example.com/pages/de-de-funktionen'], $answersService->findSavedPageFolderPaths($browserDownload));
+        self::assertContains(BrowserDownloadAnswersService::EXACT_PATHS_SENTENCE, $answersService->buildGuidanceLines($browserDownload));
+
+        $progressAnswer = $answersService->buildProgressAnswer($browserDownload);
+        self::assertStringContainsString('Saved pages:', $progressAnswer, 'getWebDownload names the saved pages of a job that ran on in the worker');
+        self::assertStringContainsString('https://www.example.com/de-de/funktionen: folder web/example.com/pages/de-de-funktionen/, manifest web/example.com/pages/de-de-funktionen/manifest.json', $progressAnswer);
+
+        $reportText = (new WiredBrowserDownloadReportsService($wiredBrowserDownloadsService))->buildReportText($browserDownload);
+        self::assertStringContainsString('Saved pages (manifest of each): web/example.com/pages/de-de-funktionen/manifest.json.', $reportText, 'the end notification names the manifest');
+    }
+
+    /** The folder of a page is the one the drive answered for its files, even where the sink stored them elsewhere */
+    public function testThePageFolderFollowsThePathTheDriveAnswered(): void
+    {
+        $answersService = new BrowserDownloadAnswersService();
+        $browserDownloadPage = BrowserDownloadPage::newInstance();
+        $browserDownloadPage->folderPath = 'web/example.com/pages/funktionen';
+        $browserDownloadFiles = new BrowserDownloadFiles();
+        $pageHtmlFile = BrowserDownloadFile::newInstance();
+        $pageHtmlFile->role = BrowserCaptureFile::ROLE_HTML;
+        $pageHtmlFile->name = 'page.html';
+        $pageHtmlFile->state = BrowserDownloadFile::STATE_STORED;
+        $pageHtmlFile->drivePath = 'web/example.com/pages/funktionen-2/page.html';
+        $browserDownloadFiles->add($pageHtmlFile);
+
+        self::assertSame('web/example.com/pages/funktionen-2', $answersService->findPageFolderPath($browserDownloadPage, $browserDownloadFiles));
+        self::assertSame('web/example.com/pages/funktionen', $answersService->findPageFolderPath($browserDownloadPage, new BrowserDownloadFiles()), 'no stored file: the folder the job asked for');
+        self::assertSame('web/example.com/pages/funktionen-2/manifest.json', BrowserDownloadAnswersService::buildManifestPathOfFolder('web/example.com/pages/funktionen-2/'));
+    }
+
+    /** The response of the download tools: facts in the result, the guidance only in the platform note */
+    public function testTheDownloadResponseKeepsTheGuidanceOutOfTheResult(): void
+    {
+        $webDownloadMcpResponseDto = WebDownloadMcpResponseDto::withText('Folder: web/example.com/pages/de-de-funktionen/');
+        $webDownloadMcpResponseDto->addGuidanceLine(BrowserDownloadAnswersService::EXACT_PATHS_SENTENCE);
+        $webDownloadMcpResponseDto->addGuidanceLine('  ');
+
+        self::assertInstanceOf(MCPToolResponsePlatformNoteProvider::class, $webDownloadMcpResponseDto);
+        self::assertSame('Folder: web/example.com/pages/de-de-funktionen/', $webDownloadMcpResponseDto->toLlmMarkdown());
+        self::assertSame(BrowserDownloadAnswersService::EXACT_PATHS_SENTENCE, $webDownloadMcpResponseDto->buildPlatformNoteForModel());
+        self::assertNull(WebDownloadMcpResponseDto::withText('x')->buildPlatformNoteForModel());
     }
 
     public function testALongAnswerIsCutAtALineEnd(): void
@@ -125,6 +191,23 @@ class BrowserDownloadAnswersTest extends TestCase
         self::assertSame('1 GB', BrowserDownloadReportsService::formatBytes(1073741824));
         self::assertSame('1.5 KB', BrowserDownloadReportsService::formatBytes(1536));
         self::assertSame('10 B', BrowserDownloadReportsService::formatBytes(10));
+    }
+
+    /** A page job of one address, run to its end on the wired rows */
+    protected function runSavedPageJob(WiredBrowserDownloadsService $wiredBrowserDownloadsService, string $pageUrl): BrowserDownload
+    {
+        $scriptedRenderer = $wiredBrowserDownloadsService->scriptedDownloadRendererService;
+        $scriptedRenderer->scriptedAnswers[] = $this->answer(BrowserRendererContract::SESSION_ACTION_NAVIGATE, (object)['reason' => 'OK', 'sessionKey' => 'job-1']);
+        $scriptedRenderer->scriptedAnswers[] = $this->answer(BrowserRendererContract::SESSION_ACTION_ANALYSE, (object)[
+            'reason' => 'OK',
+            'captureId' => 'cap-1',
+            'page' => (object)['url' => $pageUrl, 'statusCode' => 200, 'title' => 'Funktionen'],
+            'files' => [],
+        ]);
+        $browserFileSinkContext = new BrowserFileSinkContext();
+        $browserFileSinkContext->conversationId = 7;
+        $browserDownload = $wiredBrowserDownloadsService->createJob(BrowserDownload::KIND_PAGE, $browserFileSinkContext, [$pageUrl], new BrowserDownloadParameters());
+        return $wiredBrowserDownloadsService->runJob($browserDownload, 60, false, false);
     }
 
     protected function answer(string $action, object $data): BrowserSessionAnswer
