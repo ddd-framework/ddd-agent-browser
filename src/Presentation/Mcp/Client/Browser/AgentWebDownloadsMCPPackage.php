@@ -7,6 +7,7 @@ namespace DDD\Presentation\Mcp\Client\Browser;
 use DDD\Domain\AI\Entities\Browser\BrowserAccountRights;
 use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownload;
 use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadParameters;
+use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadSavedPages;
 use DDD\Domain\AI\Entities\Browser\Renderer\BrowserRendererContract;
 use DDD\Domain\AI\Entities\Conversations\Agent\AgentToolCallProvenance;
 use DDD\Domain\AI\Entities\Conversations\Agent\Decisions\OwnerConsent\OwnerConsentReservations;
@@ -35,7 +36,8 @@ use DDD\Presentation\Mcp\Client\Browser\Dtos\WebPageSaveRequestDto;
 use DDD\Presentation\Mcp\Client\Browser\Dtos\WebSiteSaveRequestDto;
 
 /**
- * Pages, whole sites and files into the own drive of the agent space (`web/<domain>/…`), each call one download job:
+ * Pages, whole sites and files into the own drive of the agent space (`<web root>/<domain>/…`; the web root is
+ * `AI.Browser.downloads.rootFolder`, `web` by default, and every answer names the real folder), each call one download job:
  * within the detach window (`AI.backgroundJobs.detachWindowSeconds`) the answer carries the result; otherwise the job
  * becomes a background job of the conversation (`browser.download`), the answer names the job and its progress, the
  * worker goes on and ddd-agents notifies the conversation once at the end (also when it stalls). Where ddd-agents
@@ -74,10 +76,10 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
     }
 
     /**
-     * Save web pages into the own drive: per page a folder web/<domain>/pages/<slug>/ with manifest.json (page facts,
+     * Save web pages into the own drive (<web root> = the drive's web folder; the answer names it): per page a folder <web root>/<domain>/pages/<slug>/ with manifest.json (page facts,
      * every file with role, type from the bytes, size, source URL, alt text), page.md, page.html, source.html and
-     * screenshots in 2000 px parts; pictures and other files once per site under web/<domain>/assets/, the logo files in
-     * web/<domain>/. The slug is made from the whole address path (/de-de/funktionen → pages/de-de-funktionen/): the
+     * screenshots in 2000 px parts; pictures and other files once per site under <web root>/<domain>/assets/, the logo files in
+     * <web root>/<domain>/. The slug is made from the whole address path (/de-de/funktionen → pages/de-de-funktionen/): the
      * answer names each page's folder, manifest and page.md exactly (getWebDownload again for a job that ran on). Without
      * `url` and `urls`: the page open in the browser session, as it is now (after clicks). Read the result with
      * readDocument (page.md, manifest.json) and viewImages; count and compare in the sandbox.
@@ -92,7 +94,7 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
     #[MCPToolFetchesModelChosenUrl('url', 'urls')]
     #[MCPToolRefreshesState('a download reads the pages as they are now')]
     #[MCPToolExecutionTimeout(300, 'the detach window of the job (30 s) plus one page capture (PHP waits up to 190 s); the rest runs in the worker')]
-    #[MCPToolSummary('Save pages into the own drive (web/<domain>/pages/<slug>/: manifest.json, page.md, HTML, screenshots; pictures under assets/); no url = the browser session\'s page as it is now.')]
+    #[MCPToolSummary('Save pages into the own drive (<web root>/<domain>/pages/<slug>/: manifest.json, page.md, HTML, screenshots; pictures under assets/); no url = the browser session\'s page as it is now.')]
     public function saveWebPage(
         WebPageSaveRequestDto $requestDto,
         BrowserAgentSessionsService $browserAgentSessionsService,
@@ -132,7 +134,7 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
      * Save a whole website into the own drive, as a job: from the start page every page of the same host (www. is the
      * same host) reached by links, breadth first, each address once; pages whose text equals a saved page are not
      * followed (calendars, filter permutations). Without `maxPages` it runs until the site is done or the operator
-     * stops it. Default folder web/<domain>; `folder` puts the site into a folder of the own drive the operator named.
+     * stops it. Default folder <web root>/<domain>; `folder` puts the site into a folder of the own drive the operator named.
      * Answers the job id and the folder; getWebDownload shows the progress, the conversation is told at the end.
      *
      * @example {"url": "https://example.com/"}
@@ -145,7 +147,7 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
     #[MCPToolFetchesModelChosenUrl('url')]
     #[MCPToolRefreshesState('a download reads the pages as they are now')]
     #[MCPToolExecutionTimeout(300, 'the detach window of the job (30 s) plus one page capture (PHP waits up to 190 s); the rest runs in the worker')]
-    #[MCPToolSummary('Save a whole website (same host, every page once) into the own drive as a background job (default web/<domain>, or a named folder); answers the job id and folder.')]
+    #[MCPToolSummary('Save a whole website (same host, every page once) into the own drive as a background job (default <web root>/<domain>, or a named folder); answers the job id and folder.')]
     public function saveWebSite(
         WebSiteSaveRequestDto $requestDto,
         BrowserAgentSessionsService $browserAgentSessionsService,
@@ -184,13 +186,19 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
         $this->markConsentsUsed($browserAgentSessionsService, $callProvenance, $ownerConsentReservations);
         $browserDownload = $browserDownloadsService->runJob($browserDownload, $this->findDetachWindowSeconds($callProvenance), false);
         $backgroundJobText = $this->detachIntoBackgroundJob($browserDownload, $callProvenance);
-        return $this->buildDownloadResponse($browserDownload, $browserDownloadAnswersService->buildSiteAnswer($browserDownload, $backgroundJobText), $browserDownloadAnswersService);
+        $browserDownloadSavedPages = $browserDownloadAnswersService->findListedSavedPages($browserDownload);
+        return $this->buildDownloadResponse(
+            $browserDownload,
+            $browserDownloadAnswersService->buildSiteAnswer($browserDownload, $backgroundJobText, $browserDownloadSavedPages),
+            $browserDownloadAnswersService,
+            $browserDownloadSavedPages
+        );
     }
 
     /**
      * Save files by their address (a PDF, a video, an archive, a data file) into the own drive, any size: streamed,
      * continued after an interruption. The type is read from the bytes; nothing is run. Default folder
-     * web/<domain>/files; `folder` puts them into a folder of the own drive the operator named.
+     * <web root>/<domain>/files; `folder` puts them into a folder of the own drive the operator named.
      *
      * @example {"url": "https://example.com/report.pdf"}
      * @example {"urls": ["https://example.com/a.pdf", "https://example.com/b.pdf"], "folder": "research/funding"}
@@ -201,7 +209,7 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
     #[MCPToolFetchesModelChosenUrl('url', 'urls')]
     #[MCPToolRefreshesState('a download reads the files as they are now')]
     #[MCPToolExecutionTimeout(120, 'the detach window of the job (30 s); a larger file goes on in the worker')]
-    #[MCPToolSummary('Save files by address (PDF, video, archive, any size) into the own drive; default web/<domain>/files, or a named folder.')]
+    #[MCPToolSummary('Save files by address (PDF, video, archive, any size) into the own drive; default <web root>/<domain>/files, or a named folder.')]
     public function saveWebFile(
         WebFileSaveRequestDto $requestDto,
         BrowserAgentSessionsService $browserAgentSessionsService,
@@ -277,21 +285,34 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
         }
         $browserDownload = $browserDownloadsService->refreshScanStates($browserDownload);
         $browserDownload = $browserDownloadsService->refreshCounters($browserDownload);
-        return $this->buildDownloadResponse($browserDownload, $browserDownloadAnswersService->buildProgressAnswer($browserDownload, $backgroundJobText), $browserDownloadAnswersService);
+        $browserDownloadSavedPages = $browserDownloadAnswersService->findListedSavedPages($browserDownload);
+        return $this->buildDownloadResponse(
+            $browserDownload,
+            $browserDownloadAnswersService->buildProgressAnswer($browserDownload, $backgroundJobText, $browserDownloadSavedPages),
+            $browserDownloadAnswersService,
+            $browserDownloadSavedPages
+        );
     }
 
     /**
      * The answer of a download tool: the markdown answer, the exact paths as facts (job, folder, each saved page's folder
-     * and manifest) and the platform's guidance on them as the platform note, beside the result
+     * and manifest) and the platform's guidance as the platform note, beside the result
+     * @param BrowserDownloadSavedPages|null $browserDownloadSavedPages the listed saved pages the answer text was built
+     *        from; loaded here when the answer had none (a page or file job)
      */
-    protected function buildDownloadResponse(BrowserDownload $browserDownload, string $answerText, BrowserDownloadAnswersService $browserDownloadAnswersService): WebDownloadMcpResponseDto
-    {
+    protected function buildDownloadResponse(
+        BrowserDownload $browserDownload,
+        string $answerText,
+        BrowserDownloadAnswersService $browserDownloadAnswersService,
+        ?BrowserDownloadSavedPages $browserDownloadSavedPages = null
+    ): WebDownloadMcpResponseDto {
+        $browserDownloadSavedPages ??= $browserDownloadAnswersService->findListedSavedPages($browserDownload);
         $webDownloadMcpResponseDto = WebDownloadMcpResponseDto::withText($answerText);
         $webDownloadMcpResponseDto->download = $browserDownload->id !== null ? $browserDownload->getPublicKey() : null;
         $webDownloadMcpResponseDto->state = $browserDownload->state;
         $webDownloadMcpResponseDto->folderPath = $browserDownload->folderPath;
-        $webDownloadMcpResponseDto->pageFolderPaths = $browserDownloadAnswersService->findSavedPageFolderPaths($browserDownload);
-        $webDownloadMcpResponseDto->manifestPaths = array_map(BrowserDownloadAnswersService::buildManifestPathOfFolder(...), $webDownloadMcpResponseDto->pageFolderPaths);
+        $webDownloadMcpResponseDto->pageFolderPaths = $browserDownloadSavedPages->getFolderPaths();
+        $webDownloadMcpResponseDto->manifestPaths = $browserDownloadSavedPages->getManifestPaths();
         foreach ($browserDownloadAnswersService->buildGuidanceLines($browserDownload) as $guidanceLine) {
             $webDownloadMcpResponseDto->addGuidanceLine($guidanceLine);
         }

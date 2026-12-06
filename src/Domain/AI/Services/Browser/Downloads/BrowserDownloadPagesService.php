@@ -130,6 +130,25 @@ class BrowserDownloadPagesService extends EntitiesService
     }
 
     /**
+     * The job's pages in the given states in order, at most `$limit` (the saved pages an answer lists)
+     * @param string[] $states
+     */
+    public function findPagesOfDownloadInStates(int $browserDownloadId, array $states, int $limit): BrowserDownloadPages
+    {
+        $setRepoClass = $this->getEntitySetRepoClassInstance();
+        $repoClass = $this->getEntityRepoClassInstance();
+        $queryBuilder = $repoClass::createQueryBuilder();
+        $baseModelAlias = $repoClass::getBaseModelAlias();
+        $queryBuilder->andWhere("{$baseModelAlias}.browserDownloadId = :browserDownloadId")
+            ->andWhere("{$baseModelAlias}.state IN (:states)")
+            ->setParameter('browserDownloadId', $browserDownloadId)
+            ->setParameter('states', $states)
+            ->orderBy("{$baseModelAlias}.id", 'ASC')
+            ->setMaxResults(max(1, $limit));
+        return $setRepoClass->find($queryBuilder, false);
+    }
+
+    /**
      * Counts the job's pages, all or in the given states.
      * @param string[] $states
      */

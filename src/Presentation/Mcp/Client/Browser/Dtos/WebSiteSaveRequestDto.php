@@ -30,7 +30,7 @@ class WebSiteSaveRequestDto extends RequestDto
     #[Parameter(in: Parameter::BODY, required: false)]
     public array $parts = [];
 
-    /** @var string|null A folder of the own drive (`research/sponsors`) instead of `web/<domain>`; pages, assets and site.json go in there */
+    /** @var string|null A folder of the own drive (`research/sponsors`) instead of `<web root>/<domain>`; pages, assets and site.json go in there */
     #[Parameter(in: Parameter::BODY, required: false)]
     public ?string $folder = null;
 }

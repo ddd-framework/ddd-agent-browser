@@ -12,6 +12,9 @@ use DDD\Domain\AI\Services\Browser\Downloads\BrowserDownloadPagesService;
 /** The page rows of the job tests, without a database */
 class InMemoryBrowserDownloadPagesService extends BrowserDownloadPagesService
 {
+    /** @var int[] The limit of every saved-pages lookup, in order */
+    public array $findPagesInStatesCalls = [];
+
     public function __construct(public InMemoryBrowserDownloadRows $rows)
     {
     }
@@ -65,6 +68,20 @@ class InMemoryBrowserDownloadPagesService extends BrowserDownloadPagesService
         $browserDownloadPages = new BrowserDownloadPages();
         foreach ($this->rows->pages as $browserDownloadPage) {
             if ((int)$browserDownloadPage->browserDownloadId === $browserDownloadId) {
+                $browserDownloadPages->add($browserDownloadPage);
+            }
+        }
+        return $browserDownloadPages;
+    }
+
+    public function findPagesOfDownloadInStates(int $browserDownloadId, array $states, int $limit): BrowserDownloadPages
+    {
+        $this->findPagesInStatesCalls[] = $limit;
+        $browserDownloadPages = new BrowserDownloadPages();
+        foreach ($this->rows->pages as $browserDownloadPage) {
+            if ((int)$browserDownloadPage->browserDownloadId === $browserDownloadId && in_array($browserDownloadPage->state, $states, true)
+                && $browserDownloadPages->count() < $limit
+            ) {
                 $browserDownloadPages->add($browserDownloadPage);
             }
         }

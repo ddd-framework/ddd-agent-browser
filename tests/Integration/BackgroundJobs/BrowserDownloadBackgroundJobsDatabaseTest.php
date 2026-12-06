@@ -12,6 +12,7 @@ use DDD\Domain\AI\Entities\Conversations\Messages\AIConversationMessage;
 use DDD\Domain\AI\Repo\DB\Conversations\DBAIConversationModel;
 use DDD\Domain\AI\Services\Browser\Agents\BackgroundJobs\BrowserDownloadBackgroundJobProviderService;
 use DDD\Domain\AI\Services\Browser\Agents\BackgroundJobs\BrowserDownloadBackgroundJobsService;
+use DDD\Domain\AI\Services\Browser\Agents\BrowserDownloadReportsService;
 use DDD\Domain\AI\Services\Browser\Downloads\BrowserDownloadsService;
 use DDD\Domain\AI\Services\Conversations\AIConversationRunClaimsService;
 use DDD\Domain\AI\Services\Conversations\BackgroundJobs\AgentBackgroundJobProvidersService;
@@ -137,7 +138,7 @@ class BrowserDownloadBackgroundJobsDatabaseTest extends BrowserDatabaseTestCase
         $signalTexts = $this->findSignalTexts(AIConversationMessage::SIGNAL_SOURCE_BACKGROUND_JOB_ENDED);
         self::assertCount(1, $signalTexts, 'one report: only the download that never had a job');
         self::assertStringContainsString($brokenChainDownload->getPublicKey(), $signalTexts[0]);
-        self::assertStringContainsString('Resume it with getWebDownload', $signalTexts[0]);
+        self::assertStringContainsString(BrowserDownloadReportsService::RESUME_SENTENCE, $signalTexts[0]);
 
         self::assertSame(BrowserDownload::STATE_RUNNING, $this->findStoredDownload((int)$observedDownload->id)->state, 'its check reads it');
         self::assertSame(BrowserDownload::STATE_RUNNING, $this->findStoredDownload((int)$freshDownload->id)->state);

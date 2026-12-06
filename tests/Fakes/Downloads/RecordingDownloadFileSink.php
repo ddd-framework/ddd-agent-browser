@@ -32,12 +32,15 @@ class RecordingDownloadFileSink implements BrowserFileSink
     /** @var array<string, string> The state a later state check answers, by stored path (`stored`, `quarantined`) */
     public array $laterStatesByPath = [];
 
+    /** @var array<string, string> The name the sink keeps a file under, by the name it was handed (a drive that renames a taken name) */
+    public array $renamedFileNames = [];
+
     /** @var int How often findStoredFiles was asked */
     public int $lookupCount = 0;
 
     public function storeFile(BrowserFileToStore $browserFileToStore, BrowserFileSinkContext $browserFileSinkContext): BrowserStoredFile
     {
-        $path = rtrim((string)$browserFileToStore->targetFolder, '/') . '/' . $browserFileToStore->fileName;
+        $path = rtrim((string)$browserFileToStore->targetFolder, '/') . '/' . ($this->renamedFileNames[(string)$browserFileToStore->fileName] ?? $browserFileToStore->fileName);
         if (in_array($browserFileToStore->fileName, $this->quarantinedFileNames, true)) {
             return BrowserStoredFile::refused('the malware scan found Eicar-Test-Signature', BrowserStoredFile::STATE_QUARANTINED);
         }

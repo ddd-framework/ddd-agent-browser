@@ -55,7 +55,7 @@ class BrowserDesignMCPPackage extends MCPPackage
      * The design tokens of the session's current page (open it with browserNavigate first): palette by role with
      * contrast ratios, `:root` custom properties, typography of H1–H3, body and buttons (the rendered font, and the
      * closest free font as a fallback), radius/shadow/spacing scales, button, card and navigation styles, the logo.
-     * Answers a summary; the full tokens are saved as web/<domain>/design-tokens.json in the workspace when a file sink
+     * Answers a summary; the full tokens are saved as <web root>/<domain>/design-tokens.json in the workspace when a file sink
      * is set up (export the logo with browserExportAssets into the same folder: the token file names it).
      * A web font is licensed for its website: name it, use the proposed free font and say so.
      *

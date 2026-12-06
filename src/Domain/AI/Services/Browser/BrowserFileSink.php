@@ -19,7 +19,7 @@ use Symfony\Component\DependencyInjection\Attribute\AutoconfigureTag;
  * the file unreadable (`quarantined`). Without an implementation the tools that write files are not offered. One
  * implementation per host (autoconfigured, tag `browser.file_sink`; the first one wins).
  *
- * Target convention: a file names its folder in `targetFolder` — `web/<domain>` for everything taken from one site,
+ * Target convention: a file names its folder in `targetFolder` — `<web root>/<domain>` for everything taken from one site,
  * with `assets/`, `files/…` and `pages/<slug>/` below it for downloads, or a folder of the own drive the operator named
  * — and its `fileName` (`design-tokens.json`, `logo.svg`, `logo-on-dark.svg`, `logo.png`, `logo-original.<ext>`,
  * `stylesheet-NN-<name>.css`, `screenshot-viewport.png`, `screenshot-page-NN.jpg`, `font-<name>`, `manifest.json`,

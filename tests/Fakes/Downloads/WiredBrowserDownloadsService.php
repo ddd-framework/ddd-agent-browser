@@ -51,11 +51,13 @@ class WiredBrowserDownloadsService extends BrowserDownloadsService
 
     public WiredBrowserDownloadBackgroundJobProviderService $wiredBrowserDownloadBackgroundJobProviderService;
 
-    public function __construct(public RecordingDownloadFileSink $recordingDownloadFileSink = new RecordingDownloadFileSink())
-    {
+    public function __construct(
+        public RecordingDownloadFileSink $recordingDownloadFileSink = new RecordingDownloadFileSink(),
+        ?BrowserFileSinksService $browserFileSinksService = null
+    ) {
         $this->rows = new InMemoryBrowserDownloadRows();
         $this->scriptedDownloadRendererService = new ScriptedDownloadRendererService();
-        $this->browserFileSinksService = new BrowserFileSinksService();
+        $this->browserFileSinksService = $browserFileSinksService ?? new BrowserFileSinksService();
         $this->browserFileSinksService->setFileSinks([$this->recordingDownloadFileSink]);
         $this->wiredBrowserDownloadWorkService = new WiredBrowserDownloadWorkService(
             new InMemoryBrowserDownloadPagesService($this->rows),

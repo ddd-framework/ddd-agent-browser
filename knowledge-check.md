@@ -21,21 +21,50 @@ Since: v0.9.1
   (ddd-agents' `MCPToolResponsePlatformNoteProvider`), out of what the injection screening reads. —
   `references/web-downloads.md` › "Where the files land" (guidance in the platform note); agent skill
   `Agent.Web.Downloads` › Analyse afterwards, Foreign content (unchanged, already named the same guidance).
-- test(downloads): `BrowserDownloadAnswersTest` (exact folder and manifest in every answer, the drive-answered folder,
-  guidance out of the result and in the platform note). — test files; CHANGELOG.md only.
+- fix(downloads): the answers and the end report state facts only (all four tools return untrusted content and are
+  screened whatever their `MCPToolEffect`); the guidance `RUNNING_GUIDANCE`, `RESUME_GUIDANCE`,
+  `SCAN_PENDING_GUIDANCE`, `FILES_FOREIGN_NOTE` goes into the platform note; `RUNNING_SENTENCE`,
+  `SCAN_PENDING_SENTENCE` (count only), `BrowserDownloadReportsService::RESUME_SENTENCE` ("Resumable: …"),
+  `SAVED_FILES_HEADING` are facts. — `references/web-downloads.md` › "Where the files land" (guidance table);
+  agent skill `Agent.Web.Downloads` › Jobs.
+- fix(downloads): the manifest's own file row (`BrowserDownloadFile::ROLE_MANIFEST`, `PAGE_FOLDER_ROLES`, `ROLE_TEXT`)
+  keeps the path the drive answered; `findManifestPath()` falls back to `buildManifestPathOfFolder()` for older pages.
+  — `references/web-downloads.md` › "Where the files land" (Exact paths in every answer).
+- fix(downloads): the saved pages of an answer are loaded once and limited (`findListedSavedPages()`,
+  `BrowserDownloadSavedPages`, `BrowserDownloadSavedPage`, `BrowserDownloadPagesService::findPagesOfDownloadInStates()`,
+  `BrowserDownloadFilesService::findFilesOfPagesWithRoles()`). — `references/web-downloads.md` › "Where the files land"
+  (Saved pages, loaded once).
+- feat(downloads): `AI.Browser.downloads.rootFolder` (`BrowserFileSinksService::getWebRootFolder()`,
+  `findInvalidWebRootFolderReason()`, `WEB_ROOT_FOLDER_SETTING`, `DEFAULT_WEB_ROOT_FOLDER`,
+  `MAX_WEB_ROOT_FOLDER_SEGMENTS`, `WEB_ROOT_FOLDER_SEGMENT_PATTERN`). — README › "Web downloads";
+  `references/web-downloads.md` › "Where the files land" (The web root), › Configuration, › Troubleshooting; SKILL.md
+  (Refs line); agent skill `Agent.Web.Downloads` › Where it lands; `config/app/AI/Browser/downloads.php`.
+- fix: docblock of `DEFAULT_PAGE_PARTS`, the DTO's 10-page note. — no knowledge beyond the code.
+- test(downloads): `BrowserDownloadAnswersTest` (exact folder and manifest in every answer, the drive-answered folder
+  and manifest, the old-page fallback, one limited lookup, facts in the answers and guidance per state),
+  `BrowserWebRootFolderTest`, integration `BrowserDownloadSavedPagesDatabaseTest`. — test files; CHANGELOG.md only.
 
 ## New symbols
 
 | Symbol | Declared in | Knowledge |
 |---|---|---|
 | `WebDownloadMcpResponseDto` | src/Presentation/Mcp/Client/Browser/Dtos/WebDownloadMcpResponseDto.php | references/web-downloads.md, CHANGELOG.md |
+| `BrowserDownloadSavedPage` | src/Domain/AI/Entities/Browser/Downloads/BrowserDownloadSavedPage.php | references/web-downloads.md |
+| `BrowserDownloadSavedPages` | src/Domain/AI/Entities/Browser/Downloads/BrowserDownloadSavedPages.php | references/web-downloads.md, CHANGELOG.md |
 
 New public members of existing classes, named in `references/web-downloads.md`:
-`BrowserDownloadAnswersService::LISTED_SAVED_PAGES`, `EXACT_PATHS_SENTENCE`, `buildGuidanceLines()`,
-`findSavedPageFolderPaths()`, `findPageFolderPath()`, `buildManifestPathOfFolder()`;
+`BrowserDownloadAnswersService::LISTED_SAVED_PAGES`, `EXACT_PATHS_SENTENCE`, `RUNNING_GUIDANCE`, `RESUME_GUIDANCE`,
+`SCAN_PENDING_GUIDANCE`, `FILES_FOREIGN_NOTE`, `SAVED_FILES_HEADING`, `buildGuidanceLines()`, `findListedSavedPages()`,
+`findPageFolderPath()`, `findManifestPath()`, `buildManifestPathOfFolder()`, `buildSavedPageLines()`;
 `BrowserDownloadReportsService::buildSavedPagesText()`; `BrowserDownloadWorkService::MANIFEST_FILE_NAME`,
-`PAGE_MARKDOWN_FILE_NAME`, `SITE_LIST_FILE_NAME`. Helpers without own knowledge (internal steps of the above):
-`buildSavedPageLines()`, `findSavedPages()`, `findPageMarkdownPath()`, `buildSiteListPath()`.
+`PAGE_MARKDOWN_FILE_NAME`, `SITE_LIST_FILE_NAME`; `BrowserDownloadFile::ROLE_TEXT`, `ROLE_MANIFEST`,
+`PAGE_FOLDER_ROLES`; `BrowserDownloadPagesService::findPagesOfDownloadInStates()`;
+`BrowserDownloadFilesService::findFilesOfPagesWithRoles()`; `BrowserFileSinksService::getWebRootFolder()`,
+`findInvalidWebRootFolderReason()`, `WEB_ROOT_FOLDER_SETTING`, `DEFAULT_WEB_ROOT_FOLDER`,
+`MAX_WEB_ROOT_FOLDER_SEGMENTS`, `WEB_ROOT_FOLDER_SEGMENT_PATTERN`. Helpers without own knowledge (internal steps of
+the above): `findPageMarkdownPath()`, `buildSiteListPath()`, `countPendingScanFiles()`,
+`findConfiguredWebRootFolder()` (protected), `BrowserDownloadSavedPages::getFolderPaths()`, `getManifestPaths()`.
+Removed before release: `findSavedPages()`, `findSavedPageFolderPaths()`.
 
 ## Knowledge pass (a session that did not build the change)
 
@@ -57,7 +86,8 @@ New public members of existing classes, named in `references/web-downloads.md`:
   `src/` in this pass): the result still carries imperative sentences (`RUNNING_SENTENCE`, `SCAN_PENDING_SENTENCE`
   "Tell the operator", `BrowserDownloadReportsService::RESUME_SENTENCE`); the manifest path is derived from the
   folder of page.md, not from the sink's answer for the manifest; `findSavedPages()` loads every page row of a job, twice
-  per answer; a docblock in `BrowserDownloadWorkService` lost its constant. Reported to the maintainer for a follow-up.
+  per answer; a docblock in `BrowserDownloadWorkService` lost its constant. Reported to the maintainer for a follow-up;
+  fixed in the follow-up of this release (entries above), together with the new setting `rootFolder`.
 - Trigger questions:
   1. "The agent saved a page and then could not read pages/funktionen/manifest.json — where is it?" →
      `ddd-module-agent-browser-specialist`; `references/web-downloads.md` › "Where the files land" (Exact paths in every
@@ -68,4 +98,6 @@ New public members of existing classes, named in `references/web-downloads.md`:
 
 ## Open points
 
-None.
+- The follow-up (facts-only answers, manifest row, single limited lookup, `rootFolder`) was written by the builder
+  session: a knowledge pass by a session that did not build it is due before the tag (read `git diff d798f53..HEAD`
+  against CHANGELOG, `references/web-downloads.md`, README › "Web downloads", SKILL.md and `Agent.Web.Downloads`).

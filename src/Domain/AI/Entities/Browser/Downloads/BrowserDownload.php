@@ -111,7 +111,7 @@ class BrowserDownload extends Entity
     #[DatabaseIndex(indexType: DatabaseIndex::TYPE_NONE)]
     public ?string $via = self::VIA_URL;
 
-    /** @var string|null The site folder in the drive (`web/<domain>`), or the folder the operator named */
+    /** @var string|null The site folder in the drive (`<web root>/<domain>`), or the folder the operator named */
     #[Length(max: 1024)]
     #[DatabaseIndex(indexType: DatabaseIndex::TYPE_NONE)]
     public ?string $folderPath = null;

@@ -73,6 +73,31 @@ class BrowserDownloadFilesService extends EntitiesService
         return $setRepoClass->find($queryBuilder, false);
     }
 
+    /**
+     * The files of the given pages with one of the given roles, in order (the files of the page folders an answer
+     * names: page.html, screenshots, page.md, manifest.json); empty without pages
+     * @param int[] $browserDownloadPageIds
+     * @param string[] $roles
+     */
+    public function findFilesOfPagesWithRoles(int $browserDownloadId, array $browserDownloadPageIds, array $roles): BrowserDownloadFiles
+    {
+        if ($browserDownloadPageIds === [] || $roles === []) {
+            return new BrowserDownloadFiles();
+        }
+        $setRepoClass = $this->getEntitySetRepoClassInstance();
+        $repoClass = $this->getEntityRepoClassInstance();
+        $queryBuilder = $repoClass::createQueryBuilder();
+        $baseModelAlias = $repoClass::getBaseModelAlias();
+        $queryBuilder->andWhere("{$baseModelAlias}.browserDownloadId = :browserDownloadId")
+            ->andWhere("{$baseModelAlias}.browserDownloadPageId IN (:browserDownloadPageIds)")
+            ->andWhere("{$baseModelAlias}.role IN (:roles)")
+            ->setParameter('browserDownloadId', $browserDownloadId)
+            ->setParameter('browserDownloadPageIds', array_values($browserDownloadPageIds))
+            ->setParameter('roles', array_values($roles))
+            ->orderBy("{$baseModelAlias}.id", 'ASC');
+        return $setRepoClass->find($queryBuilder, false);
+    }
+
     /** A file of the job that holds these bytes in the drive already (stored, or a duplicate pointing at one) */
     public function findStoredFileBySha256(int $browserDownloadId, string $sha256, int $exceptFileId = 0): ?BrowserDownloadFile
     {

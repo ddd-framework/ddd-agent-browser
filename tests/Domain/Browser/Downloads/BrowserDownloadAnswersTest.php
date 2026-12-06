@@ -17,6 +17,8 @@ use DDD\Domain\AI\Services\Browser\Agents\BrowserDownloadAnswersService;
 use DDD\Domain\AI\Entities\MCPPackages\MCPToolResponsePlatformNoteProvider;
 use DDD\Domain\AI\Services\Browser\Agents\BrowserDownloadReportsService;
 use DDD\Presentation\Mcp\Client\Browser\Dtos\WebDownloadMcpResponseDto;
+use DDD\Domain\AI\Services\Browser\Downloads\BrowserDownloadWorkService;
+use DDD\Tests\Browser\Fakes\Downloads\RecordingDownloadFileSink;
 use DDD\Tests\Browser\Fakes\Downloads\ScriptedFetch;
 use DDD\Tests\Browser\Fakes\Downloads\WiredBrowserDownloadAnswersService;
 use DDD\Tests\Browser\Fakes\Downloads\WiredBrowserDownloadReportsService;
@@ -66,7 +68,7 @@ class BrowserDownloadAnswersTest extends TestCase
         self::assertStringNotContainsString('Tell the operator', $reportText, 'facts only: the notification of ddd-agents asks for nothing');
         self::assertStringNotContainsString(BrowserDownloadReportsService::RESUME_SENTENCE, $reportText, 'a done job is not resumed');
         self::assertStringContainsString('1 failed', $reportText);
-        self::assertStringContainsString('getWebDownload with download ' . $browserDownload->getPublicKey(), $reportText);
+        self::assertStringNotContainsString('getWebDownload', $reportText, 'the outcome has no platform note: no tool call in it');
     }
 
     public function testARunningJobAnswersItsProgress(): void
@@ -98,9 +100,11 @@ class BrowserDownloadAnswersTest extends TestCase
         $filesAnswer = (new WiredBrowserDownloadAnswersService($wiredBrowserDownloadsService))->buildFilesAnswer($browserDownload);
 
         self::assertStringContainsString('- rfc2606.txt: web/rfc-editor.org/files/rfc2606.txt', $filesAnswer);
+        self::assertStringContainsString(BrowserDownloadAnswersService::SAVED_FILES_HEADING, $filesAnswer);
+        self::assertStringNotContainsString('never run', $filesAnswer, 'the warning on the bytes is guidance');
         self::assertStringNotContainsString(BrowserDownloadAnswersService::PATHS_SENTENCE, $filesAnswer, 'guidance stays out of the screened result');
         $guidanceLines = (new WiredBrowserDownloadAnswersService($wiredBrowserDownloadsService))->buildGuidanceLines($browserDownload);
-        self::assertSame([BrowserDownloadAnswersService::PATHS_SENTENCE], $guidanceLines, 'a file job: where the paths are, nothing on page folders');
+        self::assertSame([BrowserDownloadAnswersService::PATHS_SENTENCE, BrowserDownloadAnswersService::FILES_FOREIGN_NOTE], $guidanceLines, 'a file job: where the paths are, the bytes are foreign, nothing on page folders');
         self::assertStringContainsString('in the shell write /workspace/<path>', $guidanceLines[0]);
     }
 
@@ -120,7 +124,8 @@ class BrowserDownloadAnswersTest extends TestCase
         self::assertStringContainsString('Manifest: web/example.com/pages/de-de-funktionen/manifest.json', $pagesAnswer);
         self::assertStringNotContainsString(BrowserDownloadAnswersService::EXACT_PATHS_SENTENCE, $pagesAnswer, 'guidance goes into the platform note');
 
-        self::assertSame(['web/example.com/pages/de-de-funktionen'], $answersService->findSavedPageFolderPaths($browserDownload));
+        self::assertSame(['web/example.com/pages/de-de-funktionen'], $answersService->findListedSavedPages($browserDownload)->getFolderPaths());
+        self::assertSame(['web/example.com/pages/de-de-funktionen/manifest.json'], $answersService->findListedSavedPages($browserDownload)->getManifestPaths());
         self::assertContains(BrowserDownloadAnswersService::EXACT_PATHS_SENTENCE, $answersService->buildGuidanceLines($browserDownload));
 
         $progressAnswer = $answersService->buildProgressAnswer($browserDownload);
@@ -161,6 +166,134 @@ class BrowserDownloadAnswersTest extends TestCase
         self::assertSame('Folder: web/example.com/pages/de-de-funktionen/', $webDownloadMcpResponseDto->toLlmMarkdown());
         self::assertSame(BrowserDownloadAnswersService::EXACT_PATHS_SENTENCE, $webDownloadMcpResponseDto->buildPlatformNoteForModel());
         self::assertNull(WebDownloadMcpResponseDto::withText('x')->buildPlatformNoteForModel());
+    }
+
+    /** The manifest path is the one the drive answered for it, not one built from the folder */
+    public function testTheManifestPathIsThePathTheDriveAnswered(): void
+    {
+        $recordingDownloadFileSink = new RecordingDownloadFileSink();
+        $recordingDownloadFileSink->renamedFileNames[BrowserDownloadWorkService::MANIFEST_FILE_NAME] = 'manifest-2.json';
+        $wiredBrowserDownloadsService = new WiredBrowserDownloadsService($recordingDownloadFileSink);
+        $browserDownload = $this->runSavedPageJob($wiredBrowserDownloadsService, 'https://www.example.com/de-de/funktionen');
+        $answersService = new WiredBrowserDownloadAnswersService($wiredBrowserDownloadsService);
+
+        $manifestRows = array_values(array_filter(
+            $wiredBrowserDownloadsService->rows->files,
+            static fn (BrowserDownloadFile $browserDownloadFile): bool => $browserDownloadFile->role === BrowserDownloadFile::ROLE_MANIFEST
+        ));
+        self::assertCount(1, $manifestRows, 'the manifest has a row of its own');
+        self::assertSame('web/example.com/pages/de-de-funktionen/manifest-2.json', $manifestRows[0]->drivePath);
+
+        $pagesAnswer = $answersService->buildPagesAnswer($browserDownload);
+        self::assertStringContainsString('Manifest: web/example.com/pages/de-de-funktionen/manifest-2.json', $pagesAnswer);
+        self::assertStringNotContainsString('manifest 1', $pagesAnswer, 'the manifest is not counted among the page files');
+        self::assertStringContainsString('manifest web/example.com/pages/de-de-funktionen/manifest-2.json', $answersService->buildProgressAnswer($browserDownload));
+        self::assertSame(['web/example.com/pages/de-de-funktionen/manifest-2.json'], $answersService->findListedSavedPages($browserDownload)->getManifestPaths());
+        $reportText = (new WiredBrowserDownloadReportsService($wiredBrowserDownloadsService))->buildReportText($browserDownload);
+        self::assertStringContainsString('Saved pages (manifest of each): web/example.com/pages/de-de-funktionen/manifest-2.json.', $reportText);
+    }
+
+    /** A page done before the manifest got a row: the answers name `<folder>/manifest.json` */
+    public function testAPageWithoutAManifestRowFallsBackToTheFolder(): void
+    {
+        $answersService = new BrowserDownloadAnswersService();
+        $pageHtmlFile = BrowserDownloadFile::newInstance();
+        $pageHtmlFile->role = BrowserCaptureFile::ROLE_HTML;
+        $pageHtmlFile->state = BrowserDownloadFile::STATE_STORED;
+        $pageHtmlFile->drivePath = 'web/example.com/pages/funktionen/page.html';
+        $oldPageFiles = new BrowserDownloadFiles();
+        $oldPageFiles->add($pageHtmlFile);
+        self::assertSame('web/example.com/pages/funktionen/manifest.json', $answersService->findManifestPath($oldPageFiles, 'web/example.com/pages/funktionen'));
+
+        $failedManifestFile = BrowserDownloadFile::newInstance();
+        $failedManifestFile->role = BrowserDownloadFile::ROLE_MANIFEST;
+        $failedManifestFile->state = BrowserDownloadFile::STATE_FAILED;
+        $failedManifestFile->drivePath = 'web/example.com/pages/funktionen/other.json';
+        $oldPageFiles->add($failedManifestFile);
+        self::assertSame('web/example.com/pages/funktionen/manifest.json', $answersService->findManifestPath($oldPageFiles, 'web/example.com/pages/funktionen'), 'a manifest not stored is not named');
+    }
+
+    /** The saved pages of an answer come from one lookup of at most LISTED_SAVED_PAGES + 1 pages, shared by text and facts */
+    public function testTheSavedPagesAreLoadedOnceAndLimited(): void
+    {
+        $wiredBrowserDownloadsService = new WiredBrowserDownloadsService();
+        $browserDownload = BrowserDownload::newInstance();
+        $browserDownload->kind = BrowserDownload::KIND_SITE;
+        $browserDownload->state = BrowserDownload::STATE_RUNNING;
+        $browserDownload->startUrl = 'https://example.com/';
+        $browserDownload->folderPath = 'web/example.com';
+        $browserDownload = $wiredBrowserDownloadsService->saveJob($browserDownload);
+        $pagesService = $wiredBrowserDownloadsService->wiredBrowserDownloadWorkService->inMemoryBrowserDownloadPagesService;
+        $filesService = $wiredBrowserDownloadsService->wiredBrowserDownloadWorkService->inMemoryBrowserDownloadFilesService;
+        for ($pageNumber = 1; $pageNumber <= 12; $pageNumber++) {
+            $browserDownloadPage = BrowserDownloadPage::newInstance();
+            $browserDownloadPage->browserDownloadId = (int)$browserDownload->id;
+            $browserDownloadPage->url = 'https://example.com/p' . $pageNumber;
+            $browserDownloadPage->state = BrowserDownloadPage::STATE_DONE;
+            $browserDownloadPage->folderPath = 'web/example.com/pages/p' . $pageNumber;
+            $browserDownloadPage = $pagesService->savePage($browserDownloadPage);
+            $manifestFile = BrowserDownloadFile::newInstance();
+            $manifestFile->browserDownloadId = (int)$browserDownload->id;
+            $manifestFile->browserDownloadPageId = (int)$browserDownloadPage->id;
+            $manifestFile->role = BrowserDownloadFile::ROLE_MANIFEST;
+            $manifestFile->state = BrowserDownloadFile::STATE_STORED;
+            $manifestFile->drivePath = 'web/example.com/pages/p' . $pageNumber . '/manifest.json';
+            $filesService->saveFile($manifestFile);
+        }
+        $answersService = new WiredBrowserDownloadAnswersService($wiredBrowserDownloadsService);
+
+        $browserDownloadSavedPages = $answersService->findListedSavedPages($browserDownload);
+        $progressAnswer = $answersService->buildProgressAnswer($browserDownload, null, $browserDownloadSavedPages);
+
+        self::assertSame([BrowserDownloadAnswersService::LISTED_SAVED_PAGES + 1], $pagesService->findPagesInStatesCalls, 'one limited lookup, the answer reuses it');
+        self::assertCount(BrowserDownloadAnswersService::LISTED_SAVED_PAGES, $browserDownloadSavedPages->getElements());
+        self::assertTrue($browserDownloadSavedPages->hasMorePages);
+        self::assertStringContainsString('manifest web/example.com/pages/p10/manifest.json', $progressAnswer);
+        self::assertStringNotContainsString('pages/p11', $progressAnswer);
+        self::assertStringContainsString('- … (every page in web/example.com/site.json)', $progressAnswer);
+    }
+
+    /**
+     * Every download tool returns untrusted content, so its answer is screened whatever the tool's effect: the answers
+     * and the end report state facts; what to do (tell the operator, ask again, stop, resume, never run) is guidance
+     */
+    public function testTheAnswersStateFactsAndTheGuidanceSaysWhatToDo(): void
+    {
+        $wiredBrowserDownloadsService = new WiredBrowserDownloadsService();
+        $wiredBrowserDownloadsService->scriptedDownloadRendererService->addFetch('https://www.example.com/big.zip', ScriptedFetch::cut('PK', 100));
+        $browserDownload = $wiredBrowserDownloadsService->createJob(BrowserDownload::KIND_FILES, new BrowserFileSinkContext(), ['https://www.example.com/big.zip'], new BrowserDownloadParameters());
+        $browserDownload = $wiredBrowserDownloadsService->runJob($browserDownload, 60, false, false);
+        $answersService = new WiredBrowserDownloadAnswersService($wiredBrowserDownloadsService);
+        $instructionMarks = ['getWebDownload', 'Tell the operator', 'Ask again', 'never run', 'stop it'];
+
+        $runningAnswer = $answersService->buildProgressAnswer($browserDownload);
+        self::assertStringContainsString(BrowserDownloadAnswersService::RUNNING_SENTENCE, $runningAnswer);
+        foreach ($instructionMarks as $instructionMark) {
+            self::assertStringNotContainsString($instructionMark, $runningAnswer);
+        }
+        self::assertContains(BrowserDownloadAnswersService::RUNNING_GUIDANCE, $answersService->buildGuidanceLines($browserDownload));
+
+        $browserDownload->state = BrowserDownload::STATE_STOPPED;
+        $browserDownload->reason = 'stopped by the operator';
+        $stoppedAnswer = $answersService->buildProgressAnswer($browserDownload);
+        $reportText = (new WiredBrowserDownloadReportsService($wiredBrowserDownloadsService))->buildReportText($browserDownload);
+        self::assertStringContainsString(BrowserDownloadReportsService::RESUME_SENTENCE, $stoppedAnswer);
+        self::assertStringContainsString(BrowserDownloadReportsService::RESUME_SENTENCE, $reportText);
+        foreach ($instructionMarks as $instructionMark) {
+            self::assertStringNotContainsString($instructionMark, $stoppedAnswer);
+            self::assertStringNotContainsString($instructionMark, $reportText);
+        }
+        $stoppedGuidanceLines = $answersService->buildGuidanceLines($browserDownload);
+        self::assertContains(BrowserDownloadAnswersService::RESUME_GUIDANCE, $stoppedGuidanceLines);
+        self::assertNotContains(BrowserDownloadAnswersService::RUNNING_GUIDANCE, $stoppedGuidanceLines);
+
+        $scanPendingFile = BrowserDownloadFile::newInstance();
+        $scanPendingFile->browserDownloadId = (int)$browserDownload->id;
+        $scanPendingFile->state = BrowserDownloadFile::STATE_SCAN_PENDING;
+        $wiredBrowserDownloadsService->wiredBrowserDownloadWorkService->inMemoryBrowserDownloadFilesService->saveFile($scanPendingFile);
+        self::assertSame(sprintf(BrowserDownloadAnswersService::SCAN_PENDING_SENTENCE, 1), $answersService->buildScanPendingLine($browserDownload));
+        self::assertStringNotContainsString('Tell the operator', (new WiredBrowserDownloadReportsService($wiredBrowserDownloadsService))->buildReportText($browserDownload));
+        self::assertContains(BrowserDownloadAnswersService::SCAN_PENDING_GUIDANCE, $answersService->buildGuidanceLines($browserDownload));
     }
 
     public function testALongAnswerIsCutAtALineEnd(): void

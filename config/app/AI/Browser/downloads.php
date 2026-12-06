@@ -14,6 +14,11 @@ declare(strict_types=1);
  * `AI.backgroundJobs.maxRunSeconds` (its background job TIMED_OUT, the job STOPPED and resumable).
  */
 return [
+    // the folder of the drive the files of sites go under: `<rootFolder>/<domain>` (pages, assets, logo, files; also the
+    // design tools' files). A relative path of at most 2 segments, letters, digits, `.`, `-`, `_`, no `..`, no leading
+    // slash; a leading dot is allowed (`.agent/web`: a hidden system folder of the drive; the host's file sink must
+    // accept such a folder). An invalid value fails every store with the setting's name.
+    'rootFolder' => 'web',
     // seconds one worker run works before it queues the job again (no worker is bound for long)
     'workerSliceSeconds' => 240,
     // store rate a tool call assumes for the drive (bytes per second, conservative): inside the detach window a fetched

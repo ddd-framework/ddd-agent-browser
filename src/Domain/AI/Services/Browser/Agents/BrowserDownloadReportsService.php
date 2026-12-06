@@ -16,9 +16,10 @@ use DDD\Infrastructure\Services\Service;
 /**
  * The end report of a download job: the outcome text of its background job
  * ({@see BrowserDownloadBackgroundJobProviderService::collectOutcome()}), which ddd-agents puts into the one end
- * notification of the conversation. Facts only: the job, its state, counts, folder, the exact manifests of the saved
- * pages (or site.json of a site), the reason and, for a stopped or stalled job, how to resume it; the start URL is
- * third-party text in marks.
+ * notification of the conversation. Facts only (an outcome carries no platform note, so nothing in it reads as an
+ * instruction): the job, its state, counts, folder, the exact manifests of the saved pages (or site.json of a site),
+ * the reason and, for a stopped or stalled job, that it is resumable; the start URL is third-party text in marks. How
+ * to resume or read the details is the agent skill `Agent.Web.Downloads`.
  *
  * Before the move to the background jobs of ddd-agents this service wrote the report itself as the signal
  * `BROWSER_DOWNLOAD_ENDED` ({@see \DDD\Domain\AI\Entities\AI\Conversations\SignalSources\BrowserConversationSignalSource});
@@ -34,8 +35,8 @@ class BrowserDownloadReportsService extends Service
      */
     public const string REASON_SOURCE = 'reason of the download';
 
-    /** The sentence of a stopped or stalled job: it is resumable */
-    public const string RESUME_SENTENCE = 'Resume it with getWebDownload, action resume: it continues where it stood.';
+    /** The fact on a stopped or stalled job: it is resumable (how: {@see BrowserDownloadAnswersService::RESUME_GUIDANCE}) */
+    public const string RESUME_SENTENCE = 'Resumable: it continues where it stood.';
 
     public function buildReportText(BrowserDownload $browserDownload): string
     {
@@ -59,13 +60,13 @@ class BrowserDownloadReportsService extends Service
         }
         $pendingScanCount = $this->getBrowserDownloadFilesService()->countFiles((int)$browserDownload->id, [BrowserDownloadFile::STATE_SCAN_PENDING]);
         if ($pendingScanCount > 0) {
-            $reportText .= ' ' . sprintf(BrowserDownloadAnswersService::SCAN_PENDING_SENTENCE, $pendingScanCount, $browserDownload->getPublicKey());
+            $reportText .= ' ' . sprintf(BrowserDownloadAnswersService::SCAN_PENDING_SENTENCE, $pendingScanCount);
         }
         $reportText .= $this->buildSavedPagesText($browserDownload);
         if (in_array($browserDownload->state, [BrowserDownload::STATE_STOPPED, BrowserDownload::STATE_STALLED], true)) {
             $reportText .= ' ' . static::RESUME_SENTENCE;
         }
-        return $reportText . ' Details: getWebDownload with download ' . $browserDownload->getPublicKey() . '.';
+        return $reportText;
     }
 
     /**
@@ -79,10 +80,7 @@ class BrowserDownloadReportsService extends Service
         if ($browserDownload->kind === BrowserDownload::KIND_SITE && $browserDownload->isFinished()) {
             return ' Pages and their folders: ' . $browserDownloadAnswersService->buildSiteListPath($browserDownload) . '.';
         }
-        $manifestPaths = array_map(
-            BrowserDownloadAnswersService::buildManifestPathOfFolder(...),
-            $browserDownloadAnswersService->findSavedPageFolderPaths($browserDownload)
-        );
+        $manifestPaths = $browserDownloadAnswersService->findListedSavedPages($browserDownload)->getManifestPaths();
         return $manifestPaths !== [] ? ' Saved pages (manifest of each): ' . implode(', ', $manifestPaths) . '.' : '';
     }
 

@@ -51,6 +51,20 @@ class InMemoryBrowserDownloadFilesService extends BrowserDownloadFilesService
         return $browserDownloadFiles;
     }
 
+    public function findFilesOfPagesWithRoles(int $browserDownloadId, array $browserDownloadPageIds, array $roles): BrowserDownloadFiles
+    {
+        $browserDownloadFiles = new BrowserDownloadFiles();
+        foreach ($this->rows->files as $browserDownloadFile) {
+            if ((int)$browserDownloadFile->browserDownloadId === $browserDownloadId
+                && in_array((int)$browserDownloadFile->browserDownloadPageId, $browserDownloadPageIds, true)
+                && in_array($browserDownloadFile->role, $roles, true)
+            ) {
+                $browserDownloadFiles->add($browserDownloadFile);
+            }
+        }
+        return $browserDownloadFiles;
+    }
+
     public function findStoredFileBySha256(int $browserDownloadId, string $sha256, int $exceptFileId = 0): ?BrowserDownloadFile
     {
         foreach ($this->rows->files as $browserDownloadFile) {

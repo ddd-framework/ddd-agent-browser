@@ -21,7 +21,7 @@ Short names are relative to `DDD\Domain\AI\{Entities,Services,Repo}\Browser\…`
 | Tool | What it does |
 |---|---|
 | `saveWebPage` | one page or several (`url` / `urls`), or without an address the page open in the browser session as it is now (after clicks); `parts` (`AgentWebDownloadsMCPPackage::PARTS`: text, html, images, screenshots, logo, stylesheets, fonts, media, all), `images` content / all, `device` desktop / mobile |
-| `saveWebSite` | a whole site as a job: from the start page every page of the same host (www. is the same host) reached by links, breadth first, each address once; a page whose text equals a saved one is not followed. `maxPages` (≥ 1), `maxDepth` (≥ 0), `pathPrefix` (normalised to a leading `/`), `folder` (a folder of the own drive the operator named; replaces `web/<domain>`) |
+| `saveWebSite` | a whole site as a job: from the start page every page of the same host (www. is the same host) reached by links, breadth first, each address once; a page whose text equals a saved one is not followed. `maxPages` (≥ 1), `maxDepth` (≥ 0), `pathPrefix` (normalised to a leading `/`), `folder` (a folder of the own drive the operator named; replaces `<web root>/<domain>`) |
 | `saveWebFile` | files by address (`url` / `urls`), any size: streamed, continued at its offset after an interruption; type read from the bytes, nothing is run |
 | `getWebDownload` | the state of a job of this conversation (`download`: `dl-…`); `action` `stop` (what is stored stays; its background job CANCELLED, no notification) or `resume` (a stopped or stalled job; a new background job; refused for a job saved from the browser session whose session has ended or shows another page: `BrowserDownloadsService::findResumeRefusal()`, `SESSION_ENDED_RESUME_REFUSAL`, save the page again) |
 
@@ -139,14 +139,26 @@ stalls.
 
 | Path in the own drive | Content |
 |---|---|
-| `web/<domain>/pages/<slug>/` | `manifest.json` (page facts, every file with role, type from the bytes, size, source URL, alt text), `page.md`, `page.html`, `source.html`, `screenshot-page-NN.jpg` in 2,000 px parts |
-| `web/<domain>/assets/` | pictures and other files, once per site (`<name>-<sha8>.<ext>`) |
-| `web/<domain>/` | the logo files (`logo.svg`, `logo-on-dark.svg`, `logo.png`, `logo-original.<ext>`), `site.json` for a site |
-| `web/<domain>/files/` | `saveWebFile` without `folder` |
-| `<folder>/` | `saveWebSite` / `saveWebFile` with `folder`: the folder takes the place of `web/<domain>` |
+| `<web root>/<domain>/pages/<slug>/` | `manifest.json` (page facts, every file with role, type from the bytes, size, source URL, alt text), `page.md`, `page.html`, `source.html`, `screenshot-page-NN.jpg` in 2,000 px parts |
+| `<web root>/<domain>/assets/` | pictures and other files, once per site (`<name>-<sha8>.<ext>`) |
+| `<web root>/<domain>/` | the logo files (`logo.svg`, `logo-on-dark.svg`, `logo.png`, `logo-original.<ext>`), `site.json` for a site |
+| `<web root>/<domain>/files/` | `saveWebFile` without `folder` |
+| `<folder>/` | `saveWebSite` / `saveWebFile` with `folder`: the folder takes the place of `<web root>/<domain>` |
 
 The names are the sink contract's target convention (docblock of `Services\BrowserFileSink`): store them side by
 side under these names, the manifests refer to the files by name.
+
+**The web root.** `<web root>` is `AI.Browser.downloads.rootFolder` (`BrowserFileSinksService::getWebRootFolder()`,
+default `DEFAULT_WEB_ROOT_FOLDER` `web`); `buildWebFolder()` answers `<web root>/<domain>` for the downloads and the
+design tools alike. Valid: a relative path of at most `MAX_WEB_ROOT_FOLDER_SEGMENTS` (2) segments, each
+`WEB_ROOT_FOLDER_SEGMENT_PATTERN` (letters, digits, `.`, `-`, `_`; a leading dot allowed, `.` / `..` not), no leading
+or trailing slash (`findInvalidWebRootFolderReason()`). An invalid value throws `InternalErrorException` naming
+`WEB_ROOT_FOLDER_SETTING` on every store. A hidden system folder such as `.agent/web` keeps the downloads out of the
+operator's file view; the drive's names allow a leading dot and ddd-agents resolves such a path, but the host's sink
+must accept the folder too: the browser sink of ddd-clouddrive up to 0.14.2 refuses
+a segment with a leading dot and falls back to `<web root>/<domain>` (every file of a site in one folder, the page
+subfolders lost). Nothing in an answer, a tool description or the skill names `web/` literally; the answers name the
+real folders.
 
 **Exact paths in every answer.** The slug of a page folder is made from the whole address path
 (`BrowserFileSinksService::buildPageSlug()`: `/de-de/funktionen` → `pages/de-de-funktionen`), so a path the model builds
@@ -156,18 +168,46 @@ state of a job (`getWebDownload`, also while it runs) and a site answer list the
 manifest is written) with folder and manifest, at most `BrowserDownloadAnswersService::LISTED_SAVED_PAGES`, a finished
 site first its `site.json`; the end report (`BrowserDownloadReportsService::buildSavedPagesText()`) names the manifests
 or `site.json`. The folder is the one the drive answered for the page's stored files
-(`BrowserDownloadAnswersService::findPageFolderPath()`), else the page row's `folderPath`; the file names are
-`BrowserDownloadWorkService::MANIFEST_FILE_NAME`, `PAGE_MARKDOWN_FILE_NAME`, `SITE_LIST_FILE_NAME`. The manifest path
-is derived (`buildManifestPathOfFolder()`: that folder + `manifest.json`); the manifest itself has no file row.
+(`BrowserDownloadAnswersService::findPageFolderPath()`, roles `BrowserDownloadFile::PAGE_FOLDER_ROLES`), else the page
+row's `folderPath`; the file names are `BrowserDownloadWorkService::MANIFEST_FILE_NAME`, `PAGE_MARKDOWN_FILE_NAME`,
+`SITE_LIST_FILE_NAME`. The manifest has a file row of its own (role `BrowserDownloadFile::ROLE_MANIFEST`; page.md is
+`ROLE_TEXT`) that keeps the path the drive answered (a drive that renames a taken name), and the answers name that
+path (`findManifestPath()`); a page done before 0.9.2 has no such row and falls back to `buildManifestPathOfFolder()`
+(the folder + `manifest.json`). The manifest row counts among the job's files and stored bytes, like page.md; a page
+answer names it on its `Manifest:` line, not among the page's files.
+
+**Saved pages, loaded once.** `BrowserDownloadAnswersService::findListedSavedPages()` answers a
+`BrowserDownloadSavedPages` (elements `BrowserDownloadSavedPage`: `url`, `folderPath`, `manifestPath`, `markdownPath`;
+`hasMorePages`, `getFolderPaths()`, `getManifestPaths()`) from two queries: the pages in DONE / REPEATED, at most
+`LISTED_SAVED_PAGES` + 1 (`BrowserDownloadPagesService::findPagesOfDownloadInStates()`), and only their page-folder
+files (`BrowserDownloadFilesService::findFilesOfPagesWithRoles()`). The tool computes it once per answer and passes
+it to the text (`buildProgressAnswer()` / `buildSiteAnswer()` / `buildSavedPageLines()` take it as their last argument)
+and to the structured facts.
 
 **Facts in the result, guidance in the platform note.** The four download tools answer `Dtos\WebDownloadMcpResponseDto`:
 the markdown answer plus the facts `download`, `state`, `folderPath`, `pageFolderPaths`, `manifestPaths`
-(`findSavedPageFolderPaths()`, at most `LISTED_SAVED_PAGES`). The model reads the markdown by default; the facts
+(from `findListedSavedPages()`, at most `LISTED_SAVED_PAGES`). The model reads the markdown by default; the facts
 appear in the structured shape (`outputFormat: structured`) and in the serialized result ddd-agents hands to
-`AgentToolResultFactsService`. The platform's guidance — where the paths are and how the shell reaches them
-(`PATHS_SENTENCE`, every job), use them as named (`EXACT_PATHS_SENTENCE`) and the pictures belong to the site
-(`FOREIGN_NOTE`), both for page and site jobs only; `buildGuidanceLines()` — goes into the platform note (ddd-agents' `MCPToolResponsePlatformNoteProvider`), which reaches
-the model beside the result and stays out of `ToolCall::$result`, the text the injection screening reads.
+`AgentToolResultFactsService`.
+
+All four tools carry `#[MCPToolReturnsUntrustedContent]`, and ddd-agents' injection screening reads the result of every
+such tool, whatever its `MCPToolEffect` (they are `WORKSPACE`): a result that reads as an instruction to an AI is
+removed. So the answers state facts only (`RUNNING_SENTENCE`, `SCAN_PENDING_SENTENCE` with the count,
+`BrowserDownloadReportsService::RESUME_SENTENCE` "Resumable: …", `SAVED_FILES_HEADING`), and the platform's guidance
+goes into the platform note (`buildGuidanceLines()`, ddd-agents' `MCPToolResponsePlatformNoteProvider`), which reaches
+the model beside the result and stays out of `ToolCall::$result`:
+
+| Guidance | When |
+|---|---|
+| `PATHS_SENTENCE` (where the paths are, how the shell reaches them) | every job |
+| `EXACT_PATHS_SENTENCE`, `FOREIGN_NOTE` (use the paths as named; the pictures belong to the site) | page and site jobs |
+| `FILES_FOREIGN_NOTE` (never run or open the files) | file jobs |
+| `RUNNING_GUIDANCE` (no polling; getWebDownload for progress, stop) | a running job |
+| `RESUME_GUIDANCE` (getWebDownload, action resume) | a stopped or stalled job |
+| `SCAN_PENDING_GUIDANCE` (tell the operator) | files in the malware scan |
+
+The end report (`BrowserDownloadReportsService::buildReportText()`) is a background-job outcome without a platform
+note: facts only, no tool call in it; the skill `Agent.Web.Downloads` says how to resume and read the state.
 
 ## The file sink contract
 
@@ -216,7 +256,8 @@ a local file (`Entities\Files\BrowserFetchedFile`, `BrowserFetchStreamWriter`: c
 `workerSliceSeconds` 240, `inlineStoreBytesPerSecond` 2000000 (inside the detach window a fetched file is stored only
 when it fits the rest of it), `stallTimeoutSeconds` 1800 (read by the background job's check), `packetFileIds` 200 (the
 renderer answers at most 8 MB per `files` packet and names the rest), `fileTimeoutSeconds` 60 (a stream without a
-byte stops and continues at its offset), `busyRetrySeconds` 30, `maxAnswerCharacters` 6000. The window of a tool call
+byte stops and continues at its offset), `busyRetrySeconds` 30, `maxAnswerCharacters` 6000, `rootFolder` `web` (the
+web root, see "Where the files land"). The window of a tool call
 is ddd-agents' `AI.backgroundJobs.detachWindowSeconds` (30; the former `inlineBudgetSeconds` 40 is gone), the limit of
 a run section `AI.backgroundJobs.maxRunSeconds` (3600).
 
@@ -293,3 +334,6 @@ mounts the two routes and adds them to its navigation and route classification (
 | files stay `scanPending` | the drive's malware scan did not decide yet (scanner reachable?) |
 | 409 on stop / resume | the job is not running (stop) or neither stopped nor stalled (resume) |
 | `app:agent:check-installation` names the download tables | apply the schema diff of the three tables |
+| every store fails with `AI.Browser.downloads.rootFolder … is no valid folder` | the setting: relative, at most two segments, no `..`, no slashes at the ends |
+| with `rootFolder` `.agent/web` every file of a site lands flat in `.agent/web/<domain>` | the host's sink refuses a leading-dot segment and falls back (ddd-clouddrive ≤ 0.14.2): a sink version that accepts the folder |
+| a tool answer is replaced by the security removal | an instruction-like line in the result: guidance belongs in `buildGuidanceLines()`, the answer states facts |

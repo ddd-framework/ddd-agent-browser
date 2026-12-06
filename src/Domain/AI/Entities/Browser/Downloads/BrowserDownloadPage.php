@@ -80,7 +80,7 @@ class BrowserDownloadPage extends Entity
     #[DatabaseIndex(indexType: DatabaseIndex::TYPE_NONE)]
     public ?string $title = null;
 
-    /** @var string|null `web/<domain>/pages/<slug>` */
+    /** @var string|null `<web root>/<domain>/pages/<slug>` */
     #[Length(max: 1024)]
     #[DatabaseIndex(indexType: DatabaseIndex::TYPE_NONE)]
     public ?string $folderPath = null;

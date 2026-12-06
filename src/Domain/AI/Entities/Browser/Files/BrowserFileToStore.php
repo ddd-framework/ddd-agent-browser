@@ -18,7 +18,7 @@ class BrowserFileToStore extends ValueObject
     public ?string $fileName = null;
 
     /**
-     * @var string|null The folder the file belongs in, relative to the workspace: `web/<domain>` for everything taken
+     * @var string|null The folder the file belongs in, relative to the workspace: `<web root>/<domain>` for everything taken
      *      from one site (design-tokens.json and the assets side by side, so the token file's logo paths resolve)
      */
     public ?string $targetFolder = null;

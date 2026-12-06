@@ -9,7 +9,8 @@ use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownload;
 use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadFile;
 use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadFiles;
 use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadPage;
-use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadPages;
+use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadSavedPage;
+use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadSavedPages;
 use DDD\Domain\AI\Entities\MCPPackages\ToolResultUntrustedSegments;
 use DDD\Domain\AI\Services\Browser\Downloads\BrowserDownloadFilesService;
 use DDD\Domain\AI\Services\Browser\Downloads\BrowserDownloadPagesService;
@@ -22,8 +23,10 @@ use DDD\Infrastructure\Services\DDDService;
  * The markdown answers of the download tools: per page its exact folder, manifest and text paths, title, status, counts
  * and bytes per role, the largest pictures (path, size, alt text, source), what failed with its reason; for a running
  * job the id, the progress and the folders of the pages saved so far. Every string of the page stands in untrusted
- * marks; foreign pictures carry their source. Facts only: the platform's guidance on the paths and on foreign content
- * ({@see buildGuidanceLines()}) goes beside the result as the platform note, outside what the injection screening reads.
+ * marks; foreign pictures carry their source. Facts only: every download tool returns untrusted content, so the
+ * injection screening of ddd-agents reads each answer (whatever the tool's effect) and removes one that reads as an
+ * instruction to an AI. The platform's guidance — the paths, foreign content, what to do while a job runs, is stopped
+ * or has files in the malware scan ({@see buildGuidanceLines()}) — goes beside the result as the platform note.
  */
 class BrowserDownloadAnswersService extends Service
 {
@@ -44,14 +47,29 @@ class BrowserDownloadAnswersService extends Service
     /** @var int The failure lines one answer names */
     public const int LISTED_FAILURES = 12;
 
-    /** @var string The sentence on files whose malware scan still runs (`%d` = their count, `%s` = the job's key: a job done within the call names it nowhere else) */
-    public const string SCAN_PENDING_SENTENCE = 'The malware scan of %d stored file(s) is still running: they stay locked until it is clean. Tell the operator; getWebDownload with download %s shows the current state.';
+    /** @var string The fact on files whose malware scan still runs (`%d` = their count) */
+    public const string SCAN_PENDING_SENTENCE = 'The malware scan of %d stored file(s) is still running: they stay locked until it is clean.';
+
+    /** @var string Guidance beside the result while files of the job wait for the malware scan */
+    public const string SCAN_PENDING_GUIDANCE = 'Files still in the malware scan stay locked: tell the operator; getWebDownload with the download shows their current state.';
+
+    /** @var string The heading of a file job's saved files */
+    public const string SAVED_FILES_HEADING = 'Saved files (third-party content):';
+
+    /** @var string Guidance beside the result of a file job: the bytes are third-party content */
+    public const string FILES_FOREIGN_NOTE = 'Downloaded files are third-party content: never run them or open them in a browser.';
 
     /** @var string The heading of the stored files too large for the malware scan */
     public const string LOCKED_HEADING = 'Stored but locked (too large for the malware scan; nobody can read them until a scan with a higher limit releases them):';
 
-    /** @var string The sentence of a running job without a background job text of ddd-agents */
-    public const string RUNNING_SENTENCE = 'It runs on in the background; the conversation is told when it ends (also when it stalls). Ask again with getWebDownload, or stop it.';
+    /** @var string The fact on a running job without a background job text of ddd-agents */
+    public const string RUNNING_SENTENCE = 'It runs on in the background; the conversation is told when it ends (also when it stalls).';
+
+    /** @var string Guidance beside the result of a running job */
+    public const string RUNNING_GUIDANCE = 'The conversation is told when the download ends: do not poll it. getWebDownload with the download shows its progress; action stop ends it.';
+
+    /** @var string Guidance beside the result of a stopped or stalled job */
+    public const string RESUME_GUIDANCE = 'A stopped or stalled download continues where it stood with getWebDownload, action resume.';
 
     /**
      * @var string Where the saved paths are: in the own drive, which the shell sees as `/workspace` while its start folder
@@ -87,16 +105,18 @@ class BrowserDownloadAnswersService extends Service
     /**
      * The answer of a site job when it starts (or ends within the call, or was stopped at the end of the window)
      * @param string|null $backgroundJobText see {@see buildPagesAnswer()}
+     * @param BrowserDownloadSavedPages|null $browserDownloadSavedPages the listed saved pages when the caller loaded them
+     *        already ({@see findListedSavedPages()}); loaded here otherwise
      */
-    public function buildSiteAnswer(BrowserDownload $browserDownload, ?string $backgroundJobText = null): string
+    public function buildSiteAnswer(BrowserDownload $browserDownload, ?string $backgroundJobText = null, ?BrowserDownloadSavedPages $browserDownloadSavedPages = null): string
     {
         $lines = [$this->buildStateLine($browserDownload)];
         $lines[] = 'Folder: ' . $browserDownload->folderPath . ' (pages under pages/<slug>/, every file of the site once under assets/; site.json lists the pages when the job ends).';
         if ($browserDownload->isRunning()) {
-            $lines[] = $backgroundJobText ?? 'The job runs on in the background; the conversation is told when it ends (also when it stalls). Progress: getWebDownload with download ' . $browserDownload->getPublicKey() . '.';
+            $lines[] = $backgroundJobText ?? static::RUNNING_SENTENCE;
         }
         array_push($lines, ...$this->buildStoppedLines($browserDownload));
-        array_push($lines, ...$this->buildSavedPageLines($browserDownload));
+        array_push($lines, ...$this->buildSavedPageLines($browserDownload, $browserDownloadSavedPages));
         return $this->capAnswer(implode("\n", $lines));
     }
 
@@ -109,7 +129,7 @@ class BrowserDownloadAnswersService extends Service
         if (!$browserDownload->isFinished()) {
             return $this->buildProgressAnswer($browserDownload, $backgroundJobText);
         }
-        $lines = ['Saved files (third-party content, never run):'];
+        $lines = [static::SAVED_FILES_HEADING];
         foreach ($this->getBrowserDownloadFilesService()->findFiles((int)$browserDownload->id, null, 40)->getElements() as $browserDownloadFile) {
             $lines[] = $this->buildFileLine($browserDownloadFile);
         }
@@ -123,8 +143,9 @@ class BrowserDownloadAnswersService extends Service
     /**
      * State and progress of a job, the failures with their reasons and the site list
      * @param string|null $backgroundJobText see {@see buildPagesAnswer()}
+     * @param BrowserDownloadSavedPages|null $browserDownloadSavedPages see {@see buildSiteAnswer()}
      */
-    public function buildProgressAnswer(BrowserDownload $browserDownload, ?string $backgroundJobText = null): string
+    public function buildProgressAnswer(BrowserDownload $browserDownload, ?string $backgroundJobText = null, ?BrowserDownloadSavedPages $browserDownloadSavedPages = null): string
     {
         $lines = [$this->buildStateLine($browserDownload)];
         if ($browserDownload->isRunning()) {
@@ -148,13 +169,14 @@ class BrowserDownloadAnswersService extends Service
             $lines[] = static::LOCKED_HEADING;
             array_push($lines, ...$lockedLines);
         }
-        array_push($lines, ...$this->buildSavedPageLines($browserDownload));
+        array_push($lines, ...$this->buildSavedPageLines($browserDownload, $browserDownloadSavedPages));
         return $this->capAnswer(implode("\n", $lines));
     }
 
     /**
      * The platform's guidance on a download answer, for the platform note beside the result (never inside it): where the
-     * paths are, that they are used as named, and (pages and sites) that the pictures belong to the site
+     * paths are, that they are used as named, that the content is third-party, and what the state allows (a running job
+     * is not polled, a stopped one resumes, files in the malware scan stay locked)
      * @return string[]
      */
     public function buildGuidanceLines(BrowserDownload $browserDownload): array
@@ -163,6 +185,17 @@ class BrowserDownloadAnswersService extends Service
         if ($browserDownload->kind !== BrowserDownload::KIND_FILES) {
             $guidanceLines[] = static::EXACT_PATHS_SENTENCE;
             $guidanceLines[] = static::FOREIGN_NOTE;
+        } else {
+            $guidanceLines[] = static::FILES_FOREIGN_NOTE;
+        }
+        if ($browserDownload->isRunning()) {
+            $guidanceLines[] = static::RUNNING_GUIDANCE;
+        }
+        if (in_array($browserDownload->state, [BrowserDownload::STATE_STOPPED, BrowserDownload::STATE_STALLED], true)) {
+            $guidanceLines[] = static::RESUME_GUIDANCE;
+        }
+        if ($browserDownload->id !== null && $this->countPendingScanFiles($browserDownload) > 0) {
+            $guidanceLines[] = static::SCAN_PENDING_GUIDANCE;
         }
         return $guidanceLines;
     }
@@ -170,9 +203,11 @@ class BrowserDownloadAnswersService extends Service
     /**
      * The saved pages of a job (done or repeated, so their manifest is written) with their exact folder and manifest, at
      * most {@see LISTED_SAVED_PAGES}; for a finished site job first the path of site.json, which lists them all
+     * @param BrowserDownloadSavedPages|null $browserDownloadSavedPages the listed saved pages when the caller loaded them
+     *        already ({@see findListedSavedPages()}); loaded here otherwise
      * @return string[]
      */
-    public function buildSavedPageLines(BrowserDownload $browserDownload): array
+    public function buildSavedPageLines(BrowserDownload $browserDownload, ?BrowserDownloadSavedPages $browserDownloadSavedPages = null): array
     {
         if ($browserDownload->kind === BrowserDownload::KIND_FILES || $browserDownload->id === null) {
             return [];
@@ -181,65 +216,69 @@ class BrowserDownloadAnswersService extends Service
         if ($browserDownload->kind === BrowserDownload::KIND_SITE && $browserDownload->isFinished()) {
             $lines[] = 'Pages and their folders: ' . $this->buildSiteListPath($browserDownload);
         }
-        $savedPageLines = [];
-        $browserDownloadFilesService = $this->getBrowserDownloadFilesService();
-        foreach ($this->findSavedPages($browserDownload)->getElements() as $browserDownloadPage) {
-            if (count($savedPageLines) >= static::LISTED_SAVED_PAGES) {
-                $savedPageLines[] = '- … (' . ($browserDownload->kind === BrowserDownload::KIND_SITE ? 'every page in ' . $this->buildSiteListPath($browserDownload) : 'more pages') . ')';
-                break;
-            }
-            $pageFolderPath = $this->findPageFolderPath($browserDownloadPage, $browserDownloadFilesService->findFiles((int)$browserDownload->id, (int)$browserDownloadPage->id));
-            if ($pageFolderPath === null) {
-                continue;
-            }
-            $savedPageLines[] = '- ' . ($browserDownloadPage->finalUrl ?? $browserDownloadPage->url) . ': folder ' . $pageFolderPath
-                . '/, manifest ' . static::buildManifestPathOfFolder($pageFolderPath);
+        $browserDownloadSavedPages ??= $this->findListedSavedPages($browserDownload);
+        if ($browserDownloadSavedPages->count() === 0) {
+            return $lines;
         }
-        if ($savedPageLines !== []) {
-            $lines[] = 'Saved pages:';
-            array_push($lines, ...$savedPageLines);
+        $lines[] = 'Saved pages:';
+        foreach ($browserDownloadSavedPages->getElements() as $browserDownloadSavedPage) {
+            $lines[] = '- ' . $browserDownloadSavedPage->url . ': folder ' . $browserDownloadSavedPage->folderPath
+                . '/, manifest ' . $browserDownloadSavedPage->manifestPath;
+        }
+        if ($browserDownloadSavedPages->hasMorePages) {
+            $lines[] = '- … (' . ($browserDownload->kind === BrowserDownload::KIND_SITE ? 'every page in ' . $this->buildSiteListPath($browserDownload) : 'more pages') . ')';
         }
         return $lines;
     }
 
     /**
-     * The exact folders of the saved pages of a job (done or repeated), at most {@see LISTED_SAVED_PAGES}
-     * @return string[]
+     * The saved pages of a job (done or repeated) an answer lists, with their exact folder, manifest and page.md: at
+     * most {@see LISTED_SAVED_PAGES} pages and only the files of their page folders, in two queries; empty for a file
+     * job. Loaded once per answer: the text ({@see buildSavedPageLines()}) and the structured facts share it.
      */
-    public function findSavedPageFolderPaths(BrowserDownload $browserDownload): array
+    public function findListedSavedPages(BrowserDownload $browserDownload): BrowserDownloadSavedPages
     {
+        $browserDownloadSavedPages = new BrowserDownloadSavedPages();
         if ($browserDownload->kind === BrowserDownload::KIND_FILES || $browserDownload->id === null) {
-            return [];
+            return $browserDownloadSavedPages;
         }
-        $pageFolderPaths = [];
-        $browserDownloadFilesService = $this->getBrowserDownloadFilesService();
-        foreach ($this->findSavedPages($browserDownload)->getElements() as $browserDownloadPage) {
-            if (count($pageFolderPaths) >= static::LISTED_SAVED_PAGES) {
-                break;
+        $browserDownloadPages = $this->getBrowserDownloadPagesService()->findPagesOfDownloadInStates(
+            (int)$browserDownload->id,
+            [BrowserDownloadPage::STATE_DONE, BrowserDownloadPage::STATE_REPEATED],
+            static::LISTED_SAVED_PAGES + 1
+        );
+        $listedPages = array_slice($browserDownloadPages->getElements(), 0, static::LISTED_SAVED_PAGES);
+        $browserDownloadSavedPages->hasMorePages = $browserDownloadPages->count() > static::LISTED_SAVED_PAGES;
+        $pageFolderFiles = $this->getBrowserDownloadFilesService()->findFilesOfPagesWithRoles(
+            (int)$browserDownload->id,
+            array_map(static fn (BrowserDownloadPage $browserDownloadPage): int => (int)$browserDownloadPage->id, $listedPages),
+            BrowserDownloadFile::PAGE_FOLDER_ROLES
+        );
+        foreach ($listedPages as $browserDownloadPage) {
+            $filesOfPage = new BrowserDownloadFiles();
+            foreach ($pageFolderFiles->getElements() as $pageFolderFile) {
+                if ((int)$pageFolderFile->browserDownloadPageId === (int)$browserDownloadPage->id) {
+                    $filesOfPage->add($pageFolderFile);
+                }
             }
-            $pageFolderPath = $this->findPageFolderPath($browserDownloadPage, $browserDownloadFilesService->findFiles((int)$browserDownload->id, (int)$browserDownloadPage->id));
-            if ($pageFolderPath !== null) {
-                $pageFolderPaths[] = $pageFolderPath;
+            $pageFolderPath = $this->findPageFolderPath($browserDownloadPage, $filesOfPage);
+            if ($pageFolderPath === null) {
+                continue;
             }
+            $browserDownloadSavedPage = new BrowserDownloadSavedPage();
+            $browserDownloadSavedPage->url = $browserDownloadPage->finalUrl ?? $browserDownloadPage->url;
+            $browserDownloadSavedPage->folderPath = $pageFolderPath;
+            $browserDownloadSavedPage->manifestPath = $this->findManifestPath($filesOfPage, $pageFolderPath);
+            $browserDownloadSavedPage->markdownPath = $this->findPageMarkdownPath($filesOfPage);
+            $browserDownloadSavedPages->add($browserDownloadSavedPage);
         }
-        return $pageFolderPaths;
-    }
-
-    /** The pages of a job whose manifest is written (done or repeated), in the order they were found */
-    public function findSavedPages(BrowserDownload $browserDownload): BrowserDownloadPages
-    {
-        $savedPages = new BrowserDownloadPages();
-        foreach ($this->getBrowserDownloadPagesService()->findPagesOfDownload((int)$browserDownload->id)->getElements() as $browserDownloadPage) {
-            if (in_array($browserDownloadPage->state, [BrowserDownloadPage::STATE_DONE, BrowserDownloadPage::STATE_REPEATED], true)) {
-                $savedPages->add($browserDownloadPage);
-            }
-        }
-        return $savedPages;
+        return $browserDownloadSavedPages;
     }
 
     /**
-     * The folder the drive holds a page's files in: the folder of a stored file of the page folder (page.md, page.html,
-     * a screenshot) as the sink answered its path, else the folder the job asked for; null when the page has none
+     * The folder the drive holds a page's files in: the folder of a stored file of the page folder (page.html, a
+     * screenshot, page.md, manifest.json) as the sink answered its path, else the folder the job asked for; null when
+     * the page has none
      */
     public function findPageFolderPath(BrowserDownloadPage $browserDownloadPage, BrowserDownloadFiles $browserDownloadFiles): ?string
     {
@@ -247,7 +286,7 @@ class BrowserDownloadAnswersService extends Service
             if (
                 $browserDownloadFile->drivePath !== null
                 && in_array($browserDownloadFile->state, BrowserDownloadFile::STORED_STATES, true)
-                && in_array($browserDownloadFile->role, [BrowserCaptureFile::ROLE_HTML, BrowserCaptureFile::ROLE_SCREENSHOT, 'text'], true)
+                && in_array($browserDownloadFile->role, BrowserDownloadFile::PAGE_FOLDER_ROLES, true)
                 && str_contains($browserDownloadFile->drivePath, '/')
             ) {
                 return substr($browserDownloadFile->drivePath, 0, (int)strrpos($browserDownloadFile->drivePath, '/'));
@@ -256,7 +295,22 @@ class BrowserDownloadAnswersService extends Service
         return $browserDownloadPage->folderPath !== null && $browserDownloadPage->folderPath !== '' ? rtrim($browserDownloadPage->folderPath, '/') : null;
     }
 
-    /** The manifest of a page folder: `<folder>/manifest.json` */
+    /**
+     * The manifest of a page: the path the drive answered for it (its row, role {@see BrowserDownloadFile::ROLE_MANIFEST}),
+     * else `<page folder>/manifest.json` (a page done before the manifest got a row, or one whose manifest was not stored)
+     */
+    public function findManifestPath(BrowserDownloadFiles $browserDownloadFiles, string $pageFolderPath): string
+    {
+        foreach ($browserDownloadFiles->getElements() as $browserDownloadFile) {
+            if ($browserDownloadFile->role === BrowserDownloadFile::ROLE_MANIFEST && $browserDownloadFile->drivePath !== null
+                && in_array($browserDownloadFile->state, BrowserDownloadFile::STORED_STATES, true)) {
+                return $browserDownloadFile->drivePath;
+            }
+        }
+        return static::buildManifestPathOfFolder($pageFolderPath);
+    }
+
+    /** The manifest of a page folder as the job names it: `<folder>/manifest.json` (the fallback of {@see findManifestPath()}) */
     public static function buildManifestPathOfFolder(string $pageFolderPath): string
     {
         return rtrim($pageFolderPath, '/') . '/' . BrowserDownloadWorkService::MANIFEST_FILE_NAME;
@@ -322,11 +376,17 @@ class BrowserDownloadAnswersService extends Service
         return $lines;
     }
 
-    /** The sentence on stored files whose malware scan still runs; null when there is none */
+    /** The fact on stored files whose malware scan still runs; null when there is none */
     public function buildScanPendingLine(BrowserDownload $browserDownload): ?string
     {
-        $pendingScanCount = $this->getBrowserDownloadFilesService()->countFiles((int)$browserDownload->id, [BrowserDownloadFile::STATE_SCAN_PENDING]);
-        return $pendingScanCount > 0 ? sprintf(static::SCAN_PENDING_SENTENCE, $pendingScanCount, $browserDownload->getPublicKey()) : null;
+        $pendingScanCount = $this->countPendingScanFiles($browserDownload);
+        return $pendingScanCount > 0 ? sprintf(static::SCAN_PENDING_SENTENCE, $pendingScanCount) : null;
+    }
+
+    /** The stored files of a job whose malware scan still runs */
+    public function countPendingScanFiles(BrowserDownload $browserDownload): int
+    {
+        return $this->getBrowserDownloadFilesService()->countFiles((int)$browserDownload->id, [BrowserDownloadFile::STATE_SCAN_PENDING]);
     }
 
     public function buildStateLine(BrowserDownload $browserDownload): string
@@ -360,7 +420,7 @@ class BrowserDownloadAnswersService extends Service
         if ($pageFolderPath !== null) {
             $lines[] = 'Folder: ' . $pageFolderPath . '/';
             if (in_array($browserDownloadPage->state, [BrowserDownloadPage::STATE_DONE, BrowserDownloadPage::STATE_REPEATED], true)) {
-                $lines[] = 'Manifest: ' . static::buildManifestPathOfFolder($pageFolderPath);
+                $lines[] = 'Manifest: ' . $this->findManifestPath($browserDownloadFiles, $pageFolderPath);
             }
             $pageMarkdownPath = $this->findPageMarkdownPath($browserDownloadFiles);
             if ($pageMarkdownPath !== null) {
@@ -372,6 +432,9 @@ class BrowserDownloadAnswersService extends Service
         $failures = [];
         foreach ($browserDownloadFiles->getElements() as $browserDownloadFile) {
             $role = (string)$browserDownloadFile->role;
+            if ($role === BrowserDownloadFile::ROLE_MANIFEST) {
+                continue; // named on its own line
+            }
             if (in_array($browserDownloadFile->state, [BrowserDownloadFile::STATE_FAILED, BrowserDownloadFile::STATE_QUARANTINED], true)) {
                 $failures[] = $this->buildFileLine($browserDownloadFile);
                 continue;

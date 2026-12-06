@@ -41,7 +41,6 @@ use DDD\Infrastructure\Services\DDDService;
  */
 class BrowserDownloadWorkService extends Service
 {
-    /** @var string[] The parts of a page download when the operator named none */
     /** @var string The file of a page folder that lists the page and every file of it (written when the page is done) */
     public const string MANIFEST_FILE_NAME = 'manifest.json';
 
@@ -51,6 +50,7 @@ class BrowserDownloadWorkService extends Service
     /** @var string The file of a site job that lists every page with its state and folder (written when the job ends) */
     public const string SITE_LIST_FILE_NAME = 'site.json';
 
+    /** @var string[] The parts of a page download when the operator named none */
     public const array DEFAULT_PAGE_PARTS = ['text', 'html', 'images', 'screenshots'];
 
     /** @var string[] The parts of a site download when the operator named none */
@@ -490,7 +490,7 @@ class BrowserDownloadWorkService extends Service
     {
         $browserDownloadFiles = $this->getBrowserDownloadFilesService()->findFiles((int)$browserDownload->id, (int)$browserDownloadPage->id);
         $manifestJson = (string)json_encode($this->buildManifestData($browserDownload, $browserDownloadPage, $browserDownloadFiles), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
-        $this->storeMadeFile($browserDownload, $browserDownloadPage, (string)$browserDownloadPage->folderPath, static::MANIFEST_FILE_NAME, $manifestJson, 'application/json');
+        $this->storeMadeFile($browserDownload, $browserDownloadPage, (string)$browserDownloadPage->folderPath, static::MANIFEST_FILE_NAME, $manifestJson, 'application/json', BrowserDownloadFile::ROLE_MANIFEST);
         $isRepeated = $browserDownload->kind === BrowserDownload::KIND_SITE && $browserDownloadPage->textHash !== null
             && $this->getBrowserDownloadPagesService()->hasOtherPageWithTextHash($browserDownloadPage, $browserDownloadPage->textHash);
         if ($browserDownload->kind === BrowserDownload::KIND_SITE && !$isRepeated) {
@@ -679,7 +679,7 @@ class BrowserDownloadWorkService extends Service
         if ($browserDownloadPage === null) {
             return (string)$browserDownload->folderPath;
         }
-        if (in_array($browserDownloadFile->role, [BrowserCaptureFile::ROLE_HTML, BrowserCaptureFile::ROLE_SCREENSHOT, 'text'], true)) {
+        if (in_array($browserDownloadFile->role, BrowserDownloadFile::PAGE_FOLDER_ROLES, true)) {
             return (string)$browserDownloadPage->folderPath;
         }
         $siteFolder = $this->buildSiteFolder($browserDownload, $browserDownloadPage->finalUrl ?? $browserDownloadPage->url);
@@ -687,8 +687,8 @@ class BrowserDownloadWorkService extends Service
     }
 
     /**
-     * The site folder of a page: for a site job the job's folder (`web/<domain>` or the folder the operator named),
-     * for a page job `web/<domain>` of the page itself (one job may hold pages of several sites).
+     * The site folder of a page: for a site job the job's folder (`<web root>/<domain>` or the folder the operator named),
+     * for a page job `<web root>/<domain>` of the page itself (one job may hold pages of several sites).
      */
     public function buildSiteFolder(BrowserDownload $browserDownload, ?string $pageUrl): string
     {
@@ -703,7 +703,7 @@ class BrowserDownloadWorkService extends Service
     {
         $browserFileSinksService = $this->getBrowserFileSinksService();
         if ($browserDownload->kind === BrowserDownload::KIND_FILES
-            || in_array($browserDownloadFile->role, [BrowserCaptureFile::ROLE_HTML, BrowserCaptureFile::ROLE_SCREENSHOT, BrowserCaptureFile::ROLE_LOGO, 'text'], true)
+            || in_array($browserDownloadFile->role, [BrowserCaptureFile::ROLE_HTML, BrowserCaptureFile::ROLE_SCREENSHOT, BrowserCaptureFile::ROLE_LOGO, BrowserDownloadFile::ROLE_TEXT, BrowserDownloadFile::ROLE_MANIFEST], true)
         ) {
             return $browserFileSinksService->sanitizeFileName($browserDownloadFile->name, (string)($browserDownloadFile->role ?? 'file'));
         }
@@ -732,12 +732,13 @@ class BrowserDownloadWorkService extends Service
         $title = $browserPageText->title ?? $browserDownloadPage->title;
         $pageMarkdown = ($title !== null && $title !== '' ? '# ' . $title . "\n\n" : '')
             . 'Source: ' . ($browserDownloadPage->finalUrl ?? $browserDownloadPage->url) . "\n\n" . $markdown . "\n";
-        $this->storeMadeFile($browserDownload, $browserDownloadPage, (string)$browserDownloadPage->folderPath, static::PAGE_MARKDOWN_FILE_NAME, $pageMarkdown, 'text/markdown', 'text');
+        $this->storeMadeFile($browserDownload, $browserDownloadPage, (string)$browserDownloadPage->folderPath, static::PAGE_MARKDOWN_FILE_NAME, $pageMarkdown, 'text/markdown', BrowserDownloadFile::ROLE_TEXT);
     }
 
     /**
-     * A file PHP made (`page.md`, `manifest.json`, `site.json`); with a role it gets a file row (it is part of the
-     * page), without one it is the job's own bookkeeping file.
+     * A file PHP made (`page.md`, `manifest.json`, `site.json`); with a role and a page it gets a file row that keeps the
+     * path the drive answered (`page.md` and `manifest.json` are part of the page), without one it is the job's own
+     * bookkeeping file (`site.json`).
      */
     protected function storeMadeFile(BrowserDownload $browserDownload, ?BrowserDownloadPage $browserDownloadPage, string $folderPath, string $fileName, string $content, string $contentType, ?string $role = null): void
     {
@@ -747,7 +748,7 @@ class BrowserDownloadWorkService extends Service
         $browserFileToStore->fileName = $fileName;
         $browserFileToStore->contentType = $contentType;
         $browserFileToStore->kind = 'download';
-        $browserFileToStore->role = $role ?? 'manifest';
+        $browserFileToStore->role = $role ?? BrowserDownloadFile::ROLE_MANIFEST;
         $browserFileToStore->sha256 = $browserFileToStore->getOrComputeSha256();
         $browserFileToStore->sourceUrl = $browserDownloadPage?->finalUrl ?? $browserDownload->startUrl;
         $browserFileToStore->sourceUrls = array_values(array_filter([$browserFileToStore->sourceUrl]));

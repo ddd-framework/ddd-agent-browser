@@ -9,8 +9,9 @@ use DDD\Presentation\Base\OpenApi\Attributes\Parameter;
 
 /**
  * The answer of the download tools (saveWebPage, saveWebSite, saveWebFile, getWebDownload): the markdown answer and the
- * exact paths as facts (the job, its folder, the folder and manifest of each saved page), so the model never builds a
- * path from the address. The platform's guidance (where the paths are, use them as named, foreign content) goes beside
+ * exact paths as facts (the job, its folder, the folder and manifest of the saved pages the answer lists — at most
+ * {@see \DDD\Domain\AI\Services\Browser\Agents\BrowserDownloadAnswersService::LISTED_SAVED_PAGES}; a finished site
+ * lists every page in site.json), so the model never builds a path from the address. The platform's guidance (where the paths are, use them as named, foreign content) goes beside
  * the result ({@see buildPlatformNoteForModel()}): inside it the injection screening reads it as an instruction.
  */
 class WebDownloadMcpResponseDto extends BrowserMcpResponseDto implements MCPToolResponsePlatformNoteProvider
@@ -26,15 +27,15 @@ class WebDownloadMcpResponseDto extends BrowserMcpResponseDto implements MCPTool
     #[Parameter(in: Parameter::RESPONSE, required: false)]
     public ?string $state = null;
 
-    /** @var string|null The job's folder in the own drive (`web/<domain>`, or the folder the operator named) */
+    /** @var string|null The job's folder in the own drive (`<web root>/<domain>`, or the folder the operator named) */
     #[Parameter(in: Parameter::RESPONSE, required: false)]
     public ?string $folderPath = null;
 
-    /** @var string[] The exact folder of each saved page, as the drive holds it (`web/<domain>/pages/<slug>`) */
+    /** @var string[] The exact folder of each listed saved page (at most 10), as the drive holds it (`<web root>/<domain>/pages/<slug>`) */
     #[Parameter(in: Parameter::RESPONSE, required: false)]
     public array $pageFolderPaths = [];
 
-    /** @var string[] The manifest of each saved page (`<page folder>/manifest.json`), in the order of `pageFolderPaths` */
+    /** @var string[] The manifest of each listed saved page as the drive holds it, in the order of `pageFolderPaths` */
     #[Parameter(in: Parameter::RESPONSE, required: false)]
     public array $manifestPaths = [];
 

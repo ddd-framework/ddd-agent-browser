@@ -18,7 +18,7 @@ class WebFileSaveRequestDto extends RequestDto
     #[Parameter(in: Parameter::BODY, required: false)]
     public array $urls = [];
 
-    /** @var string|null A folder of the own drive (`research/funding`); default `web/<domain>/files` */
+    /** @var string|null A folder of the own drive (`research/funding`); default `<web root>/<domain>/files` */
     #[Parameter(in: Parameter::BODY, required: false)]
     public ?string $folder = null;
 }

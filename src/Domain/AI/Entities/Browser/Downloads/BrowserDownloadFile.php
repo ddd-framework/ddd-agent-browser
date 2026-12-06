@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DDD\Domain\AI\Entities\Browser\Downloads;
 
+use DDD\Domain\AI\Entities\Browser\Captures\BrowserCaptureFile;
 use DDD\Domain\Base\Entities\ChangeHistory\ChangeHistoryTrait;
 use DDD\Domain\Base\Entities\Entity;
 use DDD\Domain\Base\Entities\LazyLoad\LazyLoadRepo;
@@ -51,6 +52,18 @@ class BrowserDownloadFile extends Entity
     public const array STORED_STATES = [self::STATE_STORED, self::STATE_SCAN_PENDING, self::STATE_LOCKED];
     public const string STATE_QUARANTINED = 'quarantined';
     public const string STATE_FAILED = 'failed';
+
+    /** @var string The role of a page's `page.md`, a file PHP makes from the page's HTML (the renderer's roles: {@see BrowserCaptureFile}) */
+    public const string ROLE_TEXT = 'text';
+
+    /**
+     * @var string The role of a page's `manifest.json`, which PHP writes when the page is done; its row keeps the path the
+     *      drive answered (rows of pages done before 0.9.2 have none: the answers name `<page folder>/manifest.json`)
+     */
+    public const string ROLE_MANIFEST = 'manifest';
+
+    /** @var string[] The roles of the files kept in a page's own folder (the other files of a site go to `assets/`) */
+    public const array PAGE_FOLDER_ROLES = [BrowserCaptureFile::ROLE_HTML, BrowserCaptureFile::ROLE_SCREENSHOT, self::ROLE_TEXT, self::ROLE_MANIFEST];
 
     #[NotNull]
     #[DatabaseColumn(sqlType: DatabaseColumn::SQL_TYPE_BIGINT)]

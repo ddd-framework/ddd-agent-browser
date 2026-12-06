@@ -40,7 +40,9 @@ application never renders or executes foreign content itself.
    `DDD\Domain\AI\Services\Browser\BrowserFileSink` (autoconfigured, tag `browser.file_sink`). It is the host's upload
    intake: type from the bytes, executable content refused, malware scan; the file lands in the workspace as
    untrusted with its origin. Without it `browserExportAssets` refuses and design tokens are not saved as a file.
-   Target convention: everything taken from one site goes to the folder `web/<domain>` (`BrowserFileToStore::$targetFolder`)
+   Target convention: everything taken from one site goes to the folder `<web root>/<domain>` (`BrowserFileToStore::$targetFolder`;
+   the web root is the setting `AI.Browser.downloads.rootFolder`, default `web`, e.g. `.agent/web` for a hidden system
+   folder — the sink must then accept a folder segment with a leading dot)
    under the renderer's file names (`design-tokens.json`, `logo.svg`, `logo-on-dark.svg`, `logo.png`, `logo-original.<ext>`,
    `stylesheet-NN-<name>.css`, `screenshot-viewport.png`, `screenshot-page.jpg`, `font-<name>`), side by side: the token
    file names the logo files.
@@ -189,6 +191,12 @@ pages, sites and files into the host's file sink as download jobs (`BrowserDownl
   ended or shows another page; the answer says to save the page again. A job saved by address stays resumable.
 - The daily `app:agent-browser:purge-sessions` marks a RUNNING job whose worker chain is gone (no slice, no running
   background job) STALLED once it is past `stallTimeoutSeconds`.
+- Where it lands: `<web root>/<domain>` per site (`BrowserFileSinksService::buildWebFolder()`); the web root is
+  `AI.Browser.downloads.rootFolder` (default `web`; a relative path of at most two segments of letters, digits, `.`,
+  `-`, `_`, no `..`, no leading slash, a leading dot allowed: `.agent/web` puts the downloads into a hidden system
+  folder of the drive). It holds for the design tools' files too. An invalid value fails every store with the
+  setting's name (`InternalErrorException`). The host's sink must accept the folder: ddd-clouddrive's sink up to 0.14.2
+  refuses a segment with a leading dot and falls back to `<web root>/<domain>` without the page subfolders.
 
 Host: ddd-agents ≥ 0.16.0, the transport `agent_browser_downloads` with a consumer, ddd-agents' transport
 `ai_background_jobs` with its worker and the reaper cron (`app:agent:reap`) for the checks, the three tables. Upgrading

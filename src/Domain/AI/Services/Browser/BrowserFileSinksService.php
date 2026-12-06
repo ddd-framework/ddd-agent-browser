@@ -9,6 +9,8 @@ use DDD\Domain\AI\Entities\Browser\Files\BrowserFilesToStore;
 use DDD\Domain\AI\Entities\Browser\Files\BrowserFileToStore;
 use DDD\Domain\AI\Entities\Browser\Files\BrowserStoredFile;
 use DDD\Domain\AI\Entities\Browser\Files\BrowserStoredFiles;
+use DDD\Infrastructure\Exceptions\InternalErrorException;
+use DDD\Infrastructure\Libs\Config;
 use DDD\Infrastructure\Services\DDDService;
 use DDD\Infrastructure\Services\Service;
 use DDD\Infrastructure\Untrusted\RasterImageDecoder;
@@ -23,6 +25,21 @@ use Throwable;
  */
 class BrowserFileSinksService extends Service
 {
+    /** @var string The setting of the folder the files of sites go under (`<root>/<domain>`) */
+    public const string WEB_ROOT_FOLDER_SETTING = 'AI.Browser.downloads.rootFolder';
+
+    /** @var string The web root folder without the setting */
+    public const string DEFAULT_WEB_ROOT_FOLDER = 'web';
+
+    /** @var int The most segments the web root folder has (`.agent/web`) */
+    public const int MAX_WEB_ROOT_FOLDER_SEGMENTS = 2;
+
+    /**
+     * @var string One segment of the web root folder: letters, digits, dot, dash, underscore, at most 120 characters; a
+     *      leading dot is allowed (a hidden system folder such as `.agent`), `.` and `..` are not
+     */
+    public const string WEB_ROOT_FOLDER_SEGMENT_PATTERN = '/^\.?[\p{L}\p{N}_-][\p{L}\p{N}._-]{0,118}$/u';
+
     /** @var iterable<BrowserFileSink> */
     protected iterable $fileSinks = [];
 
@@ -200,17 +217,69 @@ class BrowserFileSinksService extends Service
     }
 
     /**
-     * The folder of files taken from a site: `web/<domain>` (host without `www.`, lower case); `web/unknown-site` when
-     * the page has no host.
+     * The folder of files taken from a site: `<web root>/<domain>` (host without `www.`, lower case; the root from
+     * {@see getWebRootFolder()}, `web` by default); `<web root>/unknown-site` when the page has no host.
      * @param string|null $pageUrl
      * @return string
+     * @throws InternalErrorException When the configured web root folder is invalid
      */
     public function buildWebFolder(?string $pageUrl): string
     {
         $host = strtolower((string)parse_url((string)$pageUrl, PHP_URL_HOST));
         $host = str_starts_with($host, 'www.') ? substr($host, 4) : $host;
         $host = trim((string)preg_replace('/[^a-z0-9.-]+/', '-', $host), '.-');
-        return 'web/' . ($host !== '' ? $host : 'unknown-site');
+        return $this->getWebRootFolder() . '/' . ($host !== '' ? $host : 'unknown-site');
+    }
+
+    /**
+     * The folder the files of sites go under: `AI.Browser.downloads.rootFolder` (default `web`; e.g. `.agent/web`, a
+     * hidden system folder of the drive). Every answer and the folder of every download names it; nothing builds
+     * `web/` itself.
+     * @throws InternalErrorException When the setting is no valid folder ({@see findInvalidWebRootFolderReason()})
+     */
+    public function getWebRootFolder(): string
+    {
+        $configuredRootFolder = $this->findConfiguredWebRootFolder();
+        if ($configuredRootFolder === null || trim($configuredRootFolder) === '') {
+            return static::DEFAULT_WEB_ROOT_FOLDER;
+        }
+        $invalidReason = static::findInvalidWebRootFolderReason($configuredRootFolder);
+        if ($invalidReason !== null) {
+            throw new InternalErrorException(static::WEB_ROOT_FOLDER_SETTING . ' "' . mb_substr($configuredRootFolder, 0, 200) . '" is no valid folder: ' . $invalidReason . '.');
+        }
+        return $configuredRootFolder;
+    }
+
+    /**
+     * Why a web root folder is invalid, or null: a relative path of at most {@see MAX_WEB_ROOT_FOLDER_SEGMENTS} segments,
+     * no leading or trailing slash, no empty segment, no `.` or `..`, each segment a plain drive name
+     * ({@see WEB_ROOT_FOLDER_SEGMENT_PATTERN}; a leading dot is allowed)
+     */
+    public static function findInvalidWebRootFolderReason(string $rootFolder): ?string
+    {
+        if ($rootFolder === '' || str_starts_with($rootFolder, '/') || str_ends_with($rootFolder, '/') || str_contains($rootFolder, '\\')) {
+            return 'a relative path without a leading or trailing slash';
+        }
+        $segments = explode('/', $rootFolder);
+        if (count($segments) > static::MAX_WEB_ROOT_FOLDER_SEGMENTS) {
+            return 'at most ' . static::MAX_WEB_ROOT_FOLDER_SEGMENTS . ' segments';
+        }
+        foreach ($segments as $segment) {
+            if ($segment === '' || $segment === '.' || $segment === '..') {
+                return 'no empty segment, "." or ".."';
+            }
+            if (preg_match(static::WEB_ROOT_FOLDER_SEGMENT_PATTERN, $segment) !== 1) {
+                return 'each segment of letters, digits, ".", "-" and "_" (a leading dot allowed), at most 120 characters';
+            }
+        }
+        return null;
+    }
+
+    /** The configured web root folder as the setting holds it; null without one (a test or a host subclass may answer its own) */
+    protected function findConfiguredWebRootFolder(): ?string
+    {
+        $configuredRootFolder = Config::get(static::WEB_ROOT_FOLDER_SETTING);
+        return is_string($configuredRootFolder) ? $configuredRootFolder : null;
     }
 
     /**
