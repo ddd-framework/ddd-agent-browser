@@ -156,8 +156,9 @@ export const exportAssets = async ({ page, cdp, mainFrameId, responseBody, kinds
           const picture = await page.locator(`css=${logo.path}`).first().screenshot({ type: 'png', omitBackground: true, timeout: 8000, animations: 'disabled' }).catch(() => null);
           if (picture) add(file('logo', 'logo.png', 'image/png', pageUrl, picture, { rendered: true, transparent: false, note: exported.pngError ?? exported.error ?? null }));
         }
-        // the served file beside logo.png only when it is clearly the same logo, larger: logo.png was drawn from these
-        // bytes, they are a still picture, wider than logo.png and of the same aspect ratio
+        // the served file that logo.png was rendered from, kept unchanged beside it only when it adds resolution:
+        // logo.png was drawn from it (not the screenshot fallback), it is a still picture, wider than its drawing in
+        // logo.png (2 × the logo's width on the page) and of the same aspect ratio
         if (served) {
           const decision = decideLogoOriginal({
             imageFacts: served.imageFacts, byteLength: served.bytes.length, drawnFromBytes: Boolean(exported.png) && !exported.svg,

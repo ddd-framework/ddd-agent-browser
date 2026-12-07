@@ -1,8 +1,9 @@
 // What the logo export keeps besides logo.png, decided in Node from the bytes (pure functions, no page):
 //   - readImageFacts(): format, size and animation of picture bytes from their headers (PNG, GIF, JPEG, WebP, SVG);
-//   - decideLogoOriginal(): the served raster file of the logo is kept as `logo-original.<ext>` only when it is clearly
-//     the same logo in a larger rendition — logo.png was drawn from exactly these bytes, they are a still picture, wider
-//     than logo.png and of the same aspect ratio. An animated GIF or a small file adds nothing and is not kept;
+//   - decideLogoOriginal(): logo.png is the logo element's served raster file drawn on a canvas at `scale` × its size
+//     on the page; that very file is kept unchanged as `logo-original.<ext>` only when it adds resolution — logo.png
+//     was drawn from it (not the screenshot fallback), it is a still picture, more than `scale` × as wide as the logo
+//     on the page and of the same aspect ratio. An animated GIF or a file no larger than the drawing is not kept;
 //   - findDeclaredLogoCandidates(): the pictures a site declares as its logo (schema.org Organization logo, og:logo,
 //     apple-touch-icon), in that order, for a page where no visible element qualifies as the logo.
 
@@ -109,11 +110,13 @@ export const readImageFacts = bytes => {
 };
 
 /**
- * Whether the served raster file of the logo is kept beside logo.png as `logo-original.<ext>`.
+ * Whether the served raster file of the logo — the file logo.png was rendered from — is also kept unchanged, in its
+ * served format and size, as `logo-original.<ext>`.
  *
  * @param {{imageFacts: ReturnType<typeof readImageFacts>, byteLength: number, drawnFromBytes: boolean,
  *   renderedWidth: number|null, renderedHeight: number|null, scale?: number}} input drawnFromBytes: logo.png was drawn
- *   from these bytes (not a screenshot of the element); rendered: the logo's box on the page in CSS pixels
+ *   on the canvas from this served file (not a screenshot of the element); rendered: the logo's box on the page in CSS
+ *   pixels; kept only when the file is wider than rendered × scale (the drawing's width in logo.png)
  * @returns {{keep: boolean, reason: string}} reason: KEPT, NOT_DRAWN_FROM_BYTES, NOT_RASTER, ANIMATED, TOO_LARGE,
  *   UNKNOWN_SIZE, NOT_LARGER, OTHER_ASPECT_RATIO
  */

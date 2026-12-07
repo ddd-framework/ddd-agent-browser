@@ -403,7 +403,8 @@ contract only grows: the renderer is deployed first, then the PHP release that r
     - `inspect` → `{element, styles, box, rules[], summary}` (main frame only).
     - `assets` (`kinds`: stylesheets, logo, screenshots, fonts) → `{files[{kind, name, mimeType, sourceUrl, size,
       content (base64)}], skipped[], note}`. Names: `logo.svg` (sanitized), `logo-on-dark.svg`, `logo.png`, `logo-original.<ext>`
-      (only a larger still rendition of the same logo), `logo.<ext>` (the declared logo when no logo element is on the page),
+      (the very file `logo.png` was rendered from, in its served format, only when it is a larger still picture of
+      the same aspect ratio, at most 2 MB), `logo.<ext>` (the declared logo when no logo element is on the page),
       `stylesheet-NN-<name>.css`, `screenshot-viewport.png`, `screenshot-page.jpg`, `font-<name>`. The host's file
       sink stores them under these names next to `design-tokens.json`; the type is read from the bytes (the
       `mimeType` is a hint), an SVG is only ever a stored file.

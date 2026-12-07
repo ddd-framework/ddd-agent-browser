@@ -179,9 +179,12 @@ provider's frame: `FIELD_REFUSED`. Downloads, file choosers, dialogs (dismissed)
   a logo or brand (words of its link or wrapper count less), the picture the site declares (schema.org Organization
   logo, `og:logo`); a generic icon (`icon-*` without a logo word) and a GIF lose points, a wrapper whose background
   holds images of its own yields to them. Beside `logo.png` only the same logo: `logo.svg` when an `<img>` logo is
-  served as SVG, `logo-original.<ext>` when the served raster file is the one `logo.png` was drawn from, a still
-  picture (never an animated GIF, PNG or WebP), at most 2 MB, wider than `logo.png` and of the same aspect ratio. No
-  logo element on the page: the declared logo (schema.org, `og:logo`, the largest `apple-touch-icon`) as
+  served as SVG, `logo-original.<ext>`: the very file `logo.png` was rendered from (the logo element's served
+  picture, which `logo.png` draws at twice its size on the page), kept in its served format and size only when it is
+  larger: `logo.png` was drawn from it (not the element screenshot fallback), a PNG, GIF, JPEG or WebP by its bytes, a
+  still picture (never an animated GIF, PNG or WebP), at most 2 MB (2,000,000 bytes), more than twice as wide as the
+  logo on the page, same aspect ratio within 4 %. No logo element on the page: the declared logo (schema.org,
+  `og:logo`, the largest `apple-touch-icon`; from the page's network buffer, else through the guarded fetch) as
   `logo.<ext>` with `declared`, if it is an SVG or a still picture of at most 2 MB; else `skipped` `NOT_FOUND`. Other names: `stylesheet-NN-<name>.css`, `screenshot-viewport.png`, `screenshot-page.jpg` (up to 8,000 px),
   `font-<name>`. The caller determines types from the bytes; the renderer's `mimeType` is a hint.
 - **`capture`** (`parts`: text, html, images, screenshots, logo, stylesheets, fonts, media, all; default the first

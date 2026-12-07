@@ -9,10 +9,14 @@
   the logo. Now (renderer, `lib/analysis/design-page.mjs`, `assets.mjs`, new `logo-select.mjs`): the element's own
   `alt` / `class` / `id` / `aria-label` / file name naming a logo or brand count most, its link or wrapper less; the
   picture the site declares (schema.org Organization logo, `og:logo`) gains; a generic icon (`icon-*` without a logo
-  word) and a GIF lose; a wrapper whose background holds images of its own yields to them. `logo-original.<ext>` is
-  kept only when it is clearly the same logo larger: `logo.png` was drawn from exactly these bytes, a still picture
-  (no animated GIF, PNG or WebP), at most 2 MB, wider than `logo.png`, same aspect ratio. A page without a logo element
-  gets the declared logo (schema.org, `og:logo`, the largest `apple-touch-icon`) as `logo.<ext>` with `declared`.
+  word) and a GIF lose; a wrapper whose background holds images of its own yields to them. `logo.png` is the
+  logo element's served file drawn on a canvas at twice its size on the page; `logo-original.<ext>` is that very file
+  in its served format and size, kept only when it adds resolution: `logo.png` was drawn from it (not the screenshot
+  fallback), it is a PNG, GIF, JPEG or WebP (read from the bytes) and a still picture (no animated GIF, PNG or WebP),
+  at most 2 MB (2,000,000 bytes), more than twice as wide as the logo on the page (so wider than its drawing in
+  `logo.png`) and of the same aspect ratio within 4 %. A page without a logo element gets the declared logo
+  (schema.org, `og:logo`, the largest `apple-touch-icon`; from the page's own loads, else through the guarded fetch) as
+  `logo.<ext>` with `declared`.
   Design tokens name `logo.declaredAs` and `ogLogo`. Needs the renderer image of this release. — renderer/README.md ›
   `assets`, README › "Renderer contract" names, `BrowserFileSink` docblock, `references/web-downloads.md` › "Where the
   files land", SKILL.md.
