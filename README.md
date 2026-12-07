@@ -350,9 +350,9 @@ contract only grows: the renderer is deployed first, then the PHP release that r
   | not ready | `not ready (HTTP <code>, status <status>)` |
   | contract | `contract <version> of the answering pod does not serve this package (package <x> needs <min> or newer within the major)` |
   | role | `role <role> answers no session routes (needs RENDER_ROLE=session or all)` |
-  | peers | `the answering pod reaches r of s peers; unreachable: <incarnation> (<address>, <code>), … (NetworkPolicy or token on the peer port, or a pod is starting)` (`BrowserRendererHealth::missesPeers()`, `BrowserRendererHealth::countUnreachablePeers()`; a renderer before 0.9.5 sends no list: `seen - reachable` counts) |
+  | peers | `the answering pod reaches r of s live peers; unreachable: <incarnation> (<address>, <code>), … (NetworkPolicy or token on the peer port, or a pod is starting); draining (not counted): …` — r and s leave the draining peers out (`BrowserRendererHealth::countLivePeersReachable()`, `BrowserRendererHealth::countLivePeersSeen()`, `BrowserRendererHealth::missesPeers()`, `BrowserRendererHealth::countUnreachablePeers()`); a renderer before 0.9.5 sends no lists: `reaches r of s peers (…)` with `seen - reachable` unreachable |
 
-  Draining peers are no problem: the row is OK with the note `draining peers, not counted: …`
+  Draining peers are no problem: the row is OK with the note `reaches r of s live peers; draining (not counted): …`
   (`BrowserRendererHealth::hasDrainingPeers()`, `BrowserRendererDeploymentCheck::$note`, appended by
   `BrowserRendererDeploymentCheck::addNote()`). Through the service a random
   pod answers, so the command names the answering pod; a pod that drains (a rollout: likely the previous release) is

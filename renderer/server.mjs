@@ -36,7 +36,7 @@ import { guardedStream } from './lib/fetch.mjs';
 import { createIncarnation, parseSessionKey } from './lib/peer/session-key.mjs';
 import { createPeers, PEER_HEADER, PEER_TOKEN_HEADER, PEER_STATE_PATH } from './lib/peer/peers.mjs';
 import { decideRoute, isCreate, placeOnPeers, TRY_NEXT_STATUSES } from './lib/peer/router.mjs';
-import { callerGoneSignal, relayResponse, sendToPeer } from './lib/peer/forward.mjs';
+import { callerGoneSignal, CLOSING_HEADER, isAnswerOfAClosingPod, relayResponse, sendToPeer } from './lib/peer/forward.mjs';
 import { createDrain } from './lib/peer/drain.mjs';
 import { createMetrics, METRICS_CONTENT_TYPE } from './lib/metrics.mjs';
 
@@ -401,6 +401,13 @@ const forwardSession = async (request, response, action, callerClass, parsed, en
     result = 'peerTokenRefused';
     statusCode = 502;
     sendError(response, 502, 'the peer refused the peer token');
+  } else if (isAnswerOfAClosingPod(outcome.upstream)) {
+    // the holder is in its shutdown phase: as before its port closed, podGone and the entry falls
+    outcome.request.destroy();
+    peers.drop(entry.incarnation, 'the pod is shutting down');
+    result = 'podGone';
+    statusCode = 200;
+    sendGone(response, parsed.sessionKey, 'podGone');
   } else {
     noteAnsweringPod(entry, outcome.upstream);
     statusCode = outcome.upstream.statusCode;
@@ -510,10 +517,16 @@ const handlePeerSession = async (request, response, action) => {
   } catch (error) {
     return refuseSession(response, error.statusCode ?? 400, String(error.message ?? error).split('\n')[0]);
   }
+  if (closing && !isCreate(action, parsed.sessionKey)) {
+    // the shutdown phase: every session of this pod is gone; the forwarding pod answers podGone and drops this pod
+    log('info', 'session action', { callerClass, action, reason: 'SESSION_GONE', cause: 'podGone', via: 'peer', closing: true });
+    response.setHeader(CLOSING_HEADER, '1');
+    return sendGone(response, parsed.sessionKey, 'podGone');
+  }
   if (isCreate(action, parsed.sessionKey)) {
-    if (isDraining() || !sessions.hasRoomFor(callerClass)) {
-      log('info', 'session action', { callerClass, action, reason: 'HTTP_429', via: 'peer', draining: isDraining() });
-      return refuseSession(response, 429, isDraining() ? 'this pod is draining' : `all ${sessionCapFor(callerClass)} sessions of this caller are open on this pod`, { 'Retry-After': '60' });
+    if (isDraining() || closing || !sessions.hasRoomFor(callerClass)) {
+      log('info', 'session action', { callerClass, action, reason: 'HTTP_429', via: 'peer', draining: isDraining() || closing });
+      return refuseSession(response, 429, isDraining() || closing ? 'this pod is draining' : `all ${sessionCapFor(callerClass)} sessions of this caller are open on this pod`, { 'Retry-After': '60' });
     }
   } else if (parsed.sessionKey !== null && parsed.incarnation !== INCARNATION) {
     // checked before Chrome's readiness: an address reused by a new pod must not look like a busy owner
@@ -671,8 +684,7 @@ const peerServer = SERVES_SESSIONS
       if (!closing) peers?.register(request.headers[PEER_HEADER], request.socket.remoteAddress);
       return sendJson(response, 200, peerState());
     }
-    // the shutdown phase: the peer port stays open for /peer/state (and /metrics) only, until the process exits
-    if (closing) return sendError(response, 503, 'this pod is shutting down');
+    // the shutdown phase: the peer port stays open until the process exits; a session route answers podGone (a create 429)
     if (request.method === 'POST' && url.pathname.startsWith(SESSION_PREFIX)) {
       const action = url.pathname.slice(SESSION_PREFIX.length);
       if (SESSION_ACTIONS.includes(action)) {

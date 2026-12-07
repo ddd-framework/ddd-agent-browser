@@ -144,10 +144,10 @@ class BrowserCheckRenderer extends Command
         $podLine = $browserRendererDeploymentCheck->deployment . ': answered by pod ' . $browserRendererHealth->podIncarnation
             . ($browserRendererHealth->isDraining === true ? ' (draining)' : '');
         if ($browserRendererHealth->peersSeen !== null) {
-            $podLine .= ', reaches ' . ($browserRendererHealth->peersReachable ?? 0) . ' of ' . $browserRendererHealth->peersSeen . ' peers';
-            if ($browserRendererHealth->hasDrainingPeers()) {
-                $podLine .= ' (' . count($browserRendererHealth->drainingPeers) . ' draining)';
-            }
+            $podLine .= $browserRendererHealth->drainingPeers === null
+                ? ', reaches ' . ($browserRendererHealth->peersReachable ?? 0) . ' of ' . $browserRendererHealth->peersSeen . ' peers'
+                : ', reaches ' . ($browserRendererHealth->countLivePeersReachable() ?? 0) . ' of ' . $browserRendererHealth->countLivePeersSeen() . ' live peers'
+                    . ($browserRendererHealth->hasDrainingPeers() ? ', ' . count($browserRendererHealth->drainingPeers) . ' draining (not counted)' : '');
         }
         return $podLine . ' (through the service a random pod answers; run again to see another)';
     }

@@ -409,9 +409,11 @@ class BrowserRendererService extends Service
             $problems[] = 'role ' . ($browserRendererHealth->role ?? 'unknown') . ' answers no session routes (needs RENDER_ROLE=session or all)';
         }
         if ($browserRendererHealth->missesPeers()) {
-            $problems[] = 'the answering pod reaches ' . $browserRendererHealth->peersReachable . ' of ' . $browserRendererHealth->peersSeen . ' peers'
-                . ($browserRendererHealth->unreachablePeers !== null ? '; unreachable: ' . implode(', ', $browserRendererHealth->unreachablePeers) : '')
-                . ' (NetworkPolicy or token on the peer port, or a pod is starting)';
+            $problems[] = $browserRendererHealth->unreachablePeers === null
+                ? 'the answering pod reaches ' . $browserRendererHealth->peersReachable . ' of ' . $browserRendererHealth->peersSeen . ' peers (NetworkPolicy or token on the peer port, or a pod is starting)'
+                : 'the answering pod reaches ' . $browserRendererHealth->countLivePeersReachable() . ' of ' . $browserRendererHealth->countLivePeersSeen()
+                    . ' live peers; unreachable: ' . implode(', ', $browserRendererHealth->unreachablePeers) . ' (NetworkPolicy or token on the peer port, or a pod is starting)'
+                    . ($browserRendererHealth->hasDrainingPeers() ? '; draining (not counted): ' . implode(', ', $browserRendererHealth->drainingPeers) : '');
         }
         $browserRendererDeploymentCheck = new BrowserRendererDeploymentCheck();
         $browserRendererDeploymentCheck->deployment = $deploymentName;
@@ -421,8 +423,9 @@ class BrowserRendererService extends Service
         if ($isAnsweredByADrainingPod) {
             $browserRendererDeploymentCheck->addNote('only draining pods answered (' . static::MAX_HEALTH_PROBES_FOR_A_SERVING_POD . ' tries): their contract and peer counts are those of the pods that leave; run again after the rollout');
         }
-        if ($browserRendererHealth->hasDrainingPeers()) {
-            $browserRendererDeploymentCheck->addNote('draining peers, not counted: ' . implode(', ', $browserRendererHealth->drainingPeers));
+        if ($browserRendererHealth->hasDrainingPeers() && !$browserRendererHealth->missesPeers()) {
+            $browserRendererDeploymentCheck->addNote('reaches ' . $browserRendererHealth->countLivePeersReachable() . ' of ' . $browserRendererHealth->countLivePeersSeen()
+                . ' live peers; draining (not counted): ' . implode(', ', $browserRendererHealth->drainingPeers));
         }
         return $browserRendererDeploymentCheck;
     }

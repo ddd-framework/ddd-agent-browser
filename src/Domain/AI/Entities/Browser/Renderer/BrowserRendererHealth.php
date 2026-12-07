@@ -93,6 +93,31 @@ class BrowserRendererHealth extends ValueObject
         return max(0, $this->peersSeen - $this->peersReachable);
     }
 
+    /**
+     * The peers the answering pod's last round asked, draining ones left out (`peersSeen` minus the draining list; all
+     * of them from a renderer before 0.9.5). Null without peer counts.
+     */
+    public function countLivePeersSeen(): ?int
+    {
+        if ($this->peersSeen === null) {
+            return null;
+        }
+        return max(0, $this->peersSeen - count($this->drainingPeers ?? []));
+    }
+
+    /**
+     * Of {@see countLivePeersSeen()}, the peers that answered: the live peers minus the unreachable ones
+     * (`peersReachable` from a renderer before 0.9.5). Null without peer counts.
+     */
+    public function countLivePeersReachable(): ?int
+    {
+        if ($this->unreachablePeers === null || $this->drainingPeers === null) {
+            return $this->peersReachable;
+        }
+        $livePeersSeen = $this->countLivePeersSeen();
+        return $livePeersSeen === null ? null : max(0, $livePeersSeen - count($this->unreachablePeers));
+    }
+
     /** The answering pod knows peers that drain or have just ended after their drain (a rollout): a note, no problem */
     public function hasDrainingPeers(): bool
     {

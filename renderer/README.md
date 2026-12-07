@@ -270,11 +270,13 @@ the acceptance run).
   reported gone; still unknown → `SESSION_GONE (podGone)`. `/healthz` shows the last round (`createPeers().stats()`):
   `peers.seen` the addresses it asked, `reachable` those that answered validly (draining ones included), `checkedAt`,
   `drainingPeers` `[{incarnation, address, ended}]` the peers whose `/peer/state` said `draining` or `closing`
-  (`isDrainingState()`; `ended: true` = that address stopped answering after it had: a pod that ended after its drain),
+  (`isDrainingState()`; `ended: true` = that address refuses connections since it said so: a pod that ended after its
+  drain; held for at most `ENDED_DRAINING_ROUNDS` (3) rounds and only while connections are refused — any other failure
+  there, such as `HTTP_401` or a bad state of a new pod on the reused address, is unreachable at once),
   `unreachablePeers` `[{incarnation, address, code}]` every other address that did not answer validly (`incarnation`
   null when the table never knew it). A draining peer is never unreachable: a deploy check counts only
-  `unreachablePeers`. A pod that ended without this pod ever seeing it drain (it ended within one round, 10 s) is
-  unreachable for that round.
+  `unreachablePeers`, and leaves draining peers out of both its numbers (`reaches r of s live peers`). A pod that ended
+  without this pod ever seeing it drain (it ended within one round, 10 s) is unreachable for that round.
 - **Routing on the public port:** token (401 before any peer activity), then only `sessionKey` decides: own
   incarnation → local; another known incarnation → forwarded to that pod's internal port (a new connection each, fresh
   headers: `Content-Type`, `Content-Length`, `X-Render-Token`, `X-Render-Peer-Token`; the answer streamed through with
@@ -282,6 +284,9 @@ the acceptance run).
   target is only ever an address from the table and the configured port: nothing of the caller flows into it.
   `GET /healthz`, `POST /browser/fetch` and the screenshot route are never forwarded.
 - **Forwarding faults:** connect refused or timed out (2 s, one retry) → `SESSION_GONE (podGone)`, the entry falls;
+  the holder is in its shutdown phase (its answer `SESSION_GONE (podGone)` carries `X-Render-Closing: 1`,
+  `lib/peer/forward.mjs` `CLOSING_HEADER`, `isAnswerOfAClosingPod()`) → `SESSION_GONE (podGone)`, the entry falls (until
+  the next round finds it again, then as a draining peer that is no placement candidate);
   the holder answers with another incarnation (a reused address) → `podGone`; connected but 240 s without a byte → `504`;
   closed before the answer headers → `502`; a peer that refuses the peer token → `502`; a caller that hangs up ends the
   upstream request.
@@ -296,9 +301,10 @@ the acceptance run).
   when no session is open and no request runs, or after `RENDER_DRAIN_TIMEOUT_SECONDS` (600); a second signal closes at
   once. `/healthz` stays 200 with `draining: true` (a liveness probe must not kill a draining pod). A single pod closes
   at once on SIGTERM. **Shutdown phase** (after the drain or a second signal, while sessions and Chrome close): the
-  public port closes, the internal port stays open until the exit for `GET /peer/state` (`"draining":true,
-  "closing":true,"ready":false`) and `/metrics` only (every other route `503`), so its peers name it draining, not
-  unreachable.
+  public port closes, the internal port stays open until the exit: `GET /peer/state` (`"draining":true,
+  "closing":true,"ready":false`), so its peers name it draining, not unreachable; `/metrics`; a session route answers
+  `SESSION_GONE (podGone)` with `X-Render-Closing: 1` (its sessions are gone; as before, when the closed port answered
+  `podGone`), a create `429`. A peer token or caller token check still comes first.
 - **Signal during the start:** a SIGTERM or SIGINT before the pod is ready ends it at once with exit code 0 (nothing to
   drain): before node runs the entrypoint's trap stops Xvfb and exits; in node `lib/early-signals.mjs` (`takeOverSignals()`;
   preloaded with `--import`, the first import of `server.mjs` too) holds the signal until the server takes over, which
@@ -322,6 +328,9 @@ the acceptance run).
   NetworkPolicy); never route the peer port from outside. A new peer token is a replacement of all pods, never a rolling
   update: old and new pods refuse each other (`502`, `podGone`).
 - Every pod has the same caller tokens (`RENDER_TOKENS_*`); otherwise a forwarded request answers `502`.
+- `/healthz` needs no token and, in peer mode, lists peer addresses and incarnations (`peers.drainingPeers`,
+  `peers.unreachablePeers`): keep it inside the cluster (probes, the deploy check from inside) or behind the gateway's
+  auth; never expose it publicly.
 - `RENDER_PEER_SERVICE` names the headless Service; more than one pod without it is a misconfiguration (a request on the
   wrong pod answers `SESSION_GONE (podGone)`).
 - The cap `RENDER_MAX_SESSIONS_<CLASS>` holds per pod and class: the capacity is N × cap. Without `RENDER_TOKENS_*` the

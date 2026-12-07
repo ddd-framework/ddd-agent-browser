@@ -12,12 +12,18 @@
 - fix(renderer): draining peers no longer turn the check red during a rollout. `/healthz` of a session pod names
   `peers.drainingPeers` (`[{incarnation, address, ended}]`: the peer said `draining` or `closing`, or stopped answering
   after it had) and `peers.unreachablePeers` (`[{incarnation, address, code}]`, every other failure;
-  `lib/peer/peers.mjs`, `isDrainingState()`). A pod in its shutdown phase keeps its peer port open for `/peer/state`
-  (`"closing": true`) and `/metrics` until it exits, so its peers name it draining instead of unreachable. PHP reads
-  the lists into `BrowserRendererHealth::$drainingPeers`, `$unreachablePeers` (`countUnreachablePeers()`,
-  `hasDrainingPeers()`); `missesPeers()` counts only unreachable peers, and the problem names them
-  (`reaches 1 of 2 peers; unreachable: <peer>`). Draining peers are a note of the row (`draining peers, not counted:
-  …`). A renderer before this release sends no lists: no peer counts as draining, `seen - reachable` counts as before.
+  `lib/peer/peers.mjs`, `isDrainingState()`; an ended drain holds only while the address refuses connections, for at
+  most `ENDED_DRAINING_ROUNDS` (3) rounds: a new pod on the reused address that answers 401 or a bad state is
+  unreachable). A pod in its shutdown phase keeps its peer port open until it exits: `/peer/state` says
+  `"closing": true`, so its peers name it draining instead of unreachable; a forwarded session route answers
+  `SESSION_GONE (podGone)` with `X-Render-Closing: 1` (`lib/peer/forward.mjs` `CLOSING_HEADER`,
+  `isAnswerOfAClosingPod()`), and the forwarding pod answers `podGone` and drops the entry, as when the closed port
+  answered before; a create answers 429. PHP reads the lists into `BrowserRendererHealth::$drainingPeers`,
+  `$unreachablePeers` (`countUnreachablePeers()`, `countLivePeersSeen()`, `countLivePeersReachable()`,
+  `hasDrainingPeers()`); `missesPeers()` counts only unreachable peers, and both numbers leave draining peers out:
+  `reaches 1 of 2 live peers; unreachable: <peer> (…); draining (not counted): <peer>`. Draining peers alone are a note
+  of the row. A renderer before this release sends no lists: no peer counts as draining, `seen - reachable` counts as
+  before. `/healthz` now lists peer addresses: keep it inside the cluster or behind the gateway's auth.
 - fix(renderer): an answering pod that drains (through the Service a random pod answers, during a rollout maybe an old
   one) is asked again, up to `BrowserRendererService::MAX_HEALTH_PROBES_FOR_A_SERVING_POD` (3) times
   (`probeHealthPreferringAServingPod()`); the first serving pod's answer counts. Only draining answers: a note, and a

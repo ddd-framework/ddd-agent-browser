@@ -9,6 +9,17 @@ export const CONNECT_TIMEOUT_MS = 2000;
 /** Longer than every session action's deadline (capture 180 s) plus the queue in front of it. */
 export const IDLE_TIMEOUT_MS = 240_000;
 export const RETRY_DELAY_MS = 250;
+/**
+ * Set by a pod in its shutdown phase on its `SESSION_GONE (podGone)` answer of the peer port: the forwarding pod drops
+ * it from its table as if its port were closed.
+ */
+export const CLOSING_HEADER = 'x-render-closing';
+
+/**
+ * @param {import('node:http').IncomingMessage} upstream The holder's answer
+ * @returns {boolean} The holder is in its shutdown phase (its sessions are gone)
+ */
+export const isAnswerOfAClosingPod = upstream => upstream?.headers?.[CLOSING_HEADER] === '1';
 /** Answers the owner may give that a relay keeps. */
 const RELAYED_HEADERS = ['content-type', 'content-length', 'retry-after'];
 /** Errors that mean nobody listens at the address (any more). */

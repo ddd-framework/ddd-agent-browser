@@ -8,8 +8,8 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createIncarnation, createSessionKey, incarnationOf, parseSessionKey, SESSION_KEY_PATTERN } from '../lib/peer/session-key.mjs';
 import { decideRoute, placeOnPeers, rankCandidates } from '../lib/peer/router.mjs';
-import { callerGoneSignal, relayResponse, sendToPeer } from '../lib/peer/forward.mjs';
-import { createPeers, fetchPeerState, normalizeAddress } from '../lib/peer/peers.mjs';
+import { callerGoneSignal, CLOSING_HEADER, isAnswerOfAClosingPod, relayResponse, sendToPeer } from '../lib/peer/forward.mjs';
+import { createPeers, ENDED_DRAINING_ROUNDS, fetchPeerState, normalizeAddress } from '../lib/peer/peers.mjs';
 import { sessionLimitsFromEnv } from '../lib/session/manager.mjs';
 
 const SERVER_PATH = fileURLToPath(new URL('../server.mjs', import.meta.url));
@@ -372,6 +372,37 @@ test('peer table: a draining or closing peer is named draining, never unreachabl
   const { peers: fresh } = buildPeers({ dnsAnswer: ['10.0.0.3'], states });
   await fresh.round();
   assert.deepEqual(fresh.stats().unreachablePeers, [{ incarnation: null, address: '10.0.0.3', code: 'ECONNREFUSED' }], 'a table that never saw it draining cannot tell: unreachable');
+});
+
+test('peer table: the ended state of a drained address holds only while it refuses connections, for at most a few rounds; a new pod there that fails otherwise is unreachable', async () => {
+  const states = { '10.0.0.3': stateOf(THIRD, { draining: true }) };
+  const { peers } = buildPeers({ dnsAnswer: ['10.0.0.3'], states });
+  await peers.round();
+  states['10.0.0.3'] = { ok: false, kind: 'connect', code: 'ECONNREFUSED' };
+  for (let round = 0; round < ENDED_DRAINING_ROUNDS; round++) {
+    await peers.round();
+    assert.deepEqual([peers.stats().drainingPeers.length, peers.stats().unreachablePeers.length], [1, 0], `refused round ${round + 1}`);
+  }
+  await peers.round();
+  assert.deepEqual(peers.stats().drainingPeers, []);
+  assert.deepEqual(peers.stats().unreachablePeers, [{ incarnation: null, address: '10.0.0.3', code: 'ECONNREFUSED' }], 'after the last ended round');
+
+  // a new pod on the reused address that refuses the peer token
+  states['10.0.0.3'] = stateOf(THIRD, { draining: true });
+  await peers.round();
+  states['10.0.0.3'] = { ok: false, kind: 'status', code: 'HTTP_401' };
+  await peers.round();
+  assert.deepEqual(peers.stats().drainingPeers, []);
+  assert.deepEqual(peers.stats().unreachablePeers, [{ incarnation: THIRD, address: '10.0.0.3', code: 'HTTP_401' }]);
+  states['10.0.0.3'] = { ok: false, kind: 'connect', code: 'ECONNREFUSED' };
+  await peers.round();
+  assert.equal(peers.stats().unreachablePeers.length, 1, 'forgotten: a later refusal is no ended drain either');
+});
+
+test('forward: the podGone answer of a closing pod is told by its header', () => {
+  assert.equal(isAnswerOfAClosingPod({ headers: { [CLOSING_HEADER]: '1' } }), true);
+  assert.equal(isAnswerOfAClosingPod({ headers: {} }), false);
+  assert.equal(isAnswerOfAClosingPod(null), false);
 });
 
 test('peer table: stats() hands out copies', async () => {
@@ -807,6 +838,32 @@ test('server, drain: SIGTERM keeps serving open sessions, refuses creates on the
     await post(server.url, 'close', { sessionKey: key });
     assert.equal(await server.exited, 0);
     assert.ok(server.logs.some(line => line.includes('"drain":"empty"')));
+  } finally {
+    await stopServer(server);
+  }
+});
+
+test('server, shutdown phase: the peer port answers session routes SESSION_GONE (podGone) with the closing header, creates 429, /peer/state closing, until the exit', async () => {
+  const server = await startServer({ RENDER_PEER_SERVICE: 'localhost', RENDER_PEER_TOKEN: 'peer-secret', RENDER_DRAIN_TIMEOUT_SECONDS: '600', RENDER_TEST_FAKE_CLOSE_MS: '3000' });
+  const peerHeaders = { 'X-Render-Peer-Token': 'peer-secret' };
+  try {
+    const key = (await post(server.url, 'open', {})).json.data.sessionKey;
+    server.child.kill('SIGTERM');
+    await waitFor(async () => (await getJson(`${server.url}/healthz`)).json.draining === true, { what: 'draining' });
+    server.child.kill('SIGTERM');
+    await waitFor(() => server.logs.some(line => line.includes('"shutting down"')), { what: 'the shutdown phase' });
+
+    const state = (await getJson(`${server.peerUrl}/peer/state`, peerHeaders)).json;
+    assert.deepEqual([state.closing, state.draining, state.ready], [true, true, false]);
+    const response = await fetch(`${server.peerUrl}/browser/session/snapshot`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...peerHeaders }, body: JSON.stringify({ sessionKey: key }) });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get(CLOSING_HEADER), '1');
+    const gone = await response.json();
+    assert.deepEqual([gone.data.reason, gone.data.cause, gone.data.sessionKey], ['SESSION_GONE', 'podGone', key]);
+    const create = await post(server.peerUrl, 'open', {}, peerHeaders);
+    assert.deepEqual([create.status, create.json.error], [429, 'this pod is draining']);
+    assert.equal((await fetch(`${server.peerUrl}/metrics`)).status, 200);
+    assert.equal(await server.exited, 0);
   } finally {
     await stopServer(server);
   }

@@ -60,9 +60,9 @@ class BrowserRendererDrainingCheckTest extends TestCase
 
         self::assertSame([], $deploymentCheck->problems);
         self::assertTrue($deploymentChecks->areAllHealthy());
-        self::assertSame('draining peers, not counted: 1111111111111111 (10.0.0.3, ended)', $deploymentCheck->note);
+        self::assertSame('reaches 1 of 1 live peers; draining (not counted): 1111111111111111 (10.0.0.3, ended)', $deploymentCheck->note);
         $podLine = (string)(new BrowserCheckRenderer())->buildPodLine($deploymentCheck);
-        self::assertStringContainsString('reaches 1 of 2 peers (1 draining)', $podLine);
+        self::assertStringContainsString('reaches 1 of 1 live peers, 1 draining (not counted)', $podLine);
     }
 
     public function testAnUnreachablePeerIsNamedAndTheFailureNamesNoContract(): void
@@ -74,14 +74,34 @@ class BrowserRendererDrainingCheckTest extends TestCase
 
         $deploymentCheck = $wiredService->checkRendererDeployments()->first();
 
-        self::assertSame(['the answering pod reaches 1 of 2 peers; unreachable: 2222222222222222 (10.0.0.4, ETIMEDOUT) (NetworkPolicy or token on the peer port, or a pod is starting)'], $deploymentCheck->problems);
+        self::assertSame(['the answering pod reaches 1 of 2 live peers; unreachable: 2222222222222222 (10.0.0.4, ETIMEDOUT) (NetworkPolicy or token on the peer port, or a pod is starting)'], $deploymentCheck->problems);
         self::assertFalse($deploymentCheck->hasContractMismatch());
         $failureLines = (new BrowserCheckRenderer())->buildFailureLines([$deploymentCheck]);
         self::assertSame([
             'The browser renderer check failed:',
-            '- stateless+sessions: the answering pod reaches 1 of 2 peers; unreachable: 2222222222222222 (10.0.0.4, ETIMEDOUT) (NetworkPolicy or token on the peer port, or a pod is starting)',
+            '- stateless+sessions: the answering pod reaches 1 of 2 live peers; unreachable: 2222222222222222 (10.0.0.4, ETIMEDOUT) (NetworkPolicy or token on the peer port, or a pod is starting)',
         ], $failureLines);
         self::assertStringNotContainsString('contract', implode("\n", $failureLines));
+    }
+
+    public function testUnreachableAndDrainingPeersKeepTheirNumbersApart(): void
+    {
+        // the answering pod asked 4: one serving, one draining that answered, one that ended after its drain, one lost
+        $browserRendererHealth = $this->podHealth(4, 2);
+        $browserRendererHealth->drainingPeers = ['1111111111111111 (10.0.0.3)', '3333333333333333 (10.0.0.5, ended)'];
+        $browserRendererHealth->unreachablePeers = ['2222222222222222 (10.0.0.4, HTTP_401)'];
+        $wiredService = $this->wiredServiceAnswering([$browserRendererHealth]);
+
+        $deploymentCheck = $wiredService->checkRendererDeployments()->first();
+
+        self::assertSame(2, $browserRendererHealth->countLivePeersSeen());
+        self::assertSame(1, $browserRendererHealth->countLivePeersReachable());
+        self::assertSame(['the answering pod reaches 1 of 2 live peers; unreachable: 2222222222222222 (10.0.0.4, HTTP_401) (NetworkPolicy or token on the peer port, or a pod is starting); draining (not counted): 1111111111111111 (10.0.0.3), 3333333333333333 (10.0.0.5, ended)'], $deploymentCheck->problems);
+        self::assertNull($deploymentCheck->note, 'the draining peers are named in the problem, not twice');
+
+        $olderRendererHealth = $this->podHealth(2, 1);
+        self::assertSame(2, $olderRendererHealth->countLivePeersSeen());
+        self::assertSame(1, $olderRendererHealth->countLivePeersReachable());
     }
 
     public function testEachFailureCauseHasItsOwnLine(): void

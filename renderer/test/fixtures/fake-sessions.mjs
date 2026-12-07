@@ -3,7 +3,7 @@
 //
 // navigate to a URL with `?sleepMs=<n>` waits that long (a slow action for drain and abort tests); a screenshot answers
 // `height` × 1000 bytes of content. RENDER_TEST_FAKE_CHROME_START_MS delays the stand-in's readiness (a signal during the
-// start).
+// start), RENDER_TEST_FAKE_CLOSE_MS each session's close (the shutdown phase).
 const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 
 /**
@@ -33,6 +33,9 @@ export const createFakeSession = ({ key, callerClass, limits }) => {
     async start() {},
     async close(cause) {
       session.closed ??= { cause };
+      // RENDER_TEST_FAKE_CLOSE_MS: a slow close, so a test can watch the shutdown phase
+      const closeMs = Number.parseInt(process.env.RENDER_TEST_FAKE_CLOSE_MS ?? '0', 10) || 0;
+      if (closeMs > 0) await sleep(closeMs);
     },
     async run(work) {
       session.queued++;

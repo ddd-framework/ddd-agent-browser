@@ -13,6 +13,11 @@ export const ROUND_INTERVAL_MS = 10_000;
 export const STATE_TIMEOUT_MS = 1000;
 export const REDISCOVERY_GAP_MS = 1000;
 export const MAX_PEERS = 64;
+/**
+ * How many rounds an address that said `draining` and then refuses connections still counts as a pod that ended after
+ * its drain (DNS may name it a little longer); afterwards, or on any other failure, it is unreachable.
+ */
+export const ENDED_DRAINING_ROUNDS = 3;
 export const LOOKUP_TIMEOUT_MS = 1000;
 /** The first round decides readiness (and /healthz is the liveness probe too): it ends after this, found or not. */
 export const FIRST_ROUND_LIMIT_MS = 2000;
@@ -131,8 +136,10 @@ export function createPeers({
   let lastRoundStartedAt = -Infinity;
   let stats = { seen: 0, reachable: 0, checkedAt: null, drainingPeers: [], unreachablePeers: [] };
   /**
-   * address → incarnation of a peer whose latest answer said `draining` (or `closing`): when that address stops
-   * answering, the pod ended after its drain (a rollout, a scale-down) and is no unreachable peer
+   * address → {incarnation, endedRounds} of a peer whose latest answer said `draining` (or `closing`): while that
+   * address refuses connections (nobody listens: kind `connect`), for at most ENDED_DRAINING_ROUNDS rounds, the pod
+   * ended after its drain (a rollout, a scale-down) and is no unreachable peer. Any other failure (401, a bad state, a
+   * timeout: maybe a new pod on the reused address) forgets it.
    */
   const drainingByAddress = new Map();
   let hasRun = false;
@@ -224,14 +231,20 @@ export function createPeers({
         if (state && state.incarnation !== incarnation) {
           reachable++;
           if (isDrainingState(state)) {
-            drainingByAddress.set(address, state.incarnation);
+            drainingByAddress.set(address, { incarnation: state.incarnation, endedRounds: 0 });
             drainingPeers.push({ incarnation: state.incarnation, address, ended: false });
           } else {
             drainingByAddress.delete(address);
           }
         } else if (!state) {
-          if (drainingByAddress.has(address)) drainingPeers.push({ incarnation: drainingByAddress.get(address), address, ended: true });
-          else unreachablePeers.push({ incarnation: knownIncarnation ?? null, address, code: outcome?.code ?? 'EUNKNOWN' });
+          const drained = drainingByAddress.get(address);
+          if (drained && outcome?.kind === 'connect' && drained.endedRounds < ENDED_DRAINING_ROUNDS) {
+            drained.endedRounds++;
+            drainingPeers.push({ incarnation: drained.incarnation, address, ended: true });
+          } else {
+            drainingByAddress.delete(address);
+            unreachablePeers.push({ incarnation: knownIncarnation ?? null, address, code: outcome?.code ?? 'EUNKNOWN' });
+          }
         }
         return state;
       }));
