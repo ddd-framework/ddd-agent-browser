@@ -37,11 +37,36 @@ PHP: `BrowserRendererHealth::$drainingPeers`, `$unreachablePeers`, `countUnreach
 
 ## Knowledge pass (a session that did not build the change)
 
-- Status: PENDING — to be filled in by a session that did not build the change, before the tag.
-- Checked by:
-- Skills new or updated, their `description` triggers:
-- Stale knowledge removed:
+- Status: DONE — `970fbce` and `cbde205` since v0.9.4 reviewed against the code; `ddd-knowledge-check release --since
+  v0.9.4`: 11 new symbols, 11 named, 0 left out, 0 not named; consistency 259 symbols and 1 link, 0 findings (the only
+  failure is the version field, set at release). phpunit 198 tests, 1385 assertions; renderer `npm test` 91 of 91.
+- Checked by: a review session that did not build the change (adversarial review of both commits).
+- Skills new or updated, their `description` triggers: `ddd-module-agent-browser-specialist` — body rows "Renderer
+  image" and the Symptom row "check red right after a rollout" updated; the `description` already names
+  `check-renderer` and the renderer contract, no new capability that needs a trigger of its own.
+- Stale knowledge removed: the single closing line "does not fit this package (contract <x>, at least <y>)" for every
+  failure (README, command docblock); "`seen` may count a pod that has just ended" as the only explanation of a red
+  peer row (renderer/README.md › Peer table); "every other route `503`" of the shutdown phase (replaced by
+  `SESSION_GONE (podGone)` with `X-Render-Closing: 1`, a create 429).
 - Findings of this pass:
+  1. Fixed in `cbde205` (blocking on `970fbce`): a closing pod answered forwarded session routes with 503, which the
+     forwarding pod relayed — a download page went FAILED for good and the tools said "renderer failed", where 0.9.4
+     answered `SESSION_GONE (podGone)`. Now `SESSION_GONE (podGone)` with `X-Render-Closing: 1`, the forwarding pod
+     answers podGone and drops the entry; the download path is back on its `SESSION_GONE` retry
+     (`navigateJobSession()` opens a new session, `capturePage()` retries the capture).
+  2. Fixed in `cbde205`: an ended drain was held as long as the address kept failing in any way (a new pod on a reused
+     address answering 401 was hidden as "ended"); now only while connections are refused, at most
+     `ENDED_DRAINING_ROUNDS` (3) rounds.
+  3. Fixed in `cbde205`: "reaches r of s peers" mixed draining peers into both numbers; now `r of s live peers`.
+  4. Fixed in `cbde205`: `/healthz` now lists peer addresses; renderer/README.md › Host duties says to keep it inside
+     the cluster or behind the gateway's auth.
+  5. Verified: a create on a closing pod's peer port answers 429, which placement treats as "next"
+     (`TRY_NEXT_STATUSES`); a closing pod is no candidate anyway (`ready: false`, `draining: true`) and registers no
+     incoming peer. `X-Render-Closing` is read only from the answer of a table address on the peer port, after the
+     peer token and the caller token checks; it is not relayed to callers, and a forged one can only cause what a
+     reused address already causes (podGone, entry dropped). Pod termination is not delayed: `closeAndExit()` still
+     ends with `process.exit(0)` after the same close steps. The re-ask of a draining answering pod is bounded (3
+     probes × the health timeout, stops on no answer, no Argus cache).
 - Trigger questions:
   1. "check-renderer was red right after the renderer rollout: reaches 1 of 2 peers, and it said the contract does not
      fit — which is it?" → expected: `ddd-module-agent-browser-specialist`, Symptom row "check red right after a
