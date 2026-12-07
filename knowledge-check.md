@@ -1,7 +1,7 @@
-# Knowledge check 0.9.3
+# Knowledge check 0.9.4
 
-Version: 0.9.3
-Since: v0.9.2
+Version: 0.9.4
+Since: v0.9.2 (0.9.3 was tagged without its web version; its renderer image and npm package were never published)
 
 ## Changelog entries
 

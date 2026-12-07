@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.4
+
+- chore(release): the release of 0.9.3 with every version field set. The tag v0.9.3 left `web/package.json` on 0.9.2,
+  so its release workflow stopped before the renderer image and the npm package; only Composer has 0.9.3. Use 0.9.4:
+  same code, renderer image `0.9.4`.
+
 ## 0.9.3
 
 - fix(assets): a declared logo the page did not load itself is fetched with a cap of its own (2 MB, 10 s per candidate)
