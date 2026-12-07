@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.9.3
 
+- fix(assets): a declared logo the page did not load itself is fetched with a cap of its own (2 MB, 10 s per candidate)
+  instead of the guarded fetch's defaults (25 MB, 20 s).
 - fix(assets): `browserExportAssets` (`kinds: logo`) and the `logo` part of a download no longer save a generic icon
   as a second logo. Before, the renderer saved the served file of its top logo candidate as `logo-original.<ext>`
   unconditionally, whatever it was, and the candidate's score counted the words of its link and wrapper as fully as its

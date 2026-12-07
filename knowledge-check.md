@@ -51,8 +51,8 @@ named in CHANGELOG.md and this file: `readImageFacts()`, `decideLogoOriginal()`,
   Header parsing: every read is bounds-checked (PNG ≥ 24 bytes and `offset + 8 ≤ length`, GIF `?? 0` and loops that
   always advance, JPEG `offset + 9 < length` with segment lengths 0 / 1 still advancing, WebP length checks per chunk
   type); headers only, nothing decoded. Code findings (not changed in this pass, not blocking): the declared fallback
-  calls `guardedFetch` with the default cap of 25 MB and 20 s per candidate, so up to three candidates can pull 75 MB and
-  take 60 s before the 2 MB check — passing `maxBytes: MAX_DECLARED_LOGO_BYTES` would bound it; a background wrapper's
+  called `guardedFetch` with the default cap of 25 MB and 20 s per candidate — fixed after the pass: a fetch of its own
+  for a declared candidate stops at `MAX_DECLARED_LOGO_BYTES` and 10 s; a background wrapper's
   `new URL()` now runs for every visible `[style*="background-image"]` element before the score cut (was only above
   it), unguarded as before — computed `url()` values are absolute, so a throw is unlikely; a served AVIF / ICO logo is
   no longer kept as `logo-original` (`NOT_RASTER`), `logo.png` still is.

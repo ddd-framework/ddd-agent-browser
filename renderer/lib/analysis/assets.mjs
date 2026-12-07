@@ -6,7 +6,7 @@ import { collectDesignInPage } from './design-page.mjs';
 import { exportLogoInPage } from './logo-page.mjs';
 import { CssInspector, parseFontFaces } from './css.mjs';
 import { guardedFetch } from '../fetch.mjs';
-import { decideLogoOriginal, findDeclaredLogoCandidates, isUsableDeclaredLogo, readImageFacts } from './logo-select.mjs';
+import { MAX_DECLARED_LOGO_BYTES, decideLogoOriginal, findDeclaredLogoCandidates, isUsableDeclaredLogo, readImageFacts } from './logo-select.mjs';
 import { CONSENT_STYLE_MARKER } from '../consent.mjs';
 
 export const ASSET_KINDS = ['stylesheets', 'logo', 'screenshots', 'fonts'];
@@ -71,10 +71,11 @@ export const exportAssets = async ({ page, cdp, mainFrameId, responseBody, kinds
     totalBytes += entry.size;
     files.push(entry);
   };
-  const fetchBytes = async url => {
+  // maxBytes: a fetch of its own stops at this size (the guarded fetch's default otherwise)
+  const fetchBytes = async (url, maxBytes = undefined) => {
     const buffered = await responseBody(url);
     if (buffered) return buffered;
-    const fetched = await guardedFetch(url, { headers: { 'User-Agent': userAgent, 'Referer': page.url() } });
+    const fetched = await guardedFetch(url, { headers: { 'User-Agent': userAgent, 'Referer': page.url() }, ...(maxBytes ? { maxBytes, timeoutMs: 10_000 } : {}) });
     if (fetched.reason !== 'OK') return { reason: fetched.reason };
     return { body: fetched.body, mimeType: (fetched.contentType ?? 'application/octet-stream').split(';')[0] };
   };
@@ -109,7 +110,7 @@ export const exportAssets = async ({ page, cdp, mainFrameId, responseBody, kinds
         // no visible element qualifies: the picture the site declares as its logo, if it is a usable logo file
         let declaredLogo = null;
         for (const candidate of findDeclaredLogoCandidates(raw)) {
-          const fetched = await fetchBytes(candidate.url);
+          const fetched = await fetchBytes(candidate.url, MAX_DECLARED_LOGO_BYTES);
           if (!fetched.body) continue;
           const imageFacts = readImageFacts(fetched.body);
           if (!isUsableDeclaredLogo(imageFacts, fetched.body.length)) continue;
