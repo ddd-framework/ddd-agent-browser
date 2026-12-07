@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.5
 
 - fix(renderer): `app:agent-browser:check-renderer` names each failure with its own message. Before, any problem ended
   with "The browser renderer does not fit this package (contract <x>, at least <y>)", although the contract fitted —
