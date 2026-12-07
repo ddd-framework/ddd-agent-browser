@@ -32,7 +32,7 @@ A route of the other role answers `404`. The roles `session` and `all` also open
 | | |
 |---|---|
 | Port | `PORT` (8080) |
-| `GET /healthz` | `200 {"status":"ok","contractVersion":"0.1.0","chromeVersion":"…","role":"session","features":["pageCapture","fileFetch"],"sessions":{"prod":1},"pod":{"incarnation":"0f1e2d3c4b5a6978"},"caps":{"prod":4},"draining":false,"peerService":null}` once Chrome runs, `503 {"status":"starting",…}` before; no auth. `pod`, `caps`, `draining`, `peerService` only in the session roles; with peers also `"peers":{"seen":2,"reachable":2,"checkedAt":"…"}` and 200 only once the first peer round has ended (whatever it found). It never asks DNS or a peer itself, a lost peer never changes it, and it stays 200 while draining |
+| `GET /healthz` | `200 {"status":"ok","contractVersion":"0.1.0","chromeVersion":"…","role":"session","features":["pageCapture","fileFetch"],"sessions":{"prod":1},"pod":{"incarnation":"0f1e2d3c4b5a6978"},"caps":{"prod":4},"draining":false,"peerService":null}` once Chrome runs, `503 {"status":"starting",…}` before; no auth. `pod`, `caps`, `draining`, `peerService` only in the session roles; with peers also `"peers":{"seen":2,"reachable":2,"checkedAt":"…","drainingPeers":[],"unreachablePeers":[]}` ("Several session pods" › Peer table) and 200 only once the first peer round has ended (whatever it found). It never asks DNS or a peer itself, a lost peer never changes it, and it stays 200 while draining |
 | Contract version | the `version` of `package.json`, which the release workflow sets to the release tag. Within one major the contract only grows |
 | Features | `features` in `/healthz`: `pageCapture` (the `capture` analysis and the `files` action, role `session` or `all`), `fileFetch` (`POST /browser/fetch`, every role). A caller offers a download only when the renderer names it |
 | Auth | header `X-Render-Token`. Every `RENDER_TOKENS_<CLASS>` variable defines a caller class (comma-separated tokens): `RENDER_TOKENS_PROD`, `RENDER_TOKENS_DEV`, or named callers such as `RENDER_TOKENS_ACME_PROD` (class `acme-prod`). Unknown or missing token: `401`. Without any token variable auth is off and every caller is `dev` (local runs only) |
@@ -267,9 +267,14 @@ the acceptance run).
   (`dns.lookup(…, {all: true})`) and the table's. Peers named by another pod's `/peer/state` are asked before they are
   entered. An unknown incarnation triggers one shared rediscovery, at most one per second: a request inside that gap
   waits for the rest of it (up to about 1 s) and then the round, so a session of a pod that has just started is not
-  reported gone; still unknown → `SESSION_GONE (podGone)`. `/healthz` shows the counts of the last round
-  (`peers.seen`: the addresses it asked, `reachable`: those that answered validly, `checkedAt`); right after a pod ended
-  `seen` may count it until the next round.
+  reported gone; still unknown → `SESSION_GONE (podGone)`. `/healthz` shows the last round (`createPeers().stats()`):
+  `peers.seen` the addresses it asked, `reachable` those that answered validly (draining ones included), `checkedAt`,
+  `drainingPeers` `[{incarnation, address, ended}]` the peers whose `/peer/state` said `draining` or `closing`
+  (`isDrainingState()`; `ended: true` = that address stopped answering after it had: a pod that ended after its drain),
+  `unreachablePeers` `[{incarnation, address, code}]` every other address that did not answer validly (`incarnation`
+  null when the table never knew it). A draining peer is never unreachable: a deploy check counts only
+  `unreachablePeers`. A pod that ended without this pod ever seeing it drain (it ended within one round, 10 s) is
+  unreachable for that round.
 - **Routing on the public port:** token (401 before any peer activity), then only `sessionKey` decides: own
   incarnation → local; another known incarnation → forwarded to that pod's internal port (a new connection each, fresh
   headers: `Content-Type`, `Content-Length`, `X-Render-Token`, `X-Render-Peer-Token`; the answer streamed through with
@@ -290,14 +295,18 @@ the acceptance run).
   other pods), idle close goes on, a public create is placed elsewhere, an internal one answers `429`. The pod closes
   when no session is open and no request runs, or after `RENDER_DRAIN_TIMEOUT_SECONDS` (600); a second signal closes at
   once. `/healthz` stays 200 with `draining: true` (a liveness probe must not kill a draining pod). A single pod closes
-  at once on SIGTERM.
+  at once on SIGTERM. **Shutdown phase** (after the drain or a second signal, while sessions and Chrome close): the
+  public port closes, the internal port stays open until the exit for `GET /peer/state` (`"draining":true,
+  "closing":true,"ready":false`) and `/metrics` only (every other route `503`), so its peers name it draining, not
+  unreachable.
 - **Signal during the start:** a SIGTERM or SIGINT before the pod is ready ends it at once with exit code 0 (nothing to
   drain): before node runs the entrypoint's trap stops Xvfb and exits; in node `lib/early-signals.mjs` (`takeOverSignals()`;
   preloaded with `--import`, the first import of `server.mjs` too) holds the signal until the server takes over, which
   then opens no further listener, takes no session and never reports ready on `/healthz`. Only a signal in the first
   few milliseconds of node's boot is lost (node is PID 1 and has no handler yet).
-- **`GET /peer/state`** (internal): `{"incarnation","ready","draining","open":{"<class>":2},"cap":{"<class>":4},
-  "peers":[{"incarnation","address"}]}`.
+- **`GET /peer/state`** (internal): `{"incarnation","ready","draining","closing","open":{"<class>":2},"cap":{"<class>":4},
+  "peers":[{"incarnation","address"}]}`; `closing` (since 0.9.5) is true only in the shutdown phase, which also sets `draining`.
+  A peer of an older image sends no `closing`: it counts as not closing.
 - **`GET /metrics`** (internal, Prometheus text, no session key as a label): `renderer_sessions_open{class}`,
   `renderer_sessions_cap{class}`, `renderer_session_forwards_total{result}`, `renderer_session_placements_total{result}`,
   `renderer_session_refusals_total{code}`, `renderer_peers_seen`, `renderer_peers_reachable`, `renderer_draining`

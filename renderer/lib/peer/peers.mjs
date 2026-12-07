@@ -36,6 +36,12 @@ export const localAddresses = () => {
 };
 
 /**
+ * @param {object} state A peer's /peer/state answer
+ * @returns {boolean} The peer drains or shuts down (`draining` or `closing`): it takes no new sessions and ends soon
+ */
+export const isDrainingState = state => state?.draining === true || state?.closing === true;
+
+/**
  * Asks one address for its state.
  *
  * @param {{address: string, port: number, incarnation: string, peerToken: string, timeoutMs?: number}} target
@@ -123,7 +129,12 @@ export function createPeers({
   let running = null;
   let waitingForGap = null;
   let lastRoundStartedAt = -Infinity;
-  let stats = { seen: 0, reachable: 0, checkedAt: null };
+  let stats = { seen: 0, reachable: 0, checkedAt: null, drainingPeers: [], unreachablePeers: [] };
+  /**
+   * address → incarnation of a peer whose latest answer said `draining` (or `closing`): when that address stops
+   * answering, the pod ended after its drain (a rollout, a scale-down) and is no unreachable peer
+   */
+  const drainingByAddress = new Map();
   let hasRun = false;
   let timer = null;
 
@@ -201,12 +212,27 @@ export function createPeers({
     const own = ownAddresses();
     const asked = new Set();
     let reachable = 0;
+    const drainingPeers = [];
+    const unreachablePeers = [];
     const ask = async (addresses, expectedOf = () => null) => {
       const fresh = [...new Set(addresses)].filter(address => !own.has(address) && !asked.has(address));
       for (const address of fresh) asked.add(address);
       const states = await Promise.all(fresh.map(async address => {
-        const state = apply(address, await fetchState(address), expectedOf(address));
-        if (state && state.incarnation !== incarnation) reachable++;
+        const knownIncarnation = [...table.values()].find(entry => entry.address === address)?.incarnation ?? expectedOf(address);
+        const outcome = await fetchState(address);
+        const state = apply(address, outcome, expectedOf(address));
+        if (state && state.incarnation !== incarnation) {
+          reachable++;
+          if (isDrainingState(state)) {
+            drainingByAddress.set(address, state.incarnation);
+            drainingPeers.push({ incarnation: state.incarnation, address, ended: false });
+          } else {
+            drainingByAddress.delete(address);
+          }
+        } else if (!state) {
+          if (drainingByAddress.has(address)) drainingPeers.push({ incarnation: drainingByAddress.get(address), address, ended: true });
+          else unreachablePeers.push({ incarnation: knownIncarnation ?? null, address, code: outcome?.code ?? 'EUNKNOWN' });
+        }
         return state;
       }));
       return states.filter(Boolean);
@@ -218,8 +244,9 @@ export function createPeers({
         && peer.incarnation !== incarnation && !table.has(peer.incarnation));
     const expected = new Map(told.map(peer => [normalizeAddress(peer.address), peer.incarnation]));
     await ask([...expected.keys()], address => expected.get(address));
-    stats = { seen: asked.size, reachable, checkedAt: new Date(now()).toISOString() };
+    stats = { seen: asked.size, reachable, checkedAt: new Date(now()).toISOString(), drainingPeers, unreachablePeers };
     for (const address of failing.keys()) if (!asked.has(address)) failing.delete(address);
+    for (const address of drainingByAddress.keys()) if (!asked.has(address)) drainingByAddress.delete(address);
   };
 
   /** One round over the service's addresses and the table's; a call during a round shares it. */
@@ -329,9 +356,18 @@ export function createPeers({
       return [...table.values()].map(entry => ({ incarnation: entry.incarnation, address: entry.address }));
     },
 
-    /** @returns {{seen: number, reachable: number, checkedAt: string|null}} The last round's counts */
+    /**
+     * The last round: `seen` the addresses asked, `reachable` those that answered validly (draining ones included),
+     * `drainingPeers` the peers that answered `draining` (`ended: false`) or stopped answering after they had
+     * (`ended: true`: a pod that ended after its drain), `unreachablePeers` every other address that did not answer
+     * validly (`incarnation` when known, the error `code`). A draining peer is never unreachable.
+     *
+     * @returns {{seen: number, reachable: number, checkedAt: string|null,
+     *   drainingPeers: Array<{incarnation: string, address: string, ended: boolean}>,
+     *   unreachablePeers: Array<{incarnation: string|null, address: string, code: string}>}}
+     */
     stats() {
-      return { ...stats };
+      return { ...stats, drainingPeers: stats.drainingPeers.map(peer => ({ ...peer })), unreachablePeers: stats.unreachablePeers.map(peer => ({ ...peer })) };
     },
   };
 }

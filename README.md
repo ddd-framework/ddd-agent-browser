@@ -329,15 +329,37 @@ contract only grows: the renderer is deployed first, then the PHP release that r
 - **Health:** `GET /healthz` (no auth): 200 `{status: "ok", contractVersion, chromeVersion, role}` or 503
   `{status: "starting", contractVersion, role}`. `contractVersion` is the full release tag (e.g. `0.2.0`). A session
   role adds `pod {incarnation}` (16 hex, new at every process start), `caps {<class>: n}`, `draining` and
-  `peerService` (null on a single pod), with peers also `peers {seen, reachable, checkedAt}`. With peers it answers 200
-  once Chrome runs and the first peer round has ended (whatever it found); a lost peer never changes it, and it stays
-  200 while the pod drains. PHP reads `podIncarnation`, `isDraining`, `peersSeen`, `peersReachable` into
-  `BrowserRendererHealth` (null when missing); `BrowserRendererHealth::missesPeers()` (reachable < seen) is a problem of
-  `app:agent-browser:check-renderer`: `the answering pod reaches x of y peers (NetworkPolicy or token on the peer port,
-  or a pod is starting)`; `seen` counts the addresses the pod's last round asked (until the next round, 10 s, it may
-  still count a pod that has just ended), `reachable` those that answered validly.
-  Through the service a random pod answers, so the command names the answering pod.
-  `app:agent-browser:check-renderer` compares it by semver compatibility, not by string: same major, core version at least
+  `peerService` (null on a single pod), with peers also `peers {seen, reachable, checkedAt, drainingPeers,
+  unreachablePeers}` (the two lists since 0.9.5). With peers it answers 200 once Chrome runs and the first peer round
+  has ended (whatever it found); a lost peer never changes it, and it stays 200 while the pod drains. PHP reads
+  `podIncarnation`, `isDraining`, `peersSeen`, `peersReachable` into `BrowserRendererHealth` and the two lists into
+  `BrowserRendererHealth::$drainingPeers` and `BrowserRendererHealth::$unreachablePeers` as names
+  (`ArgusBrowserRendererHealth::readPeerNames()`: `<incarnation> (<address>, ended)`, `<incarnation> (<address>,
+  <code>)`); null when missing, and a missing list means no draining peer. `seen` counts the addresses the
+  pod's last round asked, `reachable` those that answered validly (draining ones included), `drainingPeers` the peers
+  that answered `draining` or `closing` or stopped answering after they had (a pod that ended after its drain:
+  `ended`), `unreachablePeers` every other address that did not answer (`incarnation` when known, the error `code`).
+- **Deploy check** (`app:agent-browser:check-renderer`, `BrowserRendererService::checkDeployment()`): every cause is a
+  problem of its own, and the closing lines (`BrowserCheckRenderer::buildFailureLines()`) list each one with its
+  deployment — the contract line only for a contract that does not fit (`BrowserRendererDeploymentCheck::hasContractMismatch()`),
+  with the answering pod's version and the range this package needs:
+
+  | Cause | Problem |
+  |---|---|
+  | nothing answered | `no answer (<reason>)` |
+  | not ready | `not ready (HTTP <code>, status <status>)` |
+  | contract | `contract <version> of the answering pod does not serve this package (package <x> needs <min> or newer within the major)` |
+  | role | `role <role> answers no session routes (needs RENDER_ROLE=session or all)` |
+  | peers | `the answering pod reaches r of s peers; unreachable: <incarnation> (<address>, <code>), … (NetworkPolicy or token on the peer port, or a pod is starting)` (`BrowserRendererHealth::missesPeers()`, `BrowserRendererHealth::countUnreachablePeers()`; a renderer before 0.9.5 sends no list: `seen - reachable` counts) |
+
+  Draining peers are no problem: the row is OK with the note `draining peers, not counted: …`
+  (`BrowserRendererHealth::hasDrainingPeers()`, `BrowserRendererDeploymentCheck::$note`, appended by
+  `BrowserRendererDeploymentCheck::addNote()`). Through the service a random
+  pod answers, so the command names the answering pod; a pod that drains (a rollout: likely the previous release) is
+  asked again, up to `BrowserRendererService::MAX_HEALTH_PROBES_FOR_A_SERVING_POD` (3) times
+  (`probeHealthPreferringAServingPod()`), and the first answer of a serving pod counts. When only draining pods answer,
+  the row notes it, and a contract problem from them adds `the pod drains: likely the previous release, run again
+  after the rollout`. The command compares the contract version by semver compatibility, not by string: same major, core version at least
   `MINIMUM_CONTRACT_VERSION`, a pre-release suffix allowed. The release workflow checks that `CONTRACT_VERSION` is the
   core of the release tag.
 - **Role:** env `RENDER_ROLE=stateless|session|all` (default `stateless`). Session routes exist only in `session` and
@@ -416,7 +438,7 @@ contract only grows: the renderer is deployed first, then the PHP release that r
 
 | Command | |
 |---|---|
-| `app:agent-browser:check-renderer [--format=json]` | the deploy check of both deployments (exit 1 on a problem); below the table a line per deployment whose renderer names its pod (`BrowserCheckRenderer::buildPodLine()`: the answering pod, `(draining)`, `reaches x of y peers`; through the service a random pod answers, a second run may show another); the JSON rows carry `podIncarnation`, `draining`, `peersSeen`, `peersReachable` (null without them) |
+| `app:agent-browser:check-renderer [--format=json]` | the deploy check of both deployments (exit 1 on a problem); below the table a line per deployment whose renderer names its pod (`BrowserCheckRenderer::buildPodLine()`: the answering pod, `(draining)`, `reaches x of y peers`, `(n draining)`; through the service a random pod answers, a second run may show another); on failure one line per problem with its own cause, the contract line only for a contract that does not fit (README › "Renderer contract" › Deploy check); draining peers are a note, no failure; the JSON rows carry `podIncarnation`, `draining`, `peersSeen`, `peersReachable`, `drainingPeers`, `unreachablePeers` (null without them), `contractMismatch` |
 | `app:agent-browser:purge-sessions [--dryRun]` | deletes sessions and their log after the retention time (500 per run) and the rows of ended download jobs (their files stay); a download with a running background job is marked STALLED by that job's check, one without a worker chain here (not with `--dryRun`) |
 
 The former names `app:browser:check-renderer` and `app:browser:purge-sessions` stay as aliases.

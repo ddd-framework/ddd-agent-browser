@@ -19,11 +19,12 @@ use Symfony\Component\Console\Style\SymfonyStyle;
  * The deploy check of the browser renderer: each configured deployment answers `/healthz` with a contract version this
  * package works with, and the sessions deployment runs in role `session` or `all`. An application's own page screenshot
  * call is listed as row `pageScreenshots` (not probed; a problem only when it says it is not available). Exit 1 on any
- * problem.
+ * problem; the closing lines name each problem with its own cause ({@see buildFailureLines()}), the contract only when it
+ * does not fit. Draining peers and an answer of a draining pod (a rollout) are notes, no problem.
  */
 #[AsCommand(
     name: 'app:agent-browser:check-renderer',
-    description: 'Checks the browser renderer deployments: /healthz answers, the contract version matches this package (BrowserRendererContract), the sessions deployment serves sessions. Exit 1 on a problem',
+    description: 'Checks the browser renderer deployments: /healthz answers, the contract version matches this package (BrowserRendererContract), the sessions deployment serves sessions, the session pods reach their peers (draining peers are a note). Exit 1 on a problem, each named with its own cause',
     aliases: ['app:browser:check-renderer']
 )]
 class BrowserCheckRenderer extends Command
@@ -74,11 +75,36 @@ class BrowserCheckRenderer extends Command
             }
         }
         if (!$isHealthy) {
-            $symfonyStyle->error('The browser renderer does not fit this package (contract ' . BrowserRendererContract::CONTRACT_VERSION . ', at least ' . BrowserRendererContract::MINIMUM_CONTRACT_VERSION . ').');
+            $symfonyStyle->error($this->buildFailureLines($deploymentChecks));
             return Command::FAILURE;
         }
         $symfonyStyle->success('The browser renderer answers with a matching contract.');
         return Command::SUCCESS;
+    }
+
+    /**
+     * The closing lines of a failed check: one line per problem, named by its deployment, each with its own cause. A
+     * contract line only for a deployment whose answering pod named a contract this package does not work with, with
+     * that pod's version and the range this package needs.
+     * @param BrowserRendererDeploymentCheck[] $deploymentChecks
+     * @return string[]
+     */
+    public function buildFailureLines(array $deploymentChecks): array
+    {
+        $failureLines = ['The browser renderer check failed:'];
+        foreach ($deploymentChecks as $deploymentCheck) {
+            foreach ($deploymentCheck->problems as $problem) {
+                $failureLines[] = '- ' . $deploymentCheck->deployment . ': ' . $problem;
+            }
+        }
+        foreach ($deploymentChecks as $deploymentCheck) {
+            if ($deploymentCheck->hasContractMismatch()) {
+                $failureLines[] = 'The renderer of ' . $deploymentCheck->deployment . ' does not fit this package: it answers contract '
+                    . ($deploymentCheck->health?->contractVersion ?? 'unknown') . ', this package (' . BrowserRendererContract::CONTRACT_VERSION
+                    . ') needs ' . BrowserRendererContract::MINIMUM_CONTRACT_VERSION . ' or newer within the major.';
+            }
+        }
+        return $failureLines;
     }
 
     /** The JSON row of a check (the command's output format) */
@@ -96,6 +122,9 @@ class BrowserCheckRenderer extends Command
             'draining' => $browserRendererDeploymentCheck->health?->isDraining,
             'peersSeen' => $browserRendererDeploymentCheck->health?->peersSeen,
             'peersReachable' => $browserRendererDeploymentCheck->health?->peersReachable,
+            'drainingPeers' => $browserRendererDeploymentCheck->health?->drainingPeers,
+            'unreachablePeers' => $browserRendererDeploymentCheck->health?->unreachablePeers,
+            'contractMismatch' => $browserRendererDeploymentCheck->hasContractMismatch(),
             'problems' => $browserRendererDeploymentCheck->problems,
             'note' => $browserRendererDeploymentCheck->note,
         ];
@@ -116,6 +145,9 @@ class BrowserCheckRenderer extends Command
             . ($browserRendererHealth->isDraining === true ? ' (draining)' : '');
         if ($browserRendererHealth->peersSeen !== null) {
             $podLine .= ', reaches ' . ($browserRendererHealth->peersReachable ?? 0) . ' of ' . $browserRendererHealth->peersSeen . ' peers';
+            if ($browserRendererHealth->hasDrainingPeers()) {
+                $podLine .= ' (' . count($browserRendererHealth->drainingPeers) . ' draining)';
+            }
         }
         return $podLine . ' (through the service a random pod answers; run again to see another)';
     }

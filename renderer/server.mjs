@@ -526,8 +526,10 @@ const handlePeerSession = async (request, response, action) => {
 
 const peerState = () => ({
   incarnation: INCARNATION,
-  ready: isChromeReady(),
-  draining: isDraining(),
+  ready: isChromeReady() && !closing,
+  // a pod in its shutdown phase still answers /peer/state until it exits: its peers name it draining, not unreachable
+  draining: isDraining() || closing,
+  closing,
   open: sessions.openByClass(),
   cap: sessionCaps(),
   peers: peers ? peers.told() : [],
@@ -618,9 +620,9 @@ const health = () => ({
     sessions: sessions.openByClass(),
     pod: { incarnation: INCARNATION },
     caps: sessionCaps(),
-    draining: isDraining(),
+    draining: isDraining() || closing,
     peerService: PEER_SERVICE,
-    ...(PEER_MODE ? { peers: peers?.stats() ?? { seen: 0, reachable: 0, checkedAt: null } } : {}),
+    ...(PEER_MODE ? { peers: peers?.stats() ?? { seen: 0, reachable: 0, checkedAt: null, drainingPeers: [], unreachablePeers: [] } } : {}),
   } : {}),
 });
 
@@ -666,9 +668,11 @@ const peerServer = SERVES_SESSIONS
     }
     if (!peerTokenMatches(request)) return sendError(response, 401, 'missing or wrong X-Render-Peer-Token');
     if (request.method === 'GET' && url.pathname === PEER_STATE_PATH) {
-      peers?.register(request.headers[PEER_HEADER], request.socket.remoteAddress);
+      if (!closing) peers?.register(request.headers[PEER_HEADER], request.socket.remoteAddress);
       return sendJson(response, 200, peerState());
     }
+    // the shutdown phase: the peer port stays open for /peer/state (and /metrics) only, until the process exits
+    if (closing) return sendError(response, 503, 'this pod is shutting down');
     if (request.method === 'POST' && url.pathname.startsWith(SESSION_PREFIX)) {
       const action = url.pathname.slice(SESSION_PREFIX.length);
       if (SESSION_ACTIONS.includes(action)) {
@@ -750,7 +754,7 @@ const closeAndExit = async (signal, outcome) => {
   closing = true;
   log('info', 'shutting down', { signal, ...(starting ? { starting: true } : {}), ...(outcome ? { drain: outcome, open: sessions?.countOpen() ?? 0, inFlight } : {}) });
   server.close();
-  peerServer?.close();
+  // the peer port stays open until the exit: /peer/state names this pod `closing`, so its peers count it draining
   peers?.stop();
   await sessions?.closeAll('shutdown');
   // before the start ended there is no Chrome to close (renderer.close() is then a no-op)

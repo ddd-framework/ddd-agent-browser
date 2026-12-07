@@ -16,11 +16,27 @@ class BrowserRendererDeploymentCheck extends ValueObject
 
     public ?BrowserRendererHealth $health = null;
 
-    /** @var string|null A remark on a row that is no probed deployment (e.g. the application's own screenshot call, not probed) */
+    /**
+     * @var string|null A remark that is no problem: the application's own screenshot call (not probed), draining peers
+     *   during a rollout, an answer of a draining pod; several remarks joined by `; `
+     */
     public ?string $note = null;
 
     /** @var string[] What does not fit; empty = the deployment serves this package */
     public array $problems = [];
+
+    /** Appends a remark to {@see $note} */
+    public function addNote(string $note): void
+    {
+        $this->note = $this->note === null ? $note : $this->note . '; ' . $note;
+    }
+
+    /** The answering renderer named a contract version this package does not work with (or none) */
+    public function hasContractMismatch(): bool
+    {
+        return $this->health?->httpStatusCode !== null
+            && !BrowserRendererContract::isCompatibleContractVersion($this->health->contractVersion);
+    }
 
     public function uniqueKey(): string
     {

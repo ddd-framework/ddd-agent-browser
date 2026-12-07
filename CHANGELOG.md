@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+- fix(renderer): `app:agent-browser:check-renderer` names each failure with its own message. Before, any problem ended
+  with "The browser renderer does not fit this package (contract <x>, at least <y>)", although the contract fitted —
+  and `<x>` was this PHP package's own version, not a renderer's answer. Now the closing lines list every problem with
+  its deployment (`BrowserCheckRenderer::buildFailureLines()`): no answer, not ready, role, unreachable peers, and a
+  contract line only for a contract that does not fit (`BrowserRendererDeploymentCheck::hasContractMismatch()`), with
+  the answering pod's version and the range this package needs. The JSON rows add `drainingPeers`,
+  `unreachablePeers`, `contractMismatch`.
+- fix(renderer): draining peers no longer turn the check red during a rollout. `/healthz` of a session pod names
+  `peers.drainingPeers` (`[{incarnation, address, ended}]`: the peer said `draining` or `closing`, or stopped answering
+  after it had) and `peers.unreachablePeers` (`[{incarnation, address, code}]`, every other failure;
+  `lib/peer/peers.mjs`, `isDrainingState()`). A pod in its shutdown phase keeps its peer port open for `/peer/state`
+  (`"closing": true`) and `/metrics` until it exits, so its peers name it draining instead of unreachable. PHP reads
+  the lists into `BrowserRendererHealth::$drainingPeers`, `$unreachablePeers` (`countUnreachablePeers()`,
+  `hasDrainingPeers()`); `missesPeers()` counts only unreachable peers, and the problem names them
+  (`reaches 1 of 2 peers; unreachable: <peer>`). Draining peers are a note of the row (`draining peers, not counted:
+  …`). A renderer before this release sends no lists: no peer counts as draining, `seen - reachable` counts as before.
+- fix(renderer): an answering pod that drains (through the Service a random pod answers, during a rollout maybe an old
+  one) is asked again, up to `BrowserRendererService::MAX_HEALTH_PROBES_FOR_A_SERVING_POD` (3) times
+  (`probeHealthPreferringAServingPod()`); the first serving pod's answer counts. Only draining answers: a note, and a
+  contract problem from them says the pod drains (likely the previous release).
+- Rollout: renderer image of this release first, then PHP (as always). PHP alone works with an older renderer.
+
 ## 0.9.4
 
 - chore(release): the release of 0.9.3 with every version field set. The tag v0.9.3 left `web/package.json` on 0.9.2,

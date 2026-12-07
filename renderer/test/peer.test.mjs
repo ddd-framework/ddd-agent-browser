@@ -339,6 +339,48 @@ test('peer table: a round enters what each address names, never itself; a connec
   assert.equal(peers.find(THIRD), null);
 });
 
+test('peer table: a draining or closing peer is named draining, never unreachable; once it stops answering it counts as ended, not unreachable', async () => {
+  const states = {
+    '10.0.0.2': stateOf(OTHER),
+    '10.0.0.3': stateOf(THIRD, { draining: true }),
+    '10.0.0.4': { ok: false, kind: 'timeout', code: 'ETIMEDOUT' },
+  };
+  const { peers } = buildPeers({ dnsAnswer: ['10.0.0.2', '10.0.0.3', '10.0.0.4'], states });
+  await peers.round();
+  let stats = peers.stats();
+  assert.deepEqual({ seen: stats.seen, reachable: stats.reachable }, { seen: 3, reachable: 2 });
+  assert.deepEqual(stats.drainingPeers, [{ incarnation: THIRD, address: '10.0.0.3', ended: false }]);
+  assert.deepEqual(stats.unreachablePeers, [{ incarnation: null, address: '10.0.0.4', code: 'ETIMEDOUT' }]);
+
+  // the draining pod ended (nobody listens), the slow one is gone too, the known one stopped answering in time
+  states['10.0.0.3'] = { ok: false, kind: 'connect', code: 'ECONNREFUSED' };
+  states['10.0.0.2'] = { ok: false, kind: 'timeout', code: 'ETIMEDOUT' };
+  delete states['10.0.0.4'];
+  await peers.round();
+  stats = peers.stats();
+  assert.deepEqual(stats.drainingPeers, [{ incarnation: THIRD, address: '10.0.0.3', ended: true }]);
+  assert.deepEqual(stats.unreachablePeers.sort((left, right) => left.address.localeCompare(right.address)), [
+    { incarnation: OTHER, address: '10.0.0.2', code: 'ETIMEDOUT' },
+    { incarnation: null, address: '10.0.0.4', code: 'ECONNREFUSED' },
+  ], 'a peer that never said draining stays unreachable, named by its incarnation when known');
+
+  // a pod in its shutdown phase says closing; the address leaves the service: the memory of it goes too
+  states['10.0.0.2'] = stateOf(OTHER, { closing: true, ready: false });
+  await peers.round();
+  assert.deepEqual(peers.stats().drainingPeers.find(peer => peer.address === '10.0.0.2'), { incarnation: OTHER, address: '10.0.0.2', ended: false });
+  peers.drop(OTHER, 'test');
+  const { peers: fresh } = buildPeers({ dnsAnswer: ['10.0.0.3'], states });
+  await fresh.round();
+  assert.deepEqual(fresh.stats().unreachablePeers, [{ incarnation: null, address: '10.0.0.3', code: 'ECONNREFUSED' }], 'a table that never saw it draining cannot tell: unreachable');
+});
+
+test('peer table: stats() hands out copies', async () => {
+  const { peers } = buildPeers({ dnsAnswer: ['10.0.0.3'], states: { '10.0.0.3': stateOf(THIRD, { draining: true }) } });
+  await peers.round();
+  peers.stats().drainingPeers.length = 0;
+  assert.equal(peers.stats().drainingPeers.length, 1);
+});
+
 test('peer table: self-registration enters the socket address, never over a live entry, never the own incarnation', async () => {
   const { peers } = buildPeers();
   assert.equal(peers.register(OTHER, '::ffff:10.0.0.7'), true);
@@ -608,7 +650,7 @@ test('server, one pod without tokens: keys name the pod, healthz and /peer/state
     assert.equal((await post(server.url, 'snapshot', { sessionKey: 7 })).status, 400);
 
     const { json: state } = await getJson(`${server.peerUrl}/peer/state`);
-    assert.deepEqual(state, { incarnation, ready: true, draining: false, open: { dev: 1 }, cap: { dev: 1 }, peers: [] });
+    assert.deepEqual(state, { incarnation, ready: true, draining: false, closing: false, open: { dev: 1 }, cap: { dev: 1 }, peers: [] });
 
     const metricsPage = await (await fetch(`${server.peerUrl}/metrics`)).text();
     assert.match(metricsPage, /^renderer_sessions_open\{class="dev"\} 1$/m);
@@ -687,6 +729,7 @@ for (const withTokens of [false, true]) {
       assert.equal(health.peerService, 'localhost');
       assert.equal(health.peers.seen, 0);
       assert.match(health.peers.checkedAt, /^\d{4}-\d\d-\d\dT/);
+      assert.deepEqual([health.peers.drainingPeers, health.peers.unreachablePeers], [[], []]);
       const incarnation = health.pod.incarnation;
 
       // a peer registers itself by asking /peer/state; its socket address is this host

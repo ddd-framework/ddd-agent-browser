@@ -377,9 +377,13 @@ class BrowserRendererService extends Service
     }
 
     /**
-     * Probes one deployment and names what does not fit this package. With several session pods behind one service a
-     * random pod answers: a pod that knows peers it cannot reach on the peer port is a problem
-     * ({@see BrowserRendererHealth::missesPeers()}); its sessions' requests through another pod would answer
+     * Probes one deployment and names each cause that does not fit this package with its own problem: no answer, not
+     * ready, the contract version (the answering pod's, with the range this package needs), the role, unreachable
+     * peers. With several session pods behind one service a random pod answers: a pod that drains (a rollout) is asked
+     * again up to {@see MAX_HEALTH_PROBES_FOR_A_SERVING_POD} times so that a serving pod's answer counts; when only
+     * draining pods answer, the row says so (its contract version is likely the previous release's). Peers that drain
+     * or have just ended after their drain are a note, never a problem; peers the answering pod cannot reach otherwise
+     * are ({@see BrowserRendererHealth::missesPeers()}): their sessions' requests through another pod would answer
      * `SESSION_GONE` (`podGone`).
      * @param string $deploymentName
      * @param string $baseUrl
@@ -388,7 +392,8 @@ class BrowserRendererService extends Service
      */
     public function checkDeployment(string $deploymentName, string $baseUrl, bool $mustServeSessions): BrowserRendererDeploymentCheck
     {
-        $browserRendererHealth = $this->probeHealth($baseUrl);
+        $browserRendererHealth = $this->probeHealthPreferringAServingPod($baseUrl);
+        $isAnsweredByADrainingPod = $browserRendererHealth->isDraining === true;
         $problems = [];
         if ($browserRendererHealth->httpStatusCode === null) {
             $problems[] = 'no answer (' . ($browserRendererHealth->failureReason ?? 'unreachable') . ')';
@@ -396,20 +401,50 @@ class BrowserRendererService extends Service
             $problems[] = 'not ready (HTTP ' . $browserRendererHealth->httpStatusCode . ', status ' . ($browserRendererHealth->status ?? '?') . ')';
         }
         if ($browserRendererHealth->httpStatusCode !== null && !BrowserRendererContract::isCompatibleContractVersion($browserRendererHealth->contractVersion)) {
-            $problems[] = 'contract ' . ($browserRendererHealth->contractVersion ?? 'unknown') . ' does not serve this package (needs ' . BrowserRendererContract::MINIMUM_CONTRACT_VERSION . ' or newer within the major)';
+            $problems[] = 'contract ' . ($browserRendererHealth->contractVersion ?? 'unknown') . ' of the answering pod does not serve this package (package '
+                . BrowserRendererContract::CONTRACT_VERSION . ' needs ' . BrowserRendererContract::MINIMUM_CONTRACT_VERSION . ' or newer within the major)'
+                . ($isAnsweredByADrainingPod ? '; the pod drains: likely the previous release, run again after the rollout' : '');
         }
         if ($mustServeSessions && $browserRendererHealth->httpStatusCode !== null && !$browserRendererHealth->servesSessions()) {
             $problems[] = 'role ' . ($browserRendererHealth->role ?? 'unknown') . ' answers no session routes (needs RENDER_ROLE=session or all)';
         }
         if ($browserRendererHealth->missesPeers()) {
-            $problems[] = 'the answering pod reaches ' . $browserRendererHealth->peersReachable . ' of ' . $browserRendererHealth->peersSeen . ' peers (NetworkPolicy or token on the peer port, or a pod is starting)';
+            $problems[] = 'the answering pod reaches ' . $browserRendererHealth->peersReachable . ' of ' . $browserRendererHealth->peersSeen . ' peers'
+                . ($browserRendererHealth->unreachablePeers !== null ? '; unreachable: ' . implode(', ', $browserRendererHealth->unreachablePeers) : '')
+                . ' (NetworkPolicy or token on the peer port, or a pod is starting)';
         }
         $browserRendererDeploymentCheck = new BrowserRendererDeploymentCheck();
         $browserRendererDeploymentCheck->deployment = $deploymentName;
         $browserRendererDeploymentCheck->baseUrl = $baseUrl;
         $browserRendererDeploymentCheck->health = $browserRendererHealth;
         $browserRendererDeploymentCheck->problems = $problems;
+        if ($isAnsweredByADrainingPod) {
+            $browserRendererDeploymentCheck->addNote('only draining pods answered (' . static::MAX_HEALTH_PROBES_FOR_A_SERVING_POD . ' tries): their contract and peer counts are those of the pods that leave; run again after the rollout');
+        }
+        if ($browserRendererHealth->hasDrainingPeers()) {
+            $browserRendererDeploymentCheck->addNote('draining peers, not counted: ' . implode(', ', $browserRendererHealth->drainingPeers));
+        }
         return $browserRendererDeploymentCheck;
+    }
+
+    /** @var int How often {@see checkDeployment()} asks a deployment whose answering pod drains */
+    public const int MAX_HEALTH_PROBES_FOR_A_SERVING_POD = 3;
+
+    /**
+     * The health answer of a pod that does not drain: through a service a random pod answers, and during a rollout that
+     * may be an old pod that drains (its contract version and peer counts are the previous release's). Asks up to
+     * {@see MAX_HEALTH_PROBES_FOR_A_SERVING_POD} times and returns the first answer of a pod that does not drain, else
+     * the last answer. A renderer without the field `draining` counts as not draining.
+     * @param string $baseUrl
+     * @return BrowserRendererHealth
+     */
+    public function probeHealthPreferringAServingPod(string $baseUrl): BrowserRendererHealth
+    {
+        $browserRendererHealth = $this->probeHealth($baseUrl);
+        for ($probeNumber = 2; $probeNumber <= static::MAX_HEALTH_PROBES_FOR_A_SERVING_POD && $browserRendererHealth->isDraining === true; $probeNumber++) {
+            $browserRendererHealth = $this->probeHealth($baseUrl);
+        }
+        return $browserRendererHealth;
     }
 
     /**

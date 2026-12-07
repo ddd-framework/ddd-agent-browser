@@ -14,7 +14,7 @@ use DDD\Domain\AI\Entities\Browser\Renderer\BrowserRendererHealth;
 /**
  * Probes a renderer deployment's `GET /healthz` (no auth). 200 `{status: ok, contractVersion, chromeVersion, role}`, or
  * 503 `{status: starting, contractVersion, role}` while Chrome starts. Read tolerantly beside them: `pod.incarnation`,
- * `draining` and `peers {seen, reachable}` of a session pod (null when the renderer does not send them). Never throws.
+ * `draining` and `peers {seen, reachable, drainingPeers, unreachablePeers}` of a session pod (null when the renderer does not send them). Never throws.
  */
 #[ArgusLoad(loadEndpoint: 'GET:/healthz', cacheLevel: ArgusCache::CACHELEVEL_NONE, timeout: 10)]
 class ArgusBrowserRendererHealth extends BrowserRendererHealth
@@ -81,7 +81,41 @@ class ArgusBrowserRendererHealth extends BrowserRendererHealth
         $peersData = is_object($callResponseData->peers ?? null) ? $callResponseData->peers : null;
         $this->peersSeen = is_int($peersData?->seen ?? null) ? $peersData->seen : null;
         $this->peersReachable = is_int($peersData?->reachable ?? null) ? $peersData->reachable : null;
+        $this->drainingPeers = $this->readPeerNames($peersData?->drainingPeers ?? null, true);
+        $this->unreachablePeers = $this->readPeerNames($peersData?->unreachablePeers ?? null, false);
         $this->postProcessLoadResponse($callResponseData, true);
+    }
+
+    /**
+     * The names of a peer list of `/healthz` (`peers.drainingPeers`, `peers.unreachablePeers`); null when the
+     * renderer does not send the list (a missing list is no draining peer). An entry without a string address is left
+     * out.
+     * @param mixed $peerEntries
+     * @param bool $isDrainingList
+     * @return string[]|null
+     */
+    public function readPeerNames(mixed $peerEntries, bool $isDrainingList): ?array
+    {
+        if (!is_array($peerEntries)) {
+            return null;
+        }
+        $peerNames = [];
+        foreach ($peerEntries as $peerEntry) {
+            $address = is_object($peerEntry) && is_string($peerEntry->address ?? null) ? $peerEntry->address : null;
+            if ($address === null || $address === '') {
+                continue;
+            }
+            $peerIncarnation = is_string($peerEntry->incarnation ?? null) && $peerEntry->incarnation !== '' ? $peerEntry->incarnation : null;
+            $peerDetails = $peerIncarnation !== null ? [$address] : [];
+            if ($isDrainingList && ($peerEntry->ended ?? null) === true) {
+                $peerDetails[] = 'ended';
+            }
+            if (!$isDrainingList && is_string($peerEntry->code ?? null) && $peerEntry->code !== '') {
+                $peerDetails[] = $peerEntry->code;
+            }
+            $peerNames[] = ($peerIncarnation ?? $address) . ($peerDetails !== [] ? ' (' . implode(', ', $peerDetails) . ')' : '');
+        }
+        return $peerNames;
     }
 
     public function uniqueKey(): string

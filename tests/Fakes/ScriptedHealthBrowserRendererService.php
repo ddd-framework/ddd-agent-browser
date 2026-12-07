@@ -16,6 +16,9 @@ class ScriptedHealthBrowserRendererService extends ScriptedBrowserRendererServic
     /** @var BrowserRendererHealth[] Health answers by base URL */
     public array $healthByBaseUrl = [];
 
+    /** @var BrowserRendererHealth[][] Answers by base URL taken one per probe before {@see $healthByBaseUrl} (a service whose pods answer in turn) */
+    public array $healthAnswerQueueByBaseUrl = [];
+
     /** @var string[] The base URLs probed */
     public array $probedBaseUrls = [];
 
@@ -32,6 +35,9 @@ class ScriptedHealthBrowserRendererService extends ScriptedBrowserRendererServic
     public function probeHealth(string $baseUrl): BrowserRendererHealth
     {
         $this->probedBaseUrls[] = $baseUrl;
+        if (($this->healthAnswerQueueByBaseUrl[$baseUrl] ?? []) !== []) {
+            return array_shift($this->healthAnswerQueueByBaseUrl[$baseUrl]);
+        }
         return $this->healthByBaseUrl[$baseUrl] ?? new BrowserRendererHealth();
     }
 }

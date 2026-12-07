@@ -39,6 +39,20 @@ class BrowserRendererHealth extends ValueObject
     /** @var int|null `peers.reachable`: of those, the peers that answered `/peer/state` validly in its last round */
     public ?int $peersReachable = null;
 
+    /**
+     * @var string[]|null `peers.drainingPeers`: the peers that drain or shut down (a rollout, a scale-down), named
+     *   `<incarnation> (<address>)`, `, ended` when the pod stopped answering after its drain; they never count against
+     *   reachability. Null when the renderer does not send the list (before 0.9.5): no peer counts as draining then
+     */
+    public ?array $drainingPeers = null;
+
+    /**
+     * @var string[]|null `peers.unreachablePeers`: the peers that did not answer validly and do not drain, named
+     *   `<incarnation or address> (<address>, <error code>)`. Null when the renderer does not send the list (before
+     *   0.9.5): `peersSeen - peersReachable` counts as unreachable then
+     */
+    public ?array $unreachablePeers = null;
+
     /** @var int|null The HTTP status of the answer; null when nothing answered */
     public ?int $httpStatusCode = null;
 
@@ -55,10 +69,34 @@ class BrowserRendererHealth extends ValueObject
         return in_array($feature, $this->features, true);
     }
 
-    /** The answering pod asked peers it could not reach on the peer port (a NetworkPolicy, the peer token, or a pod is starting) */
+    /**
+     * The answering pod asked peers it could not reach on the peer port (a NetworkPolicy, the peer token, or a pod is
+     * starting). A draining peer never counts ({@see $drainingPeers}).
+     */
     public function missesPeers(): bool
     {
-        return $this->peersSeen !== null && $this->peersReachable !== null && $this->peersReachable < $this->peersSeen;
+        return ($this->countUnreachablePeers() ?? 0) > 0;
+    }
+
+    /**
+     * How many peers the answering pod could not reach, draining ones left out: the renderer's list when it sends one,
+     * else `peersSeen - peersReachable` (a renderer before 0.9.5, which names no draining peer). Null without peer counts.
+     */
+    public function countUnreachablePeers(): ?int
+    {
+        if ($this->unreachablePeers !== null) {
+            return count($this->unreachablePeers);
+        }
+        if ($this->peersSeen === null || $this->peersReachable === null) {
+            return null;
+        }
+        return max(0, $this->peersSeen - $this->peersReachable);
+    }
+
+    /** The answering pod knows peers that drain or have just ended after their drain (a rollout): a note, no problem */
+    public function hasDrainingPeers(): bool
+    {
+        return $this->drainingPeers !== null && $this->drainingPeers !== [];
     }
 
     public function servesSessions(): bool
