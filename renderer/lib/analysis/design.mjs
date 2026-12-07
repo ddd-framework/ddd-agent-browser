@@ -258,6 +258,7 @@ export const buildDesignTokens = (raw, { fontFaces = [], variableUses = new Map(
     logoBackground: logoCandidate.background ?? null, backgroundRadius: logoCandidate.radius ?? null, lightDrawing: logoCandidate.lightDrawing ?? null,
     type: logoCandidate.type, url: logoCandidate.url ?? null, svgChars: logoCandidate.svg ? logoCandidate.svg.length : null,
     width: logoCandidate.width, height: logoCandidate.height, alt: logoCandidate.alt, linksToStartPage: logoCandidate.linksToStart, score: logoCandidate.score,
+    declaredAs: logoCandidate.declared ?? null,
   } : null;
 
   return {
@@ -280,6 +281,7 @@ export const buildDesignTokens = (raw, { fontFaces = [], variableUses = new Map(
     icons: raw.icons ?? [],
     ogImage: raw.ogImage ?? null,
     jsonLdLogo: raw.jsonLdLogo ?? null,
+    ogLogo: raw.ogLogo ?? null,
   };
 };
 
@@ -336,7 +338,7 @@ export const designSummary = (tokens, maxChars = 5000) => {
   parts.push('', '### Logo');
   if (tokens.logo) parts.push(`- ${tokens.logo.type === 'svg' ? `inline SVG (${tokens.logo.svgChars} characters)` : tokens.logo.url}, ${tokens.logo.width}×${tokens.logo.height}${tokens.logo.logoBackground ? ` on its own ${tokens.logo.logoBackground} surface${tokens.logo.lightDrawing ? ' (light drawing; logo-on-dark.svg without the surface)' : ''}` : ''}${tokens.logo.alt ? `, "${tokens.logo.alt}"` : ''}${tokens.logo.linksToStartPage ? ', links to the start page' : ''}`);
   else parts.push('- no logo found in the header');
-  parts.push(...[line('og:image', tokens.ogImage), line('JSON-LD logo', tokens.jsonLdLogo), line('icons', tokens.icons.slice(0, 3).map(icon => icon.url).join(', '))].filter(Boolean));
+  parts.push(...[line('og:image', tokens.ogImage), line('JSON-LD logo', tokens.jsonLdLogo), line('og:logo', tokens.ogLogo), line('icons', tokens.icons.slice(0, 3).map(icon => icon.url).join(', '))].filter(Boolean));
   parts.push('- A third-party logo is fine in an internal draft, never in something published.');
   const variables = tokens.customProperties.top.filter(entry => entry.uses > 0).slice(0, 25);
   if (variables.length) {

@@ -424,6 +424,33 @@ test('capture: images all takes every gallery picture; the logo part exports the
   assert.ok(logo.files.some(file => file.role === 'logo' && file.name === 'logo.png'));
 });
 
+test('assets logo: a generic animated icon beside the logo is no second logo; a larger served rendition is kept; a declared logo stands in', async () => {
+  const exportLogo = async pagePath => {
+    const opened = await session('navigate', { url: `${site}${pagePath}` });
+    const assets = await session('analyse', { sessionKey: opened.sessionKey, name: 'assets', kinds: ['logo'] });
+    await session('close', { sessionKey: opened.sessionKey });
+    assert.equal(assets.reason, 'OK');
+    return Object.fromEntries(assets.files.map(file => [file.name, file]));
+  };
+
+  const beside = await exportLogo('/logo-icon-beside');
+  assert.deepEqual(Object.keys(beside), ['logo.png'], 'only the drawn logo: no logo-original.gif of the icon');
+  const drawn = readPng(Buffer.from(beside['logo.png'].content, 'base64'));
+  assert.deepEqual([drawn.width, drawn.height], [320, 80], 'the 160 × 40 logo at 2×, not the 48 × 48 icon');
+  assert.deepEqual(drawn.pixel(160, 40).slice(0, 3), [0x0a, 0x7d, 0x5c]);
+
+  const large = await exportLogo('/logo-large-original');
+  assert.deepEqual(Object.keys(large).sort(), ['logo-original.png', 'logo.png']);
+  assert.deepEqual([large['logo-original.png'].width, large['logo-original.png'].height], [640, 160]);
+  assert.match(large['logo-original.png'].sourceUrl, /\/brand\/example-logo-large\.png$/);
+
+  const declared = await exportLogo('/logo-declared-only');
+  assert.deepEqual(Object.keys(declared), ['logo.png']);
+  assert.equal(declared['logo.png'].declared, 'schema.org');
+  assert.match(declared['logo.png'].sourceUrl, /\/brand\/example-declared-logo\.png$/);
+  assert.deepEqual(readPng(Buffer.from(declared['logo.png'].content, 'base64')).pixel(90, 90).slice(0, 3), [0xe4, 0x57, 0x2e]);
+});
+
 test('fetch: a large file streams whole and from an offset; a public page that redirects into a private address is refused', async () => {
   const local = fs.readFileSync(path.join(SITES_FOLDER, 'shop/media/werkstatt-rundgang.mp4'));
   const stream = async body => fetch(`${endpoint}/browser/fetch`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Render-Token': TOKENS.prod }, body: JSON.stringify(body) });

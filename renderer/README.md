@@ -158,9 +158,10 @@ provider's frame: `FIELD_REFUSED`. Downloads, file choosers, dialogs (dismissed)
   - `fonts[]`, `scales.radius|shadow|spacing` (value and count, most frequent first);
   - `components.primaryButton|secondaryButton` (with `hover`), `card`, `navigation`;
   - `logo {file: "logo.png", svgFile: "logo.svg"|null, onDarkFile: "logo-on-dark.svg"|null, logoBackground,
-    backgroundRadius, lightDrawing, type, url, width, height, alt, linksToStartPage}`: the file names are those
+    backgroundRadius, lightDrawing, type, url, width, height, alt, linksToStartPage, declaredAs}`: the file names are those
     `assets` (kind `logo`) delivers. `logoBackground` is the surface the logo sits on in the page (a wrapper's
-    background, e.g. a pill); `onDarkFile` exists when the drawing itself is light; `icons`, `ogImage`, `jsonLdLogo`;
+    background, e.g. a pill); `onDarkFile` exists when the drawing itself is light; `declaredAs` (`schema.org`,
+    `og:logo` or null) when the picture is the one the site declares as its logo; `icons`, `ogImage`, `jsonLdLogo`, `ogLogo`;
   - `customProperties`: `:root` custom properties resolved, with how often stylesheets read them (top 40);
   - `source {url, title, fetchedAt, viewport}`.
 - **`inspect`** (`ref`, optional `properties`) → `element`, `styles` (computed, defaults left out), `box`, `rules[]`
@@ -173,8 +174,15 @@ provider's frame: `FIELD_REFUSED`. Downloads, file choosers, dialogs (dismissed)
   self-contained (computed fill, stroke, opacity and fonts written per element, so `currentColor`, `var()` and classes
   are resolved; hidden elements dropped; the surface of a wrapper as `<rect rx>` behind the drawing; scripts, handlers
   and external references removed); `logo-on-dark.svg` is the light drawing without its surface; `logo.png` is drawn on
-  a transparent canvas at 2× (RGBA, rounded corners transparent, no page pixels around it); `logo-original.<ext>` is a
-  raster logo as served. Other names: `stylesheet-NN-<name>.css`, `screenshot-viewport.png`, `screenshot-page.jpg` (up to 8,000 px),
+  a transparent canvas at 2× (RGBA, rounded corners transparent, no page pixels around it). The logo element is chosen
+  by score: in the header, linking to the start page, its own `alt` / `class` / `id` / `aria-label` / file name naming
+  a logo or brand (words of its link or wrapper count less), the picture the site declares (schema.org Organization
+  logo, `og:logo`); a generic icon (`icon-*` without a logo word) and a GIF lose points, a wrapper whose background
+  holds images of its own yields to them. Beside `logo.png` only the same logo: `logo.svg` when an `<img>` logo is
+  served as SVG, `logo-original.<ext>` when the served raster file is the one `logo.png` was drawn from, a still
+  picture (never an animated GIF, PNG or WebP), at most 2 MB, wider than `logo.png` and of the same aspect ratio. No
+  logo element on the page: the declared logo (schema.org, `og:logo`, the largest `apple-touch-icon`) as
+  `logo.<ext>` with `declared`, if it is an SVG or a still picture of at most 2 MB; else `skipped` `NOT_FOUND`. Other names: `stylesheet-NN-<name>.css`, `screenshot-viewport.png`, `screenshot-page.jpg` (up to 8,000 px),
   `font-<name>`. The caller determines types from the bytes; the renderer's `mimeType` is a hint.
 - **`capture`** (`parts`: text, html, images, screenshots, logo, stylesheets, fonts, media, all; default the first
   four; `images`: content (default) or all) → the page as files for a download, answered **without bytes**: scrolls

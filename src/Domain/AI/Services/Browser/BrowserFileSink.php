@@ -22,7 +22,7 @@ use Symfony\Component\DependencyInjection\Attribute\AutoconfigureTag;
  * Target convention: a file names its folder in `targetFolder` — `<web root>/<domain>` for everything taken from one site,
  * with `assets/`, `files/…` and `pages/<slug>/` below it for downloads, or a folder of the own drive the operator named
  * — and its `fileName` (`design-tokens.json`, `logo.svg`, `logo-on-dark.svg`, `logo.png`, `logo-original.<ext>`,
- * `stylesheet-NN-<name>.css`, `screenshot-viewport.png`, `screenshot-page-NN.jpg`, `font-<name>`, `manifest.json`,
+ * `logo.<ext>`, `stylesheet-NN-<name>.css`, `screenshot-viewport.png`, `screenshot-page-NN.jpg`, `font-<name>`, `manifest.json`,
  * `page.md`, `page.html`, `source.html`, `<name>-<sha8>.<ext>`). Store them side by side under these names:
  * design-tokens.json and the manifests refer to the files by name.
  */

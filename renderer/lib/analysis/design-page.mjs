@@ -242,7 +242,39 @@ export async function collectDesignInPage({ scopePath = null, viewports = 2 }) {
     if (name.startsWith('--')) rootVariables[name] = rootStyle.getPropertyValue(name).trim().slice(0, 200);
   }
 
-  // ---- logo: the header image or inline SVG that links to the start page, scored
+  // ---- logo: the pictures the site declares as its logo (schema.org Organization logo, og:logo), then the header
+  // image or inline SVG that links to the start page, scored. The element's own words (id, class, alt, aria-label,
+  // title, file name) count most; words of its link or wrapper count less, so an icon next to the logo in the same
+  // brand link does not pass as the logo. A generic icon (`icon-*`) and a GIF lose points, a declared logo gains.
+  let jsonLdLogo = null;
+  const findLogo = value => {
+    if (!value || typeof value !== 'object' || jsonLdLogo) return;
+    if (Array.isArray(value)) { value.forEach(findLogo); return; }
+    const types = [].concat(value['@type'] ?? []);
+    if (value.logo && types.some(type => /Organization|Corporation|InsuranceAgency|LocalBusiness/i.test(type))) {
+      jsonLdLogo = typeof value.logo === 'string' ? value.logo : (value.logo.url ?? value.logo.contentUrl ?? null);
+      return;
+    }
+    Object.values(value).forEach(findLogo);
+  };
+  for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
+    try { findLogo(JSON.parse(script.textContent)); } catch { /* invalid JSON-LD: an SEO finding, not ours */ }
+  }
+  const absoluteUrl = value => {
+    if (!value || typeof value !== 'string') return null;
+    try { return new URL(value, location.href).href; } catch { return null; }
+  };
+  jsonLdLogo = absoluteUrl(jsonLdLogo);
+  const ogLogo = absoluteUrl(document.querySelector('meta[property="og:logo"], meta[name="og:logo"]')?.content ?? null);
+  const assetKey = url => {
+    try { const parsed = new URL(url, location.href); return parsed.host + parsed.pathname; } catch { return null; }
+  };
+  const declaredLogos = [[jsonLdLogo, 'schema.org'], [ogLogo, 'og:logo']].filter(([url]) => url).map(([url, source]) => ({ key: assetKey(url), source }));
+  const fileNameOf = url => {
+    try { return decodeURIComponent(new URL(url, location.href).pathname.split('/').pop() ?? '').toLowerCase(); } catch { return ''; }
+  };
+  const GENERIC_ICON = /(^|[^a-z])icons?([^a-z]|$)/;
+  const LOGO_WORD = /logo|brand|marke/;
   const origin = location.origin;
   const isStartLink = anchor => {
     if (!anchor) return false;
@@ -262,56 +294,56 @@ export async function collectDesignInPage({ scopePath = null, viewports = 2 }) {
     if (!isVisible(element)) continue;
     const rect = element.getBoundingClientRect();
     if (rect.top + window.scrollY > viewportHeight * 1.2 || rect.width < 16 || rect.height < 10) continue;
-    const anchor = element.closest('a');
-    let score = 0;
-    if (header && header.contains(element)) score += 3;
-    if (isStartLink(anchor)) score += 3;
-    const words = logoWords(element) + ' ' + [element.parentElement, element.parentElement?.parentElement].filter(Boolean).map(logoWords).join(' ') + ' ' + (anchor ? logoWords(anchor) : '');
-    if (/logo|brand|marke/.test(words)) score += 3;
-    if (rect.left < viewportWidth / 2 && rect.top + window.scrollY < 200) score += 1;
-    if (rect.width >= 40 && rect.width <= 420 && rect.height <= 160) score += 1;
-    if (score < 4) continue;
-    const record = { score, path: cssPath(element), width: Math.round(rect.width), height: Math.round(rect.height), alt: element.getAttribute('alt') ?? element.getAttribute('aria-label') ?? null, linksToStart: isStartLink(anchor) };
+    let type = 'img';
+    let url = null;
+    let svg = null;
     if (element.localName === 'svg') {
-      record.type = 'svg';
-      const markup = element.outerHTML;
-      record.svg = markup.length <= 200_000 ? markup : null;
-      record.svgTooLarge = markup.length > 200_000;
+      type = 'svg';
+      svg = element.outerHTML;
     } else if (element.localName === 'img') {
-      record.type = 'img';
-      record.url = element.currentSrc || element.src;
+      url = element.currentSrc || element.src;
     } else if (element.localName === 'picture') {
       const image = element.querySelector('img');
       if (!image) continue;
-      record.type = 'img';
-      record.url = image.currentSrc || image.src;
+      url = image.currentSrc || image.src;
     } else {
-      const match = getComputedStyle(element).backgroundImage.match(/url\(["']?([^"')]+)["']?\)/);
-      if (!match) continue;
-      record.type = 'img';
-      record.url = new URL(match[1], location.href).href;
+      // a wrapper with a background picture that holds images of its own: those are the candidates, not its background
+      if (element.querySelector('img, svg, picture')) continue;
+      const urls = Array.from(getComputedStyle(element).backgroundImage.matchAll(/url\(["']?([^"')]+)["']?\)/g));
+      if (urls.length !== 1) continue;
+      url = new URL(urls[0][1], location.href).href;
+    }
+    const anchor = element.closest('a');
+    const ownWords = logoWords(element) + ' ' + (url ? fileNameOf(url) : '');
+    const nearWords = [element.parentElement, element.parentElement?.parentElement].filter(Boolean).map(logoWords).join(' ') + ' ' + (anchor ? logoWords(anchor) : '');
+    const hasOwnLogoWord = LOGO_WORD.test(ownWords);
+    const declared = url ? declaredLogos.find(entry => entry.key && entry.key === assetKey(url)) ?? null : null;
+    const isGenericIcon = !hasOwnLogoWord && !declared && GENERIC_ICON.test(ownWords);
+    let score = 0;
+    if (header && header.contains(element)) score += 3;
+    if (isStartLink(anchor)) score += 3;
+    if (hasOwnLogoWord) score += 4;
+    else if (LOGO_WORD.test(nearWords)) score += 2;
+    if (declared) score += 4;
+    if (rect.left < viewportWidth / 2 && rect.top + window.scrollY < 200) score += 1;
+    if (rect.width >= 40 && rect.width <= 420 && rect.height <= 160) score += 1;
+    if (isGenericIcon) score -= 6;
+    if (url && /\.gif$/i.test(fileNameOf(url)) && !hasOwnLogoWord && !declared) score -= 2;
+    if (score < 4) continue;
+    const record = { score, path: cssPath(element), width: Math.round(rect.width), height: Math.round(rect.height), alt: element.getAttribute('alt') ?? element.getAttribute('aria-label') ?? null, linksToStart: isStartLink(anchor), type, hasOwnLogoWord, declared: declared?.source ?? null };
+    if (type === 'svg') {
+      record.svg = svg.length <= 200_000 ? svg : null;
+      record.svgTooLarge = svg.length > 200_000;
+    } else {
+      record.url = url;
     }
     logoCandidates.push(record);
   }
   logoCandidates.sort((first, second) => second.score - first.score);
 
-  const icons = Array.from(document.querySelectorAll('link[rel~="icon"], link[rel="apple-touch-icon"], link[rel="mask-icon"]'))
+  const icons = Array.from(document.querySelectorAll('link[rel~="icon"], link[rel="apple-touch-icon"], link[rel="apple-touch-icon-precomposed"], link[rel="mask-icon"]'))
     .slice(0, 8).map(link => ({ rel: link.getAttribute('rel'), url: link.href, sizes: link.getAttribute('sizes') }));
   const ogImage = document.querySelector('meta[property="og:image"], meta[name="og:image"]')?.content ?? null;
-  let jsonLdLogo = null;
-  const findLogo = value => {
-    if (!value || typeof value !== 'object' || jsonLdLogo) return;
-    if (Array.isArray(value)) { value.forEach(findLogo); return; }
-    const types = [].concat(value['@type'] ?? []);
-    if (value.logo && types.some(type => /Organization|Corporation|InsuranceAgency|LocalBusiness/i.test(type))) {
-      jsonLdLogo = typeof value.logo === 'string' ? value.logo : (value.logo.url ?? value.logo.contentUrl ?? null);
-      return;
-    }
-    Object.values(value).forEach(findLogo);
-  };
-  for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
-    try { findLogo(JSON.parse(script.textContent)); } catch { /* invalid JSON-LD: an SEO finding, not ours */ }
-  }
 
   const fontFaces = [];
   if (document.fonts) {
@@ -326,6 +358,6 @@ export async function collectDesignInPage({ scopePath = null, viewports = 2 }) {
     pageBackground, backgroundSamples, imageSamples: imageSamples.count, textColours, linkColours, borderColours, pairs,
     radii, shadows, spacings, buttons: buttonRecords.slice(0, 300), cards: cardRecords.slice(0, 200), typography, navigation,
     rootVariables, logoCandidates: logoCandidates.slice(0, 5), icons, ogImage: ogImage ? new URL(ogImage, location.href).href : null,
-    jsonLdLogo: jsonLdLogo ? new URL(jsonLdLogo, location.href).href : null, fontFaces,
+    jsonLdLogo, ogLogo, fontFaces,
   };
 }

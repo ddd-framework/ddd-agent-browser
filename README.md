@@ -43,7 +43,7 @@ application never renders or executes foreign content itself.
    Target convention: everything taken from one site goes to the folder `<web root>/<domain>` (`BrowserFileToStore::$targetFolder`;
    the web root is the setting `AI.Browser.downloads.rootFolder`, default `web`, e.g. `.agent/web` for a hidden system
    folder — the sink must then accept a folder segment with a leading dot)
-   under the renderer's file names (`design-tokens.json`, `logo.svg`, `logo-on-dark.svg`, `logo.png`, `logo-original.<ext>`,
+   under the renderer's file names (`design-tokens.json`, `logo.svg`, `logo-on-dark.svg`, `logo.png`, `logo-original.<ext>`, `logo.<ext>`,
    `stylesheet-NN-<name>.css`, `screenshot-viewport.png`, `screenshot-page.jpg`, `font-<name>`), side by side: the token
    file names the logo files.
 7. With ddd-agents: bind the skills by class in the host's `config/app/AI/skillPackages.php`, named by the constants
@@ -402,7 +402,8 @@ contract only grows: the renderer is deployed first, then the PHP release that r
       svgFile, onDarkFile, …}`, `customProperties {total, top[]}`, `source {url, title, fetchedAt, viewport}`.
     - `inspect` → `{element, styles, box, rules[], summary}` (main frame only).
     - `assets` (`kinds`: stylesheets, logo, screenshots, fonts) → `{files[{kind, name, mimeType, sourceUrl, size,
-      content (base64)}], skipped[], note}`. Names: `logo.svg` (sanitized), `logo-on-dark.svg`, `logo.png`, `logo-original.<ext>`,
+      content (base64)}], skipped[], note}`. Names: `logo.svg` (sanitized), `logo-on-dark.svg`, `logo.png`, `logo-original.<ext>`
+      (only a larger still rendition of the same logo), `logo.<ext>` (the declared logo when no logo element is on the page),
       `stylesheet-NN-<name>.css`, `screenshot-viewport.png`, `screenshot-page.jpg`, `font-<name>`. The host's file
       sink stores them under these names next to `design-tokens.json`; the type is read from the bytes (the
       `mimeType` is a hint), an SVG is only ever a stored file.

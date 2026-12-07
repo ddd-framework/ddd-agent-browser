@@ -6,6 +6,7 @@ import { collectDesignInPage } from './design-page.mjs';
 import { exportLogoInPage } from './logo-page.mjs';
 import { CssInspector, parseFontFaces } from './css.mjs';
 import { guardedFetch } from '../fetch.mjs';
+import { decideLogoOriginal, findDeclaredLogoCandidates, isUsableDeclaredLogo, readImageFacts } from './logo-select.mjs';
 import { CONSENT_STYLE_MARKER } from '../consent.mjs';
 
 export const ASSET_KINDS = ['stylesheets', 'logo', 'screenshots', 'fonts'];
@@ -105,17 +106,40 @@ export const exportAssets = async ({ page, cdp, mainFrameId, responseBody, kinds
       raw = await page.evaluate(collectDesignInPage, { scopePath: null, viewports: 1 });
       const logo = raw.logoCandidates?.[0] ?? null;
       if (!logo) {
-        skipped.push({ kind: 'logo', reason: 'NOT_FOUND' });
+        // no visible element qualifies: the picture the site declares as its logo, if it is a usable logo file
+        let declaredLogo = null;
+        for (const candidate of findDeclaredLogoCandidates(raw)) {
+          const fetched = await fetchBytes(candidate.url);
+          if (!fetched.body) continue;
+          const imageFacts = readImageFacts(fetched.body);
+          if (!isUsableDeclaredLogo(imageFacts, fetched.body.length)) continue;
+          declaredLogo = { ...candidate, bytes: fetched.body, imageFacts };
+          break;
+        }
+        if (declaredLogo) {
+          const isSvg = declaredLogo.imageFacts.format === 'svg';
+          const bytes = isSvg ? Buffer.from(sanitizeSvg(declaredLogo.bytes.toString('utf8')), 'utf8') : declaredLogo.bytes;
+          const extension = declaredLogo.imageFacts.format === 'jpeg' ? 'jpg' : declaredLogo.imageFacts.format;
+          add(file('logo', `logo.${extension}`, isSvg ? 'image/svg+xml' : `image/${declaredLogo.imageFacts.format}`, declaredLogo.url, bytes, {
+            declared: declaredLogo.source, note: `declared by the site (${declaredLogo.source}); no logo element found on the page`,
+            ...(isSvg ? { sanitized: true } : { width: declaredLogo.imageFacts.width, height: declaredLogo.imageFacts.height }),
+          }));
+        } else {
+          skipped.push({ kind: 'logo', reason: 'NOT_FOUND' });
+        }
       } else {
         // the logo as seen: drawing plus its surface (a wrapper's background and radius), PNG on a transparent canvas
         let rasterDataUrl = null;
+        let served = null;
         if (logo.type !== 'svg' && logo.url) {
           const fetched = await fetchBytes(logo.url);
           if (fetched.body) {
-            const isSvg = /svg/.test(fetched.mimeType ?? '') || /\.svg(\?|$)/i.test(logo.url);
+            const imageFacts = readImageFacts(fetched.body);
+            const isSvg = imageFacts.format === 'svg' || (imageFacts.format === null && (/svg/.test(fetched.mimeType ?? '') || /\.svg(\?|$)/i.test(logo.url)));
             const bytes = isSvg ? Buffer.from(sanitizeSvg(fetched.body.toString('utf8')), 'utf8') : fetched.body;
-            const extension = isSvg ? 'svg' : (fileName('x', logo.url, 'img').match(/\.([a-z0-9]{2,5})$/i)?.[1] ?? 'img').toLowerCase();
-            add(file('logo', isSvg ? 'logo.svg' : `logo-original.${extension}`, isSvg ? 'image/svg+xml' : fetched.mimeType, logo.url, bytes, isSvg ? { sanitized: true } : {}));
+            // an SVG file is the same logo as a vector: kept as logo.svg; a raster file is decided after the drawing
+            if (isSvg) add(file('logo', 'logo.svg', 'image/svg+xml', logo.url, bytes, { sanitized: true }));
+            else served = { bytes, imageFacts, mimeType: fetched.mimeType };
             if (bytes.length <= 5_000_000) rasterDataUrl = `data:${isSvg ? 'image/svg+xml' : (fetched.mimeType || 'image/png')};base64,${bytes.toString('base64')}`;
           } else {
             skipped.push({ kind: 'logo', sourceUrl: logo.url, reason: fetched.reason ?? 'FETCH_FAILED' });
@@ -131,6 +155,18 @@ export const exportAssets = async ({ page, cdp, mainFrameId, responseBody, kinds
           // the canvas could not draw it: the element as rendered, without the page background
           const picture = await page.locator(`css=${logo.path}`).first().screenshot({ type: 'png', omitBackground: true, timeout: 8000, animations: 'disabled' }).catch(() => null);
           if (picture) add(file('logo', 'logo.png', 'image/png', pageUrl, picture, { rendered: true, transparent: false, note: exported.pngError ?? exported.error ?? null }));
+        }
+        // the served file beside logo.png only when it is clearly the same logo, larger: logo.png was drawn from these
+        // bytes, they are a still picture, wider than logo.png and of the same aspect ratio
+        if (served) {
+          const decision = decideLogoOriginal({
+            imageFacts: served.imageFacts, byteLength: served.bytes.length, drawnFromBytes: Boolean(exported.png) && !exported.svg,
+            renderedWidth: exported.logoWidth ?? null, renderedHeight: exported.logoHeight ?? null, scale: 2,
+          });
+          if (decision.keep) {
+            const extension = served.imageFacts.format === 'jpeg' ? 'jpg' : served.imageFacts.format;
+            add(file('logo', `logo-original.${extension}`, `image/${served.imageFacts.format}`, logo.url, served.bytes, { width: served.imageFacts.width, height: served.imageFacts.height, note: 'the logo as served, larger than logo.png' }));
+          }
         }
       }
     }

@@ -78,7 +78,7 @@ it). Classes and tables keep the `Browser` prefix.
 | any other reason | `BrowserAgentAnswersService::buildRefusalText()` has one sentence per reason |
 
 Refs: `e12` or `f3e12` (`BrowserRendererContract::REF_PATTERN`). Files of a site go to `<web root>/<domain>` (web root `AI.Browser.downloads.rootFolder`, default `web`; `.agent/web` for a hidden system folder: [references/web-downloads.md](references/web-downloads.md) › Where the files land) under the
-renderer's names (design-tokens.json next to logo.svg / logo.png). PHP waits 65 s per action; tool ceilings 80 / 140 s.
+renderer's names (design-tokens.json next to logo.svg / logo.png; `logo-original.<ext>` only as a larger still rendition of the same logo, never a generic icon or animated GIF: renderer/README.md › `assets`). PHP waits 65 s per action; tool ceilings 80 / 140 s.
 
 ## Host checklist
 

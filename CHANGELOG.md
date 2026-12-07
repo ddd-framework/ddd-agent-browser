@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- fix(assets): `browserExportAssets` (`kinds: logo`) and the `logo` part of a download no longer save a generic icon
+  as a second logo. Before, the renderer saved the served file of its top logo candidate as `logo-original.<ext>`
+  unconditionally, whatever it was, and the candidate's score counted the words of its link and wrapper as fully as its
+  own: an animated `icon-ai.gif` in the same brand link as the logo, or a wrapper with such a background, scored like
+  the logo. Now (renderer, `lib/analysis/design-page.mjs`, `assets.mjs`, new `logo-select.mjs`): the element's own
+  `alt` / `class` / `id` / `aria-label` / file name naming a logo or brand count most, its link or wrapper less; the
+  picture the site declares (schema.org Organization logo, `og:logo`) gains; a generic icon (`icon-*` without a logo
+  word) and a GIF lose; a wrapper whose background holds images of its own yields to them. `logo-original.<ext>` is
+  kept only when it is clearly the same logo larger: `logo.png` was drawn from exactly these bytes, a still picture
+  (no animated GIF, PNG or WebP), at most 2 MB, wider than `logo.png`, same aspect ratio. A page without a logo element
+  gets the declared logo (schema.org, `og:logo`, the largest `apple-touch-icon`) as `logo.<ext>` with `declared`.
+  Design tokens name `logo.declaredAs` and `ogLogo`. Needs the renderer image of this release. — renderer/README.md ›
+  `assets`, README › "Renderer contract" names, `BrowserFileSink` docblock, `references/web-downloads.md` › "Where the
+  files land", SKILL.md.
+
 ## 0.9.2
 
 - fix(downloads): the download tools name the exact saved paths, so the model no longer builds one from the address (a

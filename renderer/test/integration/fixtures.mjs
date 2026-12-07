@@ -4,6 +4,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { LOGO_PAGES } from '../fixtures/logo-pictures.mjs';
 
 /** The download sites of test/fixtures/build-download-sites.py, one folder per host name. */
 export const DOWNLOAD_SITE_FOLDERS = { 'shop.test': 'shop', 'kettenwerk.test': 'sponsor-a', 'sonnenrad.test': 'sponsor-b', 'pedalpost.test': 'sponsor-c' };
@@ -92,6 +93,7 @@ const LOGO_SVG = '<svg width="140" height="32" viewBox="0 0 140 32" aria-label="
  */
 const pages = ({ port, privateHost }) => ({
   'fixtures.test': {
+    ...LOGO_PAGES,
     '/': () => html({
       title: 'Fixture Start',
       body: `<header><a href="/">Start</a><nav aria-label="Haupt"><a href="/design">Design</a><a href="/form">Formular</a><a href="/impressum">Impressum</a></nav></header>

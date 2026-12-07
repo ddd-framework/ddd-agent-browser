@@ -141,7 +141,7 @@ stalls.
 |---|---|
 | `<web root>/<domain>/pages/<slug>/` | `manifest.json` (page facts, every file with role, type from the bytes, size, source URL, alt text), `page.md`, `page.html`, `source.html`, `screenshot-page-NN.jpg` in 2,000 px parts |
 | `<web root>/<domain>/assets/` | pictures and other files, once per site (`<name>-<sha8>.<ext>`) |
-| `<web root>/<domain>/` | the logo files (`logo.svg`, `logo-on-dark.svg`, `logo.png`, `logo-original.<ext>`), `site.json` for a site |
+| `<web root>/<domain>/` | the logo files (`logo.svg`, `logo-on-dark.svg`, `logo.png`, `logo-original.<ext>` only for a larger still rendition, `logo.<ext>` for a declared logo), `site.json` for a site |
 | `<web root>/<domain>/files/` | `saveWebFile` without `folder` |
 | `<folder>/` | `saveWebSite` / `saveWebFile` with `folder`: the folder takes the place of `<web root>/<domain>` |
 
