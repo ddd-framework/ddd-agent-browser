@@ -302,7 +302,15 @@ class AgentWebDownloadsMCPPackage extends AgentWebSavesMCPPackage
                 throw new BadRequestException($resumeRefusal);
             }
             if ($browserDownloadsService->resumeJob($browserDownload)) {
-                $agentBackgroundJob = $this->getBrowserDownloadBackgroundJobsService()->startBackgroundJobOfResumedDownload($browserDownload, $callProvenance);
+                // nothing left to do (every file stored or failed): it ends now, never a background job without work
+                $finishedDownload = $browserDownloadsService->finishJobWithoutOpenWork($browserDownload);
+                if ($finishedDownload !== null) {
+                    $browserDownload = $finishedDownload;
+                } else {
+                    $agentBackgroundJob = $this->getBrowserDownloadBackgroundJobsService()->startBackgroundJobOfResumedDownload($browserDownload, $callProvenance);
+                    // the state as stored: a worker run (a synchronous transport, a fast worker) may have ended it meanwhile
+                    $browserDownload = $browserDownloadsService->findWithoutRights((int)$browserDownload->id) ?? $browserDownload;
+                }
             }
         } elseif ($action !== null && $action !== '') {
             throw new BadRequestException('`action` is `stop` or `resume`; leave it out for the state.');

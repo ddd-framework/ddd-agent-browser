@@ -400,6 +400,32 @@ class BrowserDownloadsService extends EntitiesService
     }
 
     /**
+     * Whether a job has work left: a page still to capture or to finish (PENDING, CAPTURED), or a file still to fetch
+     * or to store (PENDING, TRANSFERRING). A job whose files are all stored, failed or held back by the drive has none.
+     */
+    public function hasOpenWork(BrowserDownload $browserDownload): bool
+    {
+        $browserDownloadId = (int)$browserDownload->id;
+        return $this->getBrowserDownloadPagesService()->countPages($browserDownloadId, [BrowserDownloadPage::STATE_PENDING, BrowserDownloadPage::STATE_CAPTURED]) > 0
+            || $this->getBrowserDownloadFilesService()->findOpenFiles($browserDownloadId, null, 1)->count() > 0;
+    }
+
+    /**
+     * A resumed (RUNNING) job with no work left ends at once instead of running on as a background job that has
+     * nothing to do: DONE, its failed pages and files named with their reasons in the answer and the report. Answers
+     * the ended job, or null when work is left (or the job is no longer running).
+     */
+    public function finishJobWithoutOpenWork(BrowserDownload $browserDownload): ?BrowserDownload
+    {
+        if (!$browserDownload->isRunning() || $this->hasOpenWork($browserDownload)) {
+            return null;
+        }
+        $this->refreshScanStates($browserDownload);
+        $browserDownload = $this->refreshCounters($browserDownload);
+        return $this->finishJob($browserDownload, BrowserDownload::STATE_DONE, null);
+    }
+
+    /**
      * Ends the running job: state, end time, the renderer session closed, the site list. A job that is no longer running
      * (a stop or a stall mark came first) keeps its state: the stored row is answered and nothing else happens.
      */
@@ -575,6 +601,10 @@ class BrowserDownloadsService extends EntitiesService
         }
         if (!$this->resumeJob($browserDownload)) {
             throw new ConflictException('Only a stopped or stalled download job can be resumed.');
+        }
+        $finishedDownload = $this->finishJobWithoutOpenWork($browserDownload);
+        if ($finishedDownload !== null) {
+            return $finishedDownload;
         }
         if ($this->hasBackgroundJobs() && $browserDownload->conversationId !== null) {
             $refusalText = $this->getBrowserDownloadBackgroundJobsService()->startBackgroundJobOfConversation($browserDownload);

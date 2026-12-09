@@ -7,6 +7,7 @@ Short names are relative to `DDD\Domain\AI\{Entities,Services,Repo}\Browser\…`
 - [Tools and skill](#tools-and-skill)
 - [Job model](#job-model)
 - [Background jobs of ddd-agents](#background-jobs-of-ddd-agents)
+- [Referer of a saved file](#referer-of-a-saved-file)
 - [Where the files land](#where-the-files-land)
 - [The file sink contract](#the-file-sink-contract)
 - [Worker, transport and retries](#worker-transport-and-retries)
@@ -22,13 +23,13 @@ Short names are relative to `DDD\Domain\AI\{Entities,Services,Repo}\Browser\…`
 |---|---|
 | `saveWebPage` | one page or several (`url` / `urls`), or without an address the page open in the browser session as it is now (after clicks); `parts` (`AgentWebDownloadsMCPPackage::PARTS`: text, html, images, screenshots, logo, stylesheets, fonts, media, all), `images` content / all, `device` desktop / mobile |
 | `saveWebSite` | a whole site as a job: from the start page every page of the same host (www. is the same host) reached by links, breadth first, each address once; a page whose text equals a saved one is not followed. `maxPages` (≥ 1), `maxDepth` (≥ 0), `pathPrefix` (normalised to a leading `/`), `folder` (a folder of the own drive the operator named; replaces `<web root>/<domain>`) |
-| `saveWebFile` | files by address (`url` / `urls`) or a link's `ref` of the session's newest snapshot (`BrowserAgentSessionsService::findLinkUrlOfRef()`; runs like following the link, no operator question), any size: streamed, continued at its offset after an interruption; type read from the bytes, nothing is run |
+| `saveWebFile` | files by address (`url` / `urls`) or a link's `ref` of the session's newest snapshot (`BrowserAgentSessionsService::findLinkUrlOfRef()`; runs like following the link, no operator question), any size: streamed, continued at its offset after an interruption; type read from the bytes, nothing is run; an address the browser session's page showed or linked is fetched with that page as Referer ([Referer of a saved file](#referer-of-a-saved-file)) |
 | `browserSavePageSnapshot` | the session's page as one folder (`<web root>/<domain>/snapshots/<slug>-<YYYYmmdd-HHMMSS>` or below `folder`): the renderer's `index.html`, screenshot, `css/`, `img/`, … and its `manifest.json`; `maxMegabytes` asks for less than the store; what did not fit is listed (`cap`, `notBuffered`). Job kind `SNAPSHOT`. Package `agent.web.downloads.snapshot`, feature `pageSnapshot` |
 | `browserListAssets` | the session page's assets with ids (`a3`), kind, region, pixel size, type, bytes, alt, ref, address; `kinds`, `cursor`, `limit` (≤ 200). READ. Package `agent.web.downloads.assets`, feature `assetList` |
 | `browserSaveAssets` | `ids` (≤ 20) or one `ref`, `form` source / svg / png, `folder` (default `<web root>/<domain>/assets`). Job kind `ASSETS`; refusals (`NOT_BUFFERED`, `NO_SVG`, …) as failed rows with the reason |
 | `browserFindLogo` | without `candidate`: the top 5 with confidence and the decision; stores only `logo-candidates.png` and shows it as an `ImageGallery` (one tile, `selection: none`, name `logo`) when the sink named a reference; never a saved logo. `candidate` 1–5 saves that candidate's files into `<web root>/<domain>`. Package `agent.web.downloads.logo`, feature `logoCandidates` |
 | `browserClick` `download: true` | a stored click download goes into `<web root>/<domain>/files` (or `folder`) as an `ASSETS` job; a refused one is named with the renderer's reason (`CLICK_DOWNLOADS_OFF` adds the platform note to use `saveWebFile`); the renderer waits for a download a waiting page starts later and saves a PDF the click opened in the viewer (`BrowserSessionRequest::$expectDownload`); nothing within the wait: "No download started yet …" with the file's address when the page names one, for `saveWebFile` |
-| `getWebDownload` | the state of a job of this conversation (`download`: `dl-…`; left out: the newest job, `BrowserDownloadsService::findNewestJobOfConversation()`); `action` `stop` (what is stored stays; its background job CANCELLED, no notification) or `resume` (a stopped or stalled job; a new background job; refused for a job saved from the browser session whose session has ended or shows another page: `BrowserDownloadsService::findResumeRefusal()`, `SESSION_ENDED_RESUME_REFUSAL`, save the page again) |
+| `getWebDownload` | the state of a job of this conversation (`download`: `dl-…`; left out: the newest job, `BrowserDownloadsService::findNewestJobOfConversation()`); `action` `stop` (what is stored stays; its background job CANCELLED, no notification) or `resume` (a stopped or stalled job; a new background job, unless nothing is left: then it ends DONE at once, `BrowserDownloadsService::finishJobWithoutOpenWork()`; the answer reads the stored row after the start; refused for a job saved from the browser session whose session has ended or shows another page: `BrowserDownloadsService::findResumeRefusal()`, `SESSION_ENDED_RESUME_REFUSAL`, save the page again) |
 
 - Package `Presentation\Mcp\Client\Browser\AgentWebDownloadsMCPPackage`, package id `agent.web.downloads`, right
   `BrowserAccountRights::USE_BROWSER`. `isAvailable()` needs the browser package available, a file sink
@@ -111,7 +112,7 @@ the lifecycle towards the conversation and the one end notification are ddd-agen
 | Moment | Code | ddd-agents |
 |---|---|---|
 | work left after the tool's window | `BrowserDownloadBackgroundJobsService::detachDownloadIntoBackgroundJob()` | `decideAdmission(…, 'browser.download', detachesRunningCall: true)`, `startJob()`, then `queueJob()` |
-| refused (a sub-agent, a synchronous drive, no stored conversation, too many jobs) | the download STOPPED, reason `not moved to the background: …` | no job, no worker run |
+| refused (a sub-agent, a synchronous drive, no stored conversation, too many jobs) | the download STOPPED, reason `not moved to the background: [<REFUSAL_REASON>] …`; the result states the fact of that reason (`REFUSAL_FACTS`) | no job, no worker run |
 | the turn stopped inside the window | the download STOPPED, `AgentRunClaimLostException` goes on | – |
 | `getWebDownload resume` | `startBackgroundJobOfResumedDownload()` | `startJob()` |
 | the admin's resume, a job from before the move | `startBackgroundJobOfConversation()` | `startJobOfConversation()`; refused: 409, the download STOPPED |
@@ -143,6 +144,26 @@ conversation and never a background job it is reported once
 FAILED at once; if that start fails the row stays RUNNING for the next pass); without a conversation, with a deleted
 one or after a reported background job it turns STALLED without a report. Without ddd-agents the same pass marks
 stalls.
+
+## Referer of a saved file
+
+Sites refuse a file without the Referer of their own page (hotlink protection: HTTP 403). `saveWebFile` sends the
+browser session's page as Referer for an address that page showed or linked
+(`BrowserAgentSessionsService::findRefererPageUrlOfShownUrl()`): the link of a `ref`, an address on the page's own
+host, or one a result of the session's tools (names starting with
+`BrowserAgentSessionsService::BROWSER_SESSION_TOOL_NAME_PREFIX`, `browser…`) showed in full
+(`BrowserOriginRulesService::isUrlShownInOneOfTexts()`). The job keeps it in its parameters
+(`BrowserDownloadParameters::$refererPageUrl`, `BrowserDownloadParameters::$refererSourceUrls`,
+`BrowserDownloadParameters::findRefererPageUrlOfSourceUrl()`); every worker slice passes it to
+`BrowserRendererService::fetchToFile()` (a page's files keep their page's `finalUrl`). Another site's address that no
+session result showed gets none; a job stored before 0.10.3 sends none.
+
+The decision on the form: PHP sends the page's full address without its fragment (`http(s)` only), and the renderer
+sends it as Chrome itself would under its default policy `strict-origin-when-cross-origin`: the full address (path and
+query, no fragment) to the page's own origin, only the origin (`https://www.example.com/`) to another host, none from
+https to http. A hotlink check that lets a real visitor through lets the fetch through, and no more of the session's
+address leaves than Chrome would let leave (renderer/README.md › Click downloads › Referer of fetched files). Never
+cookies. The renderer's click-navigated file and its own picture fetches follow the same rule.
 
 ## Where the files land
 
@@ -245,10 +266,18 @@ with a result, so its texts that say what to do go into the platform note:
   reason names the job by its label). The end notification and the activity lines of ddd-agents still show the job as
   `#12 «label»` (ddd-agents' format); the label holds `dl-N`. A string passed there (the sentence itself, as callers did before 0.9.2) is never quoted: it
   counts as a job without id (`RUNNING_SENTENCE`).
-- A refused background job: the reason stored on the download stays `REFUSAL_REASON_PREFIX` + ddd-agents' refusal text
-  (`buildRefusalReason()`; the admin screens show it whole). The result's `Reason:` and the end report's marked reason
-  state the fact `BrowserDownloadBackgroundJobsService::REFUSED_REASON` (`buildFactualReason()`); the refusal text goes
-  into the platform note (`findRefusalTextOfReason()`). Other reasons are facts already and stay as they are.
+- A refused background job: the reason stored on the download is `REFUSAL_REASON_PREFIX`, ddd-agents' refusal reason
+  in brackets and its refusal text (`not moved to the background: [SYNCHRONOUS_DRIVE] Not detached: …`;
+  `buildRefusalReason()`, `BrowserDownloadBackgroundJobsService::findRefusalCodeOfReason()`,
+  `BrowserDownloadBackgroundJobsService::REFUSAL_CODE_PATTERN`; the admin screens show it whole). The
+  result's `Reason:` and the end report's marked reason state the fact of that reason
+  (`BrowserDownloadBackgroundJobsService::REFUSAL_FACTS`, `buildFactualReason()`), one per
+  `AgentBackgroundJobAdmission::REFUSAL_REASONS`: `SYNCHRONOUS_DRIVE` "background jobs are not available in this
+  conversation (it runs without a background worker, e.g. a console chat)", `DELEGATION_CHILD`, `NO_STORED_CONVERSATION`,
+  `SCHEDULE_RUN`, `OWNER_TURN_JOBS`, `TOO_MANY_JOBS`, `PROVIDER_MISSING`; a reason stored before 0.10.3 (no bracket) or
+  one ddd-agents adds later states `REFUSED_REASON` ("ddd-agents refused the background job"). The refusal text goes
+  into the platform note (`findRefusalTextOfReason()`, without the bracket). Other reasons are facts already and stay
+  as they are.
 
 ## The file sink contract
 
@@ -375,6 +404,9 @@ mounts the two routes and adds them to its navigation and route classification (
 | `saveWebPage` / `saveWebSite` not offered | the file sink, the renderer's `features` (`pageCapture`), `useBrowser`, the skill binding |
 | a job stays RUNNING, answers name only the job id | the `agent_browser_downloads` consumer; worker log "Download job N: one slice"; its background job (`app:db:read 'SELECT id, state, checkCount, lastCheckedAt FROM AgentBackgroundJobs WHERE kind = ''browser.download'' AND reference = ''<id>'''`) and the `ai_background_jobs` worker |
 | a job is STALLED | the worker was killed or did not run for `stallTimeoutSeconds`: `getWebDownload` `resume` or the admin resume |
+| `saveWebFile` STOPPED "not moved to the background: background jobs are not available in this conversation" | ddd-agents refused the detach with `SYNCHRONOUS_DRIVE`: the turn runs without a run claim of a worker (a synchronous console chat such as `app:ai-agent:chat`). Run the conversation through the agent's workers, or resume it there; the stored reason names the code in brackets |
+| `resume` of a job whose files all failed or are stored | ends at once DONE (`BrowserDownloadsService::finishJobWithoutOpenWork()`, `BrowserDownloadsService::hasOpenWork()`: no PENDING / CAPTURED page, no PENDING / TRANSFERRING file), its failures named; no background job is started for it (also the admin resume). Before 0.10.3 it ran on as "running · files 1 of 1, 1 failed" |
+| a site answers 403 to `saveWebFile` of a file its page linked | hotlink protection: the address must be one the session's page showed or linked (a ref, its own host, a session result showing it in full) to be sent with the page as Referer ([Referer of a saved file](#referer-of-a-saved-file)); a renderer before 0.10.3 sends the page's full address to every host |
 | a job is STOPPED with `not moved to the background: …` | ddd-agents refused the detach (a sub-agent, a synchronous drive, too many jobs): resume it from the root conversation |
 | a job is STOPPED after the time limit of its background job | the run section reached `AI.backgroundJobs.maxRunSeconds`: `resume` continues with a new background job |
 | a RUNNING job without a worker chain never moves | the daily purge marks it STALLED after `stallTimeoutSeconds` (`markStalledJobsWithoutWorker()`); then `resume` |

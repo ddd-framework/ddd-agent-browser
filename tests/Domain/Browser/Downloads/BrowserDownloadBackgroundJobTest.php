@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DDD\Tests\Browser\Domain\Browser\Downloads;
 
 use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownload;
+use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadFile;
 use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadParameters;
 use DDD\Domain\AI\Entities\Browser\Files\BrowserFileSinkContext;
 use DDD\Domain\AI\Entities\Conversations\Agent\AgentToolCallProvenance;
@@ -97,12 +98,12 @@ class BrowserDownloadBackgroundJobTest extends TestCase
 
         self::assertNull($agentBackgroundJob);
         self::assertSame(BrowserDownload::STATE_STOPPED, $browserDownload->state);
-        self::assertSame('not moved to the background: A sub-agent does not move work to the background', $browserDownload->reason);
+        self::assertSame('not moved to the background: [DELEGATION_CHILD] A sub-agent does not move work to the background', $browserDownload->reason, 'the stored reason names the refusal reason of ddd-agents');
         self::assertSame([], $this->wiredBrowserDownloadsService->queuedWaitSeconds, 'no worker run');
         self::assertSame([], $this->recordingAgentBackgroundJobsService->startedJobs);
         $answersService = new WiredBrowserDownloadAnswersService($this->wiredBrowserDownloadsService);
         $answer = $answersService->buildSiteAnswer($browserDownload);
-        self::assertStringContainsString('Reason: ' . BrowserDownloadBackgroundJobsService::REFUSED_REASON, $answer, 'the result states the fact');
+        self::assertStringContainsString('Reason: ' . BrowserDownloadBackgroundJobsService::REFUSAL_FACTS[AgentBackgroundJobAdmission::REFUSAL_REASON_DELEGATION_CHILD], $answer, 'the result states the fact of its reason');
         self::assertStringContainsString(BrowserDownloadReportsService::RESUME_SENTENCE, $answer, 'the answer says it is resumable');
         self::assertStringNotContainsString('runs on in the background', $answer);
         self::assertStringNotContainsString('A sub-agent does not move work', $answer, 'the refusal text of ddd-agents stays out of the result');
@@ -124,7 +125,7 @@ class BrowserDownloadBackgroundJobTest extends TestCase
         $progressAnswer = $answersService->buildProgressAnswer($browserDownload);
         $reportText = (new WiredBrowserDownloadReportsService($this->wiredBrowserDownloadsService))->buildReportText($browserDownload);
         foreach ([$progressAnswer, $reportText] as $screenedText) {
-            self::assertStringContainsString(BrowserDownloadBackgroundJobsService::REFUSED_REASON, $screenedText);
+            self::assertStringContainsString(BrowserDownloadBackgroundJobsService::REFUSAL_FACTS[AgentBackgroundJobAdmission::REFUSAL_REASON_TOO_MANY_JOBS], $screenedText);
             self::assertStringNotContainsString('Wait for one to end', $screenedText);
             self::assertStringNotContainsString('stop_background_job', $screenedText);
         }
@@ -137,6 +138,86 @@ class BrowserDownloadBackgroundJobTest extends TestCase
         self::assertNull(BrowserDownloadBackgroundJobsService::findRefusalTextOfReason(BrowserDownloadBackgroundJobsService::REFUSED_REASON));
         self::assertSame(BrowserDownloadsService::STOPPED_BY_OPERATOR_REASON, BrowserDownloadBackgroundJobsService::buildFactualReason(BrowserDownloadsService::STOPPED_BY_OPERATOR_REASON));
         self::assertNull(BrowserDownloadBackgroundJobsService::buildFactualReason(null));
+    }
+
+    /**
+     * A console chat (`app:ai-agent:chat`) runs without a background worker: ddd-agents refuses the detach with
+     * SYNCHRONOUS_DRIVE. The result says exactly that background jobs are not available in this conversation, never
+     * "another background job"; every refusal reason of ddd-agents has its own fact, an unknown one the general fact.
+     */
+    public function testARefusalOfAConsoleChatSaysThatBackgroundJobsAreNotAvailableInThisConversation(): void
+    {
+        $refusalText = 'Not detached: this conversation runs without a background worker, so the call is waited for in the foreground.';
+        $this->recordingAgentBackgroundJobsService->agentBackgroundJobAdmission = AgentBackgroundJobAdmission::refused(AgentBackgroundJobAdmission::REFUSAL_REASON_SYNCHRONOUS_DRIVE, $refusalText);
+        $browserDownload = $this->createFileJob();
+
+        self::assertNull($this->wiredBrowserDownloadsService->wiredBrowserDownloadBackgroundJobsService->detachDownloadIntoBackgroundJob($browserDownload, $this->buildProvenance()));
+
+        self::assertSame(BrowserDownload::STATE_STOPPED, $browserDownload->state);
+        self::assertSame(AgentBackgroundJobAdmission::REFUSAL_REASON_SYNCHRONOUS_DRIVE, BrowserDownloadBackgroundJobsService::findRefusalCodeOfReason($browserDownload->reason));
+        self::assertSame($refusalText, BrowserDownloadBackgroundJobsService::findRefusalTextOfReason($browserDownload->reason), 'the code is no part of the refusal text');
+        $answersService = new WiredBrowserDownloadAnswersService($this->wiredBrowserDownloadsService);
+        $answer = $answersService->buildFilesAnswer($browserDownload);
+        self::assertStringContainsString('Reason: not moved to the background: background jobs are not available in this conversation', $answer);
+        self::assertStringNotContainsString('another background job', $answer);
+        self::assertStringNotContainsString('[SYNCHRONOUS_DRIVE]', $answer, 'the code stays out of the result');
+        self::assertContains($refusalText, $answersService->buildGuidanceLines($browserDownload));
+
+        foreach (AgentBackgroundJobAdmission::REFUSAL_REASONS as $refusalReason) {
+            $fact = BrowserDownloadBackgroundJobsService::buildFactualReason(BrowserDownloadBackgroundJobsService::buildRefusalReason('Some text.', $refusalReason));
+            self::assertSame(BrowserDownloadBackgroundJobsService::REFUSAL_FACTS[$refusalReason] ?? null, $fact, $refusalReason . ' has its own fact');
+            self::assertStringNotContainsString('another background job', (string)$fact);
+        }
+        self::assertSame(BrowserDownloadBackgroundJobsService::REFUSED_REASON, BrowserDownloadBackgroundJobsService::buildFactualReason('not moved to the background: Wait for one to end'), 'a reason stored before 0.10.3 (no code)');
+        self::assertNull(BrowserDownloadBackgroundJobsService::findRefusalCodeOfReason('not moved to the background: Wait for one to end'));
+    }
+
+    /**
+     * A stopped download whose only file failed (the drive's largest file) has nothing left: `resume` ends it DONE at
+     * once with the failed file named, never a background job "running · files 1 of 1, 1 failed" that has no work.
+     */
+    public function testAResumedDownloadWhoseOnlyFileFailedEndsDoneInsteadOfRunningOn(): void
+    {
+        $browserDownload = $this->createFileJob();
+        $failedFile = $this->wiredBrowserDownloadsService->rows->files[array_key_first($this->wiredBrowserDownloadsService->rows->files)];
+        $failedFile->state = BrowserDownloadFile::STATE_FAILED;
+        $failedFile->reason = 'drive max 50 MB';
+        $this->wiredBrowserDownloadsService->stopJob($browserDownload, 'not moved to the background: [SYNCHRONOUS_DRIVE] Not detached');
+        self::assertTrue($this->wiredBrowserDownloadsService->resumeJob($browserDownload));
+        self::assertFalse($this->wiredBrowserDownloadsService->hasOpenWork($browserDownload));
+
+        $finishedDownload = $this->wiredBrowserDownloadsService->finishJobWithoutOpenWork($browserDownload);
+
+        self::assertNotNull($finishedDownload);
+        self::assertSame(BrowserDownload::STATE_DONE, $finishedDownload->state);
+        self::assertSame(BrowserDownload::STATE_DONE, $this->wiredBrowserDownloadsService->loadCopyOfRow((int)$browserDownload->id)->state, 'the stored row ended');
+        self::assertSame([], $this->recordingAgentBackgroundJobsService->startedJobs, 'no background job without work');
+        self::assertSame([], $this->wiredBrowserDownloadsService->queuedWaitSeconds, 'no worker run');
+        $answer = (new WiredBrowserDownloadAnswersService($this->wiredBrowserDownloadsService))->buildProgressAnswer($finishedDownload);
+        self::assertStringContainsString(': done.', $answer);
+        self::assertStringContainsString('1 failed', $answer);
+        self::assertStringContainsString('drive max 50 MB', $answer, 'the failed file is named with its reason');
+        self::assertStringNotContainsString('runs on in the background', $answer);
+        self::assertStringNotContainsString(BrowserDownloadAnswersService::RUNNING_SENTENCE, $answer);
+
+        // the admin's resume of the same kind of job ends it as well, without a background job
+        $secondDownload = $this->createFileJob();
+        foreach ($this->wiredBrowserDownloadsService->rows->files as $browserDownloadFile) {
+            if ((int)$browserDownloadFile->browserDownloadId === (int)$secondDownload->id) {
+                $browserDownloadFile->state = BrowserDownloadFile::STATE_FAILED;
+            }
+        }
+        $this->wiredBrowserDownloadsService->stopJob($secondDownload);
+        $resumedDownload = (new WiredBrowserDownloadsAdminService($this->wiredBrowserDownloadsService))->resumeDownload($secondDownload);
+        self::assertSame(BrowserDownload::STATE_DONE, $resumedDownload->state);
+        self::assertSame([], $this->recordingAgentBackgroundJobsService->startedJobs);
+
+        // work left: the resume does not end it
+        $thirdDownload = $this->createFileJob();
+        $this->wiredBrowserDownloadsService->stopJob($thirdDownload);
+        self::assertTrue($this->wiredBrowserDownloadsService->resumeJob($thirdDownload));
+        self::assertNull($this->wiredBrowserDownloadsService->finishJobWithoutOpenWork($thirdDownload));
+        self::assertSame(BrowserDownload::STATE_RUNNING, $thirdDownload->state);
     }
 
     public function testAStopOfTheTurnInTheWindowStopsTheDownloadAndTheExceptionGoesOn(): void
@@ -389,7 +470,7 @@ class BrowserDownloadBackgroundJobTest extends TestCase
         }
 
         self::assertSame(BrowserDownload::STATE_STOPPED, $browserDownload->state);
-        self::assertSame('not moved to the background: 8 background jobs already run', $browserDownload->reason);
+        self::assertSame('not moved to the background: [TOO_MANY_JOBS] 8 background jobs already run', $browserDownload->reason);
         self::assertSame([], $this->wiredBrowserDownloadsService->queuedWaitSeconds);
     }
 

@@ -8,6 +8,7 @@ use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownload;
 use DDD\Domain\AI\Entities\Conversations\AIConversation;
 use DDD\Domain\AI\Entities\Conversations\Agent\AgentToolCallProvenance;
 use DDD\Domain\AI\Entities\Conversations\BackgroundJobs\AgentBackgroundJob;
+use DDD\Domain\AI\Entities\Conversations\BackgroundJobs\AgentBackgroundJobAdmission;
 use DDD\Domain\AI\Entities\Conversations\BackgroundJobs\AgentBackgroundJobStart;
 use DDD\Domain\AI\Exceptions\Conversations\AgentBackgroundJobRefusedException;
 use DDD\Domain\AI\Exceptions\Conversations\AgentRunClaimLostException;
@@ -53,8 +54,28 @@ class BrowserDownloadBackgroundJobsService extends Service
     /** @var string The start of the reason a refused background job leaves on the download, before the refusal text of ddd-agents */
     public const string REFUSAL_REASON_PREFIX = 'not moved to the background: ';
 
-    /** @var string The fact a result states for a refused background job (the refusal text itself goes into the platform note) */
-    public const string REFUSED_REASON = 'not moved to the background (the conversation refused another background job)';
+    /**
+     * @var string The fact a result states for a refused background job whose refusal reason is unknown (a row stored
+     *      before 0.10.3, a reason ddd-agents added later); a known reason states its own fact ({@see REFUSAL_FACTS})
+     */
+    public const string REFUSED_REASON = 'not moved to the background (ddd-agents refused the background job)';
+
+    /**
+     * @var string[] The fact a result states per refusal reason of ddd-agents (`AgentBackgroundJobAdmission::REFUSAL_REASON_*`),
+     *      keyed by the reason; the refusal text itself (what to do) goes into the platform note
+     */
+    public const array REFUSAL_FACTS = [
+        AgentBackgroundJobAdmission::REFUSAL_REASON_SYNCHRONOUS_DRIVE => 'not moved to the background: background jobs are not available in this conversation (it runs without a background worker, e.g. a console chat)',
+        AgentBackgroundJobAdmission::REFUSAL_REASON_DELEGATION_CHILD => 'not moved to the background: a sub-agent cannot move a running call to the background',
+        AgentBackgroundJobAdmission::REFUSAL_REASON_NO_STORED_CONVERSATION => 'not moved to the background: the call belongs to no stored conversation',
+        AgentBackgroundJobAdmission::REFUSAL_REASON_SCHEDULE_RUN => 'not moved to the background: this scheduled run has started as many background jobs as it may',
+        AgentBackgroundJobAdmission::REFUSAL_REASON_OWNER_TURN_JOBS => 'not moved to the background: the conversation has started as many background jobs as it may since the owner\'s last message',
+        AgentBackgroundJobAdmission::REFUSAL_REASON_TOO_MANY_JOBS => 'not moved to the background: too many background jobs of this conversation have not ended and been reported yet',
+        AgentBackgroundJobAdmission::REFUSAL_REASON_PROVIDER_MISSING => 'not moved to the background: background downloads are not installed here',
+    ];
+
+    /** @var string The pattern of the refusal reason a stored reason carries after {@see REFUSAL_REASON_PREFIX} (`[SYNCHRONOUS_DRIVE] `) */
+    public const string REFUSAL_CODE_PATTERN = '/^\[([A-Z_]{1,64})\]\s*/';
 
     /**
      * The tool's detach window ended and work is left: the download becomes a background job of the conversation and
@@ -68,7 +89,10 @@ class BrowserDownloadBackgroundJobsService extends Service
         $agentBackgroundJobsService = $this->getAgentBackgroundJobsService();
         $agentBackgroundJobAdmission = $agentBackgroundJobsService->decideAdmission($agentToolCallProvenance, BrowserDownloadBackgroundJobProviderService::KIND, true);
         if (!$agentBackgroundJobAdmission->isAdmitted) {
-            $this->getBrowserDownloadsService()->stopJob($browserDownload, static::buildRefusalReason((string)($agentBackgroundJobAdmission->refusalText ?? $agentBackgroundJobAdmission->refusalReason)));
+            $this->getBrowserDownloadsService()->stopJob($browserDownload, static::buildRefusalReason(
+                (string)($agentBackgroundJobAdmission->refusalText ?? $agentBackgroundJobAdmission->refusalReason),
+                $agentBackgroundJobAdmission->refusalReason
+            ));
             return null;
         }
         return $this->startBackgroundJobOfToolCall($browserDownload, $agentToolCallProvenance);
@@ -101,7 +125,7 @@ class BrowserDownloadBackgroundJobsService extends Service
             $this->getAgentBackgroundJobsService()->startJobOfConversation($rootConversation, $this->buildBackgroundJobStart($browserDownload));
             return null;
         } catch (AgentBackgroundJobRefusedException $agentBackgroundJobRefusedException) {
-            $refusalReason = static::buildRefusalReason($agentBackgroundJobRefusedException->getMessage());
+            $refusalReason = static::buildRefusalReason($agentBackgroundJobRefusedException->getMessage(), $agentBackgroundJobRefusedException->agentBackgroundJobAdmission->refusalReason);
             $this->getBrowserDownloadsService()->stopJob($browserDownload, $refusalReason);
             return $refusalReason;
         }
@@ -278,10 +302,23 @@ class BrowserDownloadBackgroundJobsService extends Service
         return max(0, $deadlineAt->getTimestamp() - $startedAt->getTimestamp());
     }
 
-    /** The reason a refused background job leaves on the download: {@see REFUSAL_REASON_PREFIX} and the refusal text of ddd-agents */
-    public static function buildRefusalReason(string $refusalText): string
+    /**
+     * The reason a refused background job leaves on the download: {@see REFUSAL_REASON_PREFIX}, the refusal reason of
+     * ddd-agents in brackets (`[SYNCHRONOUS_DRIVE] `, when known) and its refusal text. The admin screens show it whole.
+     */
+    public static function buildRefusalReason(string $refusalText, ?string $refusalCode = null): string
     {
-        return static::REFUSAL_REASON_PREFIX . rtrim($refusalText, '. ');
+        $codePart = $refusalCode !== null && preg_match('/^[A-Z_]{1,64}$/', $refusalCode) === 1 ? '[' . $refusalCode . '] ' : '';
+        return static::REFUSAL_REASON_PREFIX . $codePart . rtrim($refusalText, '. ');
+    }
+
+    /** The refusal reason of ddd-agents a stored reason names (`SYNCHRONOUS_DRIVE`); null for any other reason or one stored before 0.10.3 */
+    public static function findRefusalCodeOfReason(?string $reason): ?string
+    {
+        if ($reason === null || !str_starts_with($reason, static::REFUSAL_REASON_PREFIX)) {
+            return null;
+        }
+        return preg_match(static::REFUSAL_CODE_PATTERN, substr($reason, strlen(static::REFUSAL_REASON_PREFIX)), $matches) === 1 ? $matches[1] : null;
     }
 
     /**
@@ -294,17 +331,21 @@ class BrowserDownloadBackgroundJobsService extends Service
         if ($reason === null || !str_starts_with($reason, static::REFUSAL_REASON_PREFIX)) {
             return null;
         }
-        $refusalText = trim(substr($reason, strlen(static::REFUSAL_REASON_PREFIX)));
+        $refusalText = trim((string)preg_replace(static::REFUSAL_CODE_PATTERN, '', substr($reason, strlen(static::REFUSAL_REASON_PREFIX))));
         return $refusalText !== '' ? $refusalText . '.' : null;
     }
 
     /**
-     * The reason of a download as a result or a report states it: a refused background job as the fact
-     * {@see REFUSED_REASON} (the refusal text of ddd-agents goes into the platform note), any other reason as it is
+     * The reason of a download as a result or a report states it: a refused background job as the fact of its refusal
+     * reason ({@see REFUSAL_FACTS}: "background jobs are not available in this conversation", …; unknown:
+     * {@see REFUSED_REASON}; the refusal text of ddd-agents goes into the platform note), any other reason as it is
      */
     public static function buildFactualReason(?string $reason): ?string
     {
-        return static::findRefusalTextOfReason($reason) !== null ? static::REFUSED_REASON : $reason;
+        if (static::findRefusalTextOfReason($reason) === null) {
+            return $reason;
+        }
+        return static::REFUSAL_FACTS[static::findRefusalCodeOfReason($reason) ?? ''] ?? static::REFUSED_REASON;
     }
 
     /**
@@ -315,7 +356,7 @@ class BrowserDownloadBackgroundJobsService extends Service
         try {
             $agentBackgroundJob = $this->getAgentBackgroundJobsService()->startJob($agentToolCallProvenance, $this->buildBackgroundJobStart($browserDownload));
         } catch (AgentBackgroundJobRefusedException $agentBackgroundJobRefusedException) {
-            $this->getBrowserDownloadsService()->stopJob($browserDownload, static::buildRefusalReason($agentBackgroundJobRefusedException->getMessage()));
+            $this->getBrowserDownloadsService()->stopJob($browserDownload, static::buildRefusalReason($agentBackgroundJobRefusedException->getMessage(), $agentBackgroundJobRefusedException->agentBackgroundJobAdmission->refusalReason));
             return null;
         } catch (AgentRunClaimLostException $agentRunClaimLostException) {
             $this->getBrowserDownloadsService()->stopJob($browserDownload, 'the turn of the conversation was stopped');
