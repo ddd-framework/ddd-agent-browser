@@ -14,7 +14,11 @@ use DDD\Presentation\Mcp\Client\Browser\AgentWebDownloadsMCPPackage;
 use DDD\Presentation\Mcp\Client\Browser\Dtos\WebFileSaveRequestDto;
 use DDD\Presentation\Mcp\Client\Browser\Dtos\WebPageSaveRequestDto;
 use DDD\Presentation\Mcp\Client\Browser\Dtos\WebSiteSaveRequestDto;
+use DDD\Presentation\Mcp\Dtos\MCPToolResponse;
+use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSessionAnswer;
+use DDD\Domain\AI\Services\Browser\Agents\BrowserAgentAnswersService;
 use DDD\Tests\Browser\Fakes\Downloads\InteractiveBrowserAgentSessionsService;
+use DDD\Tests\Browser\Fakes\Downloads\ScriptedFetch;
 use DDD\Tests\Browser\Fakes\Downloads\WiredBrowserDownloadAnswersService;
 use DDD\Tests\Browser\Fakes\Downloads\WiredBrowserDownloadsService;
 use PHPUnit\Framework\TestCase;
@@ -84,6 +88,88 @@ class AgentWebDownloadsOriginRuleTest extends TestCase
 
         self::assertNull($ownerConsentReservation, 'no consent needed');
         self::assertSame([], $this->browserAgentSessionsService->recordingOwnerConsentsService->askedTargetKeys, 'the operator is not asked');
+    }
+
+    /**
+     * The live case on 0.10.1: the operator names the host, browserClick answered "navigated to <the PDF on that host>",
+     * and saveWebFile on exactly that address still asked the operator. The executor stores a result as the JSON of its
+     * MCP response: the address is JSON-escaped there and followed by `\n`, so it never matched as shown. Read back as
+     * the model saw it, the address is known: no question.
+     */
+    public function testTheAddressAClickNavigatedToIsKnownForSaveWebFile(): void
+    {
+        $pdfUrl = 'https://www.example.org/wp-content/uploads/2026/12/preisliste-2027.pdf';
+        $browserSession = BrowserSession::newInstance();
+        $browserSession->currentUrl = $pdfUrl;
+        $this->browserAgentSessionsService->inMemoryBrowserSessionsService->openSession = $browserSession;
+        $browserSessionAnswer = new BrowserSessionAnswer();
+        $browserSessionAnswer->httpStatusCode = 200;
+        $browserSessionAnswer->fillFromRendererData((object)['reason' => 'OK', 'url' => $pdfUrl, 'title' => 'Preisliste – Download redirect…', 'navigated' => true, 'changed' => '- iframe [ref=f2e1]', 'downloads' => []]);
+        $clickAnswerText = (new BrowserAgentAnswersService())->buildActText($browserSessionAnswer, 'Clicked e70');
+        self::assertStringContainsString('Clicked e70 · navigated to ' . $pdfUrl . "\n", $clickAnswerText);
+        $callProvenance = $this->buildProvenance('Lade die Preisliste von example.org herunter', [static::storeAsTheExecutorDoes($clickAnswerText)]);
+
+        $this->wiredBrowserDownloadsService->scriptedDownloadRendererService->addFetch($pdfUrl, ScriptedFetch::whole('%PDF-1.4 price list', 'application/pdf'));
+        $requestDto = new WebFileSaveRequestDto();
+        $requestDto->urls = [$pdfUrl];
+        try {
+            (new AgentWebDownloadsMCPPackage())->saveWebFile(
+                $requestDto,
+                $this->browserAgentSessionsService,
+                $this->wiredBrowserDownloadsService,
+                new WiredBrowserDownloadAnswersService($this->wiredBrowserDownloadsService),
+                $callProvenance
+            );
+        } catch (OwnerConsentMissingException $ownerConsentMissingException) {
+            self::fail('saveWebFile asked the operator: ' . $ownerConsentMissingException->getMessage());
+        }
+        self::assertSame([], $this->browserAgentSessionsService->recordingOwnerConsentsService->askedTargetKeys, 'the operator is not asked');
+        self::assertSame([$pdfUrl . '@0'], $this->wiredBrowserDownloadsService->scriptedDownloadRendererService->receivedFetches, 'the file was fetched');
+    }
+
+    /** A frame address a click answer named (the waiting page's iframe) counts as shown in full, from the stored result */
+    public function testAFrameAddressOfAClickAnswerIsKnown(): void
+    {
+        $frameUrl = 'https://downloads.example.net/redirect/?file=42';
+        $browserSessionAnswer = new BrowserSessionAnswer();
+        $browserSessionAnswer->httpStatusCode = 200;
+        $browserSessionAnswer->fillFromRendererData((object)['reason' => 'OK', 'url' => 'https://www.example.org/vorlagen', 'navigated' => false, 'frameUrls' => [$frameUrl]]);
+        $clickAnswerText = (new BrowserAgentAnswersService())->buildActText($browserSessionAnswer, 'Clicked e70');
+        $callProvenance = $this->buildProvenance('Lade die Preisliste von example.org herunter', [static::storeAsTheExecutorDoes($clickAnswerText)]);
+
+        self::assertNull($this->browserAgentSessionsService->requireKnownOriginOfUrl($callProvenance, $frameUrl, 'saveWebFile'));
+        self::assertSame([], $this->browserAgentSessionsService->recordingOwnerConsentsService->askedTargetKeys);
+    }
+
+    /**
+     * The 0.10.1 protections hold for stored results as well: a path shown on the session page counts only for the host
+     * the operator named, the same port, and never for an address a browser reads with another host.
+     */
+    public function testAStoredResultMakesNoAddressOfAnotherHostOrPortKnown(): void
+    {
+        $browserSession = BrowserSession::newInstance();
+        $browserSession->currentUrl = 'https://www.example.org/vorlagen/';
+        $this->browserAgentSessionsService->inMemoryBrowserSessionsService->openSession = $browserSession;
+        $callProvenance = $this->buildProvenance('Lade die Preisliste von example.org herunter', [
+            static::storeAsTheExecutorDoes("- link \"Preisliste\" [ref=e31] → /files/preise.pdf\nClicked e31 · still on https://www.example.org/vorlagen/"),
+        ]);
+
+        self::assertNull($this->browserAgentSessionsService->requireKnownOriginOfUrl($callProvenance, 'https://example.org/files/preise.pdf', 'saveWebFile'), 'the path on the named host');
+        foreach (['https://other.example/files/preise.pdf', 'https://www.example.org:8443/files/preise.pdf', 'https://evil.example\\@www.example.org/files/preise.pdf'] as $foreignUrl) {
+            try {
+                $this->browserAgentSessionsService->requireKnownOriginOfUrl($callProvenance, $foreignUrl, 'saveWebFile');
+                self::fail($foreignUrl . ' must ask the operator');
+            } catch (OwnerConsentMissingException) {
+            }
+        }
+    }
+
+    /** A tool result as the executor stores it: the JSON of its MCP response (addresses JSON-escaped, `\n` between lines) */
+    protected static function storeAsTheExecutorDoes(string $resultText): string
+    {
+        $storedResult = json_encode((new MCPToolResponse($resultText))->jsonSerialize(), JSON_THROW_ON_ERROR);
+        self::assertStringContainsString('https:\\/\\/', $storedResult, 'the stored form escapes the slashes');
+        return $storedResult;
     }
 
     protected function assertRefusedWithoutFetch(string $toolName, WebPageSaveRequestDto|WebSiteSaveRequestDto|WebFileSaveRequestDto $requestDto): void

@@ -450,7 +450,7 @@ class BrowserAgentSessionsService extends Service
                 $operatorTexts[] = (string)($conversationMessage->message ?? '');
             }
             if (isset($conversationMessage->toolCall)) {
-                $resultTexts[] = (string)($conversationMessage->toolCall->result ?? '');
+                array_push($resultTexts, ...static::readShownTextsOfToolResult((string)($conversationMessage->toolCall->result ?? '')));
             }
         }
         $browserOriginTexts = BrowserOriginTexts::fromTexts($operatorTexts, $resultTexts);
@@ -459,6 +459,36 @@ class BrowserAgentSessionsService extends Service
             $browserOriginTexts->sessionPageUrl = $this->getBrowserSessionsService()->findOpenSessionOfConversation($conversationId)?->currentUrl;
         }
         return $browserOriginTexts;
+    }
+
+    /**
+     * The texts a stored tool result showed the model. The executor stores a result as the JSON of its MCP response
+     * (`{"content":[{"type":"text","text":"…"}],…}`): every address in it is JSON-escaped (`https:\/\/…`) and a line
+     * break after it is `\n`, so an address the result showed in full did not match as shown. The text parts and the
+     * structured content are read back as the model saw them; the stored text stays as well (a result stored as plain
+     * text, an older row).
+     *
+     * @return string[]
+     */
+    public static function readShownTextsOfToolResult(string $storedResult): array
+    {
+        $shownTexts = [$storedResult];
+        $decodedResult = json_decode($storedResult, true);
+        if (!is_array($decodedResult)) {
+            return $shownTexts;
+        }
+        foreach (is_array($decodedResult['content'] ?? null) ? $decodedResult['content'] : [] as $contentPart) {
+            if (is_array($contentPart) && is_string($contentPart['text'] ?? null) && $contentPart['text'] !== '') {
+                $shownTexts[] = $contentPart['text'];
+            }
+        }
+        if (is_array($decodedResult['structuredContent'] ?? null)) {
+            $structuredContentText = json_encode($decodedResult['structuredContent'], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
+            if (is_string($structuredContentText)) {
+                $shownTexts[] = $structuredContentText;
+            }
+        }
+        return $shownTexts;
     }
 
     /**
