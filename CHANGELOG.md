@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.0
 
 Renderer image first: deploy the renderer image of the release before the PHP, as always. PHP alone keeps working
 with an older renderer; a tool is only offered for a feature the renderer names in `/healthz`.
