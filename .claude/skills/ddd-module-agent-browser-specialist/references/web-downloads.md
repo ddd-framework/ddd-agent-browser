@@ -75,9 +75,18 @@ Short names are relative to `DDD\Domain\AI\{Entities,Services,Repo}\Browser\…`
   address that ddd-agents would admit (`BrowserDownloadBackgroundJobsService::mayRunJobOfCallInWorker()`) runs in the
   worker from the start: the call queues the first run with `BrowserDownloadMessage::$toolCallWindowEndsAt` and reads
   the row every 500 ms (`BrowserDownloadsService::runJobInWorkerWithinWindow()`), so a page capture (up to 190 s) never
-  holds it beyond the window. A file job, the session save tools (held files), a save of the browser session's page
-  (the turn must not move the session while it is captured) and a refused call (sub-agent, synchronous drive,
-  evaluation) work on the job in the call, as before.
+  holds it beyond the window (`BrowserDownloadsService::WINDOW_POLL_MILLISECONDS`). Still running at the window's end,
+  the call starts the background job (`BrowserDownloadBackgroundJobsService::detachDownloadRunningInWorker()`); a job
+  the worker ended between the last read and that start is ended at once and stamped as the call's result
+  (`BrowserDownloadBackgroundJobsService::endBackgroundJobAnsweredByTheCall()`). A worker run belongs to the waiting
+  call while `BrowserDownloadsService::isWithinToolCallWindow()` holds. A first run that cannot be queued stops the
+  job (`BrowserDownloadsService::NOT_QUEUED_REASON`, resumable). A file job, the session save tools (held files), a
+  save of the browser session's page (the turn must not move the session while it is captured) and a refused call
+  (sub-agent, synchronous drive, evaluation) work on the job in the call, as before. The run of a call is the
+  protected `AgentWebSavesMCPPackage::runJobOfCall()` (a subclass's hook): it answers `BrowserDownloadCallRun`
+  (`BrowserDownloadCallRun::$browserDownload` as stored after the run, `BrowserDownloadCallRun::$agentBackgroundJob`
+  or null). A subclass overriding `BrowserDownloadsService::runJob()`, `queueJob()` or `runWorkerSlice()` takes the
+  optional last parameter `?int $toolCallWindowEndsAt = null`.
 - The state of a job (`state`, `reason`, `finishedAt`) changes only by conditional UPDATEs (`changeJobState()`: `WHERE
   id AND state IN (…)`); `saveJob()` of a stored row writes every other column (`BrowserDownloadsService::WORK_COLUMNS`)
   and the reason only while the row is RUNNING. A slice that still holds RUNNING in memory never writes over a stop, a
@@ -447,6 +456,10 @@ mounts the two routes and adds them to its navigation and route classification (
   messages.
 - No consumer on `agent_browser_downloads`: every job that does not finish within the window stays RUNNING and turns
   STALLED after 30 minutes (through the check of its background job); nothing is lost, `resume` once a consumer runs.
+  A page or site job by address does nothing at all in its call then: the call only waits the window for the worker.
+- A cold downloads worker (scaled to zero, started on demand) spends the detach window starting: a `saveWebPage` that a
+  running worker ends in a few seconds then always answers as a background job with a notification later. Keep at
+  least one consumer of `agent_browser_downloads` running.
 - A download in a sub-agent or on a synchronous drive (console, eval) that does not end within 30 s is STOPPED: ddd-agents
   refuses the detach there. Resume it from the root conversation.
 - A sink without `findStoredFiles()` / `findFileStates()` no longer satisfies the interface (fatal at container build).
@@ -457,6 +470,8 @@ mounts the two routes and adds them to its navigation and route classification (
 | Symptom | Check |
 |---|---|
 | `saveWebPage` / `saveWebSite` not offered | the file sink, the renderer's `features` (`pageCapture`), `useBrowser`, the skill binding |
+| `saveWebPage` / `saveWebSite` holds the turn for minutes (up to the window plus one page capture, ~220 s) | the call works on the job itself where it is not run in the worker (`BrowserDownloadBackgroundJobsService::mayRunJobOfCallInWorker()` false): a save of the browser session's page (`saveWebPage` without url), a refused call (sub-agent, synchronous drive, evaluation, too many jobs); a package before 0.10.7 did so for every call. By address in a root conversation the call returns after the window (`AI.backgroundJobs.detachWindowSeconds`) |
+| a page save by address always answers "still running in the background", even for a small page | the downloads worker starts cold or is busy: the first run (`runJobInWorkerWithinWindow()`) did not end within the window; keep a consumer of `agent_browser_downloads` running |
 | a job stays RUNNING, answers name only the job id | the `agent_browser_downloads` consumer; worker log "Download job N: one slice"; its background job (`app:db:read 'SELECT id, state, checkCount, lastCheckedAt FROM AgentBackgroundJobs WHERE kind = ''browser.download'' AND reference = ''<id>'''`) and the `ai_background_jobs` worker |
 | a job is STALLED | the worker was killed or did not run for `stallTimeoutSeconds`: `getWebDownload` `resume` or the admin resume |
 | `saveWebFile` STOPPED "not moved to the background: background jobs are not available in this conversation" | ddd-agents refused the detach with `SYNCHRONOUS_DRIVE`: the turn runs without a run claim of a worker (a synchronous console chat such as `app:ai-agent:chat`). Run the conversation through the agent's workers, or resume it there; the stored reason names the code in brackets |

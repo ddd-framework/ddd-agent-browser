@@ -1,6 +1,6 @@
 ---
 name: ddd-module-agent-browser-specialist
-description: "Builds, wires, changes mgamadeus/ddd-agent-browser: sessions (navigate, refs, act, tabs, file uploads via browserClick upload), design reading (browserExtractDesign, browserInspect, browserExportAssets), page screenshots, the page reader (WebPageTextSource, PDF over HTTP), web downloads into the drive (saveWebPage, saveWebSite, saveWebFile, getWebDownload, browserSavePageSnapshot, browserListAssets, browserSaveAssets, browserFindLogo, click downloads). Covers the renderer contract, image version and limits (RENDER_* env), check-renderer, admin screens, origin rules with owner consent, rights useBrowser / useWeb, BrowserFileSink, config AI.Browser.*. Use when installing the module, the agent should download a page, site, file or logo, a download job is stuck, STALLED or FAILED, a file fails TLS_INVALID (certificate), files stay locked, the renderer image must match, a limit must change, a session tool refuses (SESSION_GONE, STALE_REF, BUSY, CONSENT_REQUIRED, UPLOADS_OFF), or a host implements the file sink."
+description: "Builds, changes mgamadeus/ddd-agent-browser: sessions (navigate, refs, act, tabs, uploads via browserClick), design reading (browserExtractDesign, browserInspect, browserExportAssets), page screenshots, the page reader (WebPageTextSource, PDF over HTTP), web downloads into the drive (saveWebPage, saveWebSite, saveWebFile, getWebDownload, browserSavePageSnapshot, browserListAssets, browserSaveAssets, browserFindLogo, click downloads). Covers the renderer contract, image version, limits (RENDER_* env), check-renderer, admin screens, origin rules with owner consent, rights useBrowser/useWeb, BrowserFileSink, config AI.Browser.*. Use when installing the module, the agent should save a page, site, file or logo, a download job is stuck, STALLED, FAILED, saveWebPage holds the turn for minutes, a file fails TLS_INVALID (certificate), files stay locked, the renderer image must match, a limit changes, a session tool refuses (SESSION_GONE, STALE_REF, BUSY, CONSENT_REQUIRED, UPLOADS_OFF), or a host writes the file sink."
 metadata:
   author: mgamadeus
   version: "0.10.6"
@@ -67,7 +67,10 @@ it). Classes and tables keep the `Browser` prefix.
 10. A download's lifecycle towards the conversation is ddd-agents': each run section in the worker is a background job
     (`browser.download`, reference = the download's id) with one end notification; the job's state changes only by
     conditional UPDATEs (`BrowserDownloadsService::changeJobState()`), so a slice never writes over a stop. Refused
-    (sub-agent, synchronous drive) means STOPPED and resumable, never a worker run without a background job.
+    (sub-agent, synchronous drive) means STOPPED and resumable, never a worker run without a background job. The one
+    exception: a page or site job by address that ddd-agents would admit runs in the worker from the start while its
+    call waits the detach window (`BrowserDownloadMessage::$toolCallWindowEndsAt`); that run leaves the background job
+    to the call, which starts it when the window ends (`BrowserDownloadsService::TOOL_CALL_WINDOW_GRACE_SECONDS`).
 
 ## Refusals the model reads
 
@@ -101,7 +104,7 @@ cron `app:agent-browser:purge-sessions`, for downloads the three tables, the tra
 
 | Symptom | Where |
 |---|---|
-| download tools not offered, a job stays RUNNING / STALLED / FAILED, a file `TLS_INVALID` (certificate), files `locked` or `scanPending`, 409 on stop / resume | [references/web-downloads.md](references/web-downloads.md) › Troubleshooting |
+| download tools not offered, a job stays RUNNING / STALLED / FAILED, `saveWebPage` / `saveWebSite` holds the turn for minutes, a file `TLS_INVALID` (certificate), files `locked` or `scanPending`, 409 on stop / resume | [references/web-downloads.md](references/web-downloads.md) › Troubleshooting |
 | every forwarded request `SESSION_GONE (podGone)`, log `peer unreachable`, check row `the answering pod reaches x of y peers` | the peer token (`RENDER_PEER_TOKEN`, required in peer mode, the same on every pod) or the NetworkPolicy on the peer port 8081 between the session pods (right after a pod starts the check row can show until the next round); `RENDER_PEER_SERVICE` must name the headless Service (`renderer/README.md` › "Several session pods") |
 | a session pod ended right after its start keeps taking sessions until the grace period ends; a transport error while scaling down | the renderer image predates the start-signal fix (the trap in `docker-entrypoint.sh`, `lib/early-signals.mjs`; image = package version); the Deployment lacks the `preStop` sleep (`renderer/README.md` › "Several session pods" › Host duties) |
 | check red right after a rollout, `reaches x of y peers` | the row names each cause on its own line (`BrowserCheckRenderer::buildFailureLines()`; the contract line only for a contract that does not fit): `unreachable: <peer>` lists the peers that are not draining — draining ones are left out of both numbers (`reaches r of s live peers`) and named `draining (not counted)`, a note when nothing else fails; a renderer before 0.9.5 sends no lists, so a draining old pod still counts (README › "Renderer contract" › Deploy check). An answering pod that drains is asked again up to 3 times (`BrowserRendererService::probeHealthPreferringAServingPod()`); only draining answers → note, its contract is likely the previous release |

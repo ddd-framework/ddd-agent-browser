@@ -859,18 +859,19 @@ class BrowserDownloadsService extends EntitiesService
         }
     }
 
-    /** Beside ddd-agents (its background jobs): the agent part of this module is registered */
     /** The clock of the detach window (seconds, as `microtime(true)`) */
     protected function currentTime(): float
     {
         return microtime(true);
     }
 
+    /** The pause between two reads of the job while a tool call waits in its detach window */
     protected function pauseMilliseconds(int $milliseconds): void
     {
         usleep(max(1, $milliseconds) * 1000);
     }
 
+    /** Beside ddd-agents (its background jobs): the agent part of this module is registered */
     protected function hasBackgroundJobs(): bool
     {
         return class_exists(AgentBrowserModule::AGENTS_PACKAGE_CLASS);

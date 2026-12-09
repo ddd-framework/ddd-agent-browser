@@ -257,7 +257,9 @@ older copy, no PHP manifest) (`BrowserDownload` with its pages and files; tables
   (only a missing or empty setting is `web`). The host's sink must accept the folder: ddd-clouddrive's sink up to 0.14.2
   refuses a segment with a leading dot and falls back to `<web root>/<domain>` without the page subfolders.
 
-Host: ddd-agents ≥ 0.16.0, the transport `agent_browser_downloads` with a consumer, ddd-agents' transport
+Host: ddd-agents ≥ 0.16.0, the transport `agent_browser_downloads` with a consumer (kept running: a page or site save by
+address waits its detach window for that worker, so a worker started cold turns every such save into a background
+job), ddd-agents' transport
 `ai_background_jobs` with its worker and the reaper cron (`app:agent:reap`) for the checks, the three tables. Upgrading
 from 0.7.x: the schema diff drops the former column `BrowserDownloads.reportedAt` — apply that drop only after the
 release is rolled out (the older code still maps it); a copied `config/app/AI/Browser/downloads.php` drops the key
