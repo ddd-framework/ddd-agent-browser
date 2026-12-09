@@ -429,7 +429,9 @@ the page's own origin the page's address without fragment, to another host only 
 (`https://www.example.com/`), from an https page to an http file none, never user info. A site's hotlink check that
 lets a real visitor through lets the fetch through too, and no more of the address leaves than Chrome would let leave.
 The click-navigated file takes the Referer Chrome sent with the navigation, else the page the click was on. A popup's
-first request is aborted until its tab is guarded; its guarded repeat sends the Referer Chrome had sent. Never
+first request is aborted until its tab is guarded; its guarded repeat sends the Referer Chrome had sent. Every
+redirect hop computes the Referer again for its own address (`headersForHop()` in `lib/fetch.mjs`), as Chrome does: a
+same-origin file that redirects to a CDN sends the CDN only the origin, a redirect from https to http none. Never
 cookies.
 
 Why no Chrome preference (`plugins.always_open_pdf_externally`): it lives in the profile's `Preferences` file, which a

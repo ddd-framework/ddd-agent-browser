@@ -12,7 +12,8 @@ Renderer image first (as always): the Referer rule, the longer wait of a click d
   from https to http; `renderer/lib/referer.mjs`), so a check that lets a real visitor through lets the fetch through
   and no more of the address leaves than Chrome would let leave. Never cookies. The same rule for the renderer's own
   fetches: the click-navigated file (the Referer Chrome sent, else the page the click was on), logo pictures, assets,
-  a popup's guarded repeat of its first request. `BrowserAgentSessionsService::findRefererPageUrlOfShownUrl()`,
+  a popup's guarded repeat of its first request; every redirect hop computes the Referer again for its own address
+  (a same-origin file that redirects to another host sends that host only the origin). `BrowserAgentSessionsService::findRefererPageUrlOfShownUrl()`,
   `BrowserDownloadParameters::$refererPageUrl` / `$refererSourceUrls`. — reference `web-downloads.md` › Referer of a
   saved file, `renderer/README.md` › Referer of fetched files
 - fix: a click with `download: true` that ended on Google's ad vignette (`#google_vignette`) adds that the page can be

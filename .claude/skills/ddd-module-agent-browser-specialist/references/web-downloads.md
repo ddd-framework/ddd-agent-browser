@@ -163,7 +163,8 @@ sends it as Chrome itself would under its default policy `strict-origin-when-cro
 query, no fragment) to the page's own origin, only the origin (`https://www.example.com/`) to another host, none from
 https to http. A hotlink check that lets a real visitor through lets the fetch through, and no more of the session's
 address leaves than Chrome would let leave (renderer/README.md › Click downloads › Referer of fetched files). Never
-cookies. The renderer's click-navigated file and its own picture fetches follow the same rule.
+cookies. The renderer's click-navigated file and its own picture fetches follow the same rule, and every redirect hop
+gets the Referer computed again for its own address (a redirect to another host: the origin only).
 
 ## Where the files land
 

@@ -172,3 +172,42 @@ test('plain fetch (assets, logo): every redirect hop passes the guard; a hop int
   }
 });
 
+
+test('a fetch with a Referer computes it again on every redirect hop as Chrome does: the full page on its origin, the origin elsewhere, none on a downgrade', async () => {
+  const { guardedFetch, guardedStream, headersForHop } = await import('../lib/fetch.mjs');
+  const { AddressGuard } = await import('../lib/guard.mjs');
+  const referers = [];
+  const server = http.createServer((request, response) => {
+    referers.push([`${request.headers.host?.split(':')[0]}${request.url}`, request.headers.referer ?? null]);
+    if (request.url === '/report-moved') {
+      response.writeHead(302, { Location: `http://cdn.example:${server.address().port}/report.pdf` });
+      response.end();
+      return;
+    }
+    response.writeHead(200, { 'Content-Type': 'application/pdf' });
+    response.end(Buffer.from('%PDF-1.4'));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  const guard = new AddressGuard(async () => [{ address: '93.184.215.14', family: 4 }]);
+  const lookup = (hostname, options, callback) => (options.all ? callback(null, [{ address: '127.0.0.1', family: 4 }]) : callback(null, '127.0.0.1', 4));
+  const page = `http://files.example:${port}/downloads/list?year=2026`;
+  try {
+    const fetched = await guardedFetch(`http://files.example:${port}/report-moved`, { guard, lookup, headers: { Referer: page } });
+    assert.equal(fetched.reason, 'OK');
+    const streamed = await guardedStream(`http://files.example:${port}/report-moved`, { guard, lookup, headers: { Referer: page } });
+    assert.equal(streamed.reason, 'OK');
+    streamed.stream.resume();
+    assert.deepEqual(referers, [
+      [`files.example/report-moved`, page],
+      [`cdn.example/report.pdf`, `http://files.example:${port}/`],
+      [`files.example/report-moved`, page],
+      [`cdn.example/report.pdf`, `http://files.example:${port}/`],
+    ], 'the redirect to another host gets the origin only, never the page address');
+  } finally {
+    server.close();
+  }
+  assert.deepEqual(headersForHop({ 'User-Agent': 'x', Referer: 'https://www.example.com/a?b=1' }, 'http://cdn.example.net/f.pdf'), { 'User-Agent': 'x' }, 'https to http: none');
+  assert.deepEqual(headersForHop({ referer: 'https://www.example.com/a?b=1' }, 'https://www.example.com/f.pdf'), { Referer: 'https://www.example.com/a?b=1' });
+  assert.deepEqual(headersForHop({ 'User-Agent': 'x' }, 'https://www.example.com/f.pdf'), { 'User-Agent': 'x' });
+});

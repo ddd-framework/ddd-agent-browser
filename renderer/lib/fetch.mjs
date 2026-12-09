@@ -6,7 +6,25 @@ import http from 'node:http';
 import https from 'node:https';
 import { Transform } from 'node:stream';
 import { AddressGuard, publicOnlyLookup } from './guard.mjs';
+import { refererFor } from './referer.mjs';
 import { SETTINGS } from './settings.mjs';
+
+/**
+ * The headers of one hop: a Referer is computed again for the hop's address as Chrome does on a redirect
+ * (strict-origin-when-cross-origin): a redirect to another host gets only the origin, one from https to http none.
+ * Without this, a Referer with the full page address (same origin as the first address) went on to the redirect's host.
+ *
+ * @param {Record<string, string>} headers the caller's headers (a Referer as computed for the first address)
+ * @param {string} hopUrl the address of this hop
+ * @returns {Record<string, string>}
+ */
+export const headersForHop = (headers, hopUrl) => {
+  const refererKey = Object.keys(headers).find(name => name.toLowerCase() === 'referer');
+  if (refererKey === undefined) return headers;
+  const { [refererKey]: referer, ...otherHeaders } = headers;
+  const hopReferer = refererFor(referer, hopUrl);
+  return hopReferer ? { ...otherHeaders, Referer: hopReferer } : otherHeaders;
+};
 
 /** One file of the plain fetch: RENDER_ASSET_MAX_FILE_BYTES (25,000,000); a request may ask for less. */
 export const MAX_FETCH_BYTES = SETTINGS.assetMaxFileBytes;
@@ -24,7 +42,7 @@ export const guardedFetch = async (url, { maxBytes = MAX_FETCH_BYTES, timeoutMs 
     const verdict = await guard.classifyUrl(currentUrl);
     if (verdict === 'LOCAL' || verdict === 'BLOCKED') return { reason: 'BLOCKED', url, finalUrl: currentUrl };
     if (verdict === 'UNRESOLVABLE') return { reason: 'UNRESOLVABLE', url, finalUrl: currentUrl };
-    const answer = await requestOnce(currentUrl, { maxBytes, headers, remainingMs: deadline - Date.now(), lookup });
+    const answer = await requestOnce(currentUrl, { maxBytes, headers: headersForHop(headers, currentUrl), remainingMs: deadline - Date.now(), lookup });
     if (answer.reason !== 'OK') return { ...answer, url, finalUrl: currentUrl };
     if (answer.statusCode >= 300 && answer.statusCode < 400 && answer.location) {
       currentUrl = new URL(answer.location, currentUrl).href;
@@ -102,7 +120,7 @@ export const guardedStream = async (url, { offset = 0, idleTimeoutMs = 30_000, m
     const verdict = await guard.classifyUrl(currentUrl);
     if (verdict === 'LOCAL' || verdict === 'BLOCKED') return { reason: 'BLOCKED', url, finalUrl: currentUrl };
     if (verdict === 'UNRESOLVABLE') return { reason: 'UNRESOLVABLE', url, finalUrl: currentUrl };
-    const answer = await openStream(currentUrl, { offset, headers, idleTimeoutMs, lookup });
+    const answer = await openStream(currentUrl, { offset, headers: headersForHop(headers, currentUrl), idleTimeoutMs, lookup });
     if (answer.reason !== 'OK') return { ...answer, url, finalUrl: currentUrl };
     if (answer.statusCode >= 300 && answer.statusCode < 400 && answer.location) {
       currentUrl = new URL(answer.location, currentUrl).href;
