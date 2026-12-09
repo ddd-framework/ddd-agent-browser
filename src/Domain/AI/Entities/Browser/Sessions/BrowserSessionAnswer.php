@@ -161,6 +161,16 @@ class BrowserSessionAnswer extends ValueObject
     /** @var BrowserFileChooserOutcomes|null The file choosers a click opened (`fileChoosers[]`; only when it had uploads or opened one) */
     public ?BrowserFileChooserOutcomes $fileChooserOutcomes = null;
 
+    /**
+     * @var string|null `act` click: the kind of layer the click made appear over the whole viewport (`overlay.kind`:
+     *      `iframe` — an ad interstitial —, or `layer` — a fixed element, a modal); null without one or from a renderer
+     *      before 0.10.1
+     */
+    public ?string $overlayKind = null;
+
+    /** @var string|null The element of that layer as `tag` or `tag#id` (page text) */
+    public ?string $overlayElement = null;
+
     /** @var string|null The renderer's `message` beside a reason (why an upload or action was refused) */
     public ?string $reasonMessage = null;
 
@@ -282,6 +292,13 @@ class BrowserSessionAnswer extends ValueObject
         $this->sessionLimits = BrowserSessionLimits::fromRendererData($data->limits ?? null);
         $this->clickDownloads = static::readClickDownloads($data);
         $this->fileChooserOutcomes = static::readFileChooserOutcomes($data);
+        if (isset($data->overlay) && is_object($data->overlay)) {
+            $overlayKind = static::readString($data->overlay, 'kind');
+            $this->overlayKind = in_array($overlayKind, [BrowserRendererContract::OVERLAY_KIND_IFRAME, BrowserRendererContract::OVERLAY_KIND_LAYER], true) ? $overlayKind : BrowserRendererContract::OVERLAY_KIND_LAYER;
+            $overlayTag = mb_substr((string)static::readString($data->overlay, 'tag'), 0, 30);
+            $overlayId = mb_substr((string)static::readString($data->overlay, 'id'), 0, 60);
+            $this->overlayElement = ($overlayTag !== '' ? $overlayTag : 'element') . ($overlayId !== '' ? '#' . $overlayId : '');
+        }
         $this->uploadId = static::readString($data, 'uploadId');
         $this->reasonMessage = static::readString($data, 'message');
         $this->uploadComplete = is_bool($data->complete ?? null) ? $data->complete : null;

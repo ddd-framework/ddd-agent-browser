@@ -218,6 +218,59 @@ class BrowserAgentAnswersService extends Service
         return $pictures;
     }
 
+    /** @var string A click with `download: true` that started no download, and the page shows nothing that explains it */
+    public const string NO_CLICK_DOWNLOAD_TEXT = 'No download started with this click (the link opened a page, or the browser renderer is older than click downloads).';
+
+    /**
+     * @var string A click with `download: true` that started no download but opened an overlay (`%s` = what: the new
+     *      fragment of the address and/or the covering layer, as page text)
+     */
+    public const string CLICK_OPENED_OVERLAY_TEXT = 'No download started: the page opened an overlay (%s), likely an ad interstitial. Close it (e.g. browserPressKey Escape, or click its close button) and click again, or save the file with saveWebFile and the link\'s ref.';
+
+    /**
+     * The line of a click with `download: true` that started no download. When the page only changed the fragment of its
+     * address (`#google_vignette`) or a layer appeared over the whole viewport (the renderer's `overlay`), the click
+     * opened an overlay (an ad interstitial) instead of the download: the line says so and names the next move.
+     */
+    public function buildNoClickDownloadText(BrowserSessionAnswer $browserSessionAnswer, ?string $urlBeforeClick): string
+    {
+        $overlayParts = [];
+        $newFragment = static::findFragmentOnlyChange($urlBeforeClick, $browserSessionAnswer->finalUrl);
+        if ($newFragment !== null) {
+            $overlayParts[] = 'the address changed only its fragment to ' . ToolResultUntrustedSegments::wrapSingleLine(static::UNTRUSTED_SOURCE, '#' . mb_substr($newFragment, 0, 80));
+        }
+        if ($browserSessionAnswer->overlayKind !== null) {
+            $overlayParts[] = ($browserSessionAnswer->overlayKind === BrowserRendererContract::OVERLAY_KIND_IFRAME ? 'an iframe' : 'a layer')
+                . ' now covers the page' . ($browserSessionAnswer->overlayElement !== null ? ' (' . ToolResultUntrustedSegments::wrapSingleLine(static::UNTRUSTED_SOURCE, $browserSessionAnswer->overlayElement) . ')' : '');
+        }
+        if ($overlayParts === []) {
+            return static::NO_CLICK_DOWNLOAD_TEXT;
+        }
+        return sprintf(static::CLICK_OPENED_OVERLAY_TEXT, implode('; ', $overlayParts));
+    }
+
+    /**
+     * The new fragment when a URL changed only its fragment (`https://example.com/a` → `https://example.com/a#google_vignette`);
+     * null when it changed otherwise, stayed the same or the new one has no fragment.
+     */
+    public static function findFragmentOnlyChange(?string $urlBefore, ?string $urlAfter): ?string
+    {
+        if ($urlBefore === null || $urlAfter === null || $urlBefore === $urlAfter) {
+            return null;
+        }
+        $fragmentPosition = strpos($urlAfter, '#');
+        if ($fragmentPosition === false) {
+            return null;
+        }
+        $newFragment = substr($urlAfter, $fragmentPosition + 1);
+        $beforeFragmentPosition = strpos($urlBefore, '#');
+        $urlBeforeWithoutFragment = $beforeFragmentPosition === false ? $urlBefore : substr($urlBefore, 0, $beforeFragmentPosition);
+        if ($newFragment === '' || substr($urlAfter, 0, $fragmentPosition) !== $urlBeforeWithoutFragment) {
+            return null;
+        }
+        return $newFragment;
+    }
+
     /** @var string The extensions of links a snapshot names in full: documents, archives, office files and media */
     public const string FILE_LINK_EXTENSIONS_PATTERN = 'pdf|zip|rar|7z|gz|tgz|tar|docx?|xlsx?|pptx?|odt|ods|odp|rtf|csv|epub|mp3|mp4|m4a|m4v|mov|webm|wav|ogg|avi|mkv';
 

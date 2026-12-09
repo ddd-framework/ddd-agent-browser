@@ -130,6 +130,12 @@ class BrowserRendererContract
     public const string ROLE_SESSION = 'session';
     public const string ROLE_ALL = 'all';
 
+    /** @var string `act` click `overlay.kind`: a full-viewport iframe appeared (an ad interstitial) */
+    public const string OVERLAY_KIND_IFRAME = 'iframe';
+
+    /** @var string `act` click `overlay.kind`: a fixed element, open dialog or `aria-modal` element covers the viewport */
+    public const string OVERLAY_KIND_LAYER = 'layer';
+
     // page outcomes (HTTP 200, data.reason)
     public const string REASON_OK = 'OK';
     public const string REASON_CLOSED = 'CLOSED';

@@ -200,6 +200,7 @@ class AgentWebBrowserMCPPackage extends AgentWebSavesMCPPackage
             $browserSessionUploads = $browserAgentSessionsService->uploadDriveFilesIntoSession($callProvenance, $browserSession, array_values(array_filter(array_map('strval', $requestDto->upload), 'strlen')), __FUNCTION__);
             $browserSessionRequest->uploadIds = $browserSessionUploads->uploadIds;
         }
+        $urlBeforeClick = $browserSession->currentUrl ?? null;
         $browserSessionAnswer = $browserAgentSessionsService->runActWithSubmissionRule($callProvenance, $browserSession, $browserSessionRequest, __FUNCTION__);
         $this->throwIfRefused($browserSessionAnswer, $browserAgentAnswersService);
         $browserAgentSessionsService->markConsentUsed($callProvenance, $browserSessionUploads?->ownerConsentReservation);
@@ -212,7 +213,7 @@ class AgentWebBrowserMCPPackage extends AgentWebSavesMCPPackage
             $downloadLines[] = $this->saveClickDownload($browserClickDownload, $browserSession, $folderPath, $browserGuidedMcpResponseDto, $browserAgentSessionsService, $browserDownloadsService, $browserDownloadAnswersService, $browserFileSinksService, $callProvenance);
         }
         if ($downloadLines === [] && $requestDto->download === true) {
-            $downloadLines[] = 'No download started with this click (the link opened a page, or the browser renderer is older than click downloads).';
+            $downloadLines[] = $browserAgentAnswersService->buildNoClickDownloadText($browserSessionAnswer, $urlBeforeClick);
         }
         if ($downloadLines !== []) {
             $browserGuidedMcpResponseDto->text .= "\n" . implode("\n", $downloadLines);

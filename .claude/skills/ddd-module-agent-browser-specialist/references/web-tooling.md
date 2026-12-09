@@ -76,6 +76,16 @@ one goes into the drive as a job (`<web root>/<domain>/files`); the type is read
 `sanitizeFileName()`'s (letters, digits, `.`, `-`, `_`). A refused one is named with its reason; the site's offered
 name is shown escaped (`UnsafeNameCharacters`) inside the untrusted marks. Off or `SIZE_UNWATCHABLE`: the answer carries
 `AgentWebBrowserMCPPackage::CLICK_DOWNLOADS_OFF_GUIDANCE` (save by address with `saveWebFile`).
+A click with `download: true` that started no download: `BrowserAgentAnswersService::buildNoClickDownloadText()`.
+When the address changed only its fragment (`BrowserAgentAnswersService::findFragmentOnlyChange()`, e.g.
+`#google_vignette`) or the renderer names a layer the click made appear over the viewport (`act` `overlay {kind:
+iframe|layer, tag, id}`, renderer ≥ 0.10.1: an iframe, a fixed element, an open dialog or an `aria-modal` element
+covering ≥ 85 % of the viewport at its centre; `BrowserSessionAnswer::$overlayKind` with
+`BrowserRendererContract::OVERLAY_KIND_IFRAME` / `BrowserRendererContract::OVERLAY_KIND_LAYER`,
+`BrowserSessionAnswer::$overlayElement`), the line is `BrowserAgentAnswersService::CLICK_OPENED_OVERLAY_TEXT`: the
+click opened an overlay (likely an ad interstitial); close it (Escape or its close button) and click again, or save
+the file with `saveWebFile` and the link's ref. Otherwise `BrowserAgentAnswersService::NO_CLICK_DOWNLOAD_TEXT`. Page
+strings (fragment, element) stand in the untrusted marks. Nothing site-specific beyond naming the fragment.
 
 ## Uploads into a web form
 

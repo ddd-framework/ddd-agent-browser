@@ -21,6 +21,7 @@ use DDD\Domain\AI\Services\Browser\BrowserRendererService;
 use DDD\Tests\Browser\Fakes\ClickDownloadsOnBrowserRendererService;
 use DDD\Presentation\Mcp\Client\Browser\AgentWebSavesMCPPackage;
 use DDD\Presentation\Mcp\Client\Browser\Dtos\BrowserClickRequestDto;
+use DDD\Presentation\Mcp\Client\Browser\Dtos\BrowserGuidedMcpResponseDto;
 use DDD\Presentation\Mcp\Client\Browser\Dtos\LogoFindRequestDto;
 use DDD\Presentation\Mcp\Client\Browser\Dtos\PageAssetsListRequestDto;
 use DDD\Presentation\Mcp\Client\Browser\Dtos\PageAssetsSaveRequestDto;
@@ -225,6 +226,50 @@ class AgentWebSessionSavesTest extends TestCase
         self::assertStringContainsString('Download refused: <untrusted-content source="' . BrowserAgentAnswersService::UNTRUSTED_SOURCE . '">film<U+202E>4pm.exe</untrusted-content>', $responseDto->text, 'the name a site offered is marked as page text, a text-direction character written visibly');
         self::assertStringContainsString('https://www.example.com/film.mp4</untrusted-content> · TOO_LARGE (over 50 MiB)', $responseDto->text);
         self::assertStringNotContainsString("\u{202E}", $responseDto->text);
+    }
+
+    /**
+     * The live case: a click with `download: true` on a page with ads ended on `…#google_vignette` (an ad
+     * interstitial), started no download, and the answer only said the link opened a page. It names the overlay and
+     * the next move: from the fragment alone (a renderer before 0.10.1) and with the renderer's `overlay`.
+     */
+    public function testAClickThatOnlyOpenedAnAdOverlaySaysSoAndNamesTheNextMove(): void
+    {
+        $this->script(BrowserRendererContract::SESSION_ACTION_ACT, (object)[
+            'reason' => 'OK', 'url' => static::PAGE_URL . '#google_vignette', 'navigated' => true, 'changed' => '- iframe [ref=f2e1]',
+            'downloads' => [],
+        ]);
+        $responseDto = $this->clickForDownload();
+
+        self::assertStringContainsString('No download started: the page opened an overlay (the address changed only its fragment to <untrusted-content source="' . BrowserAgentAnswersService::UNTRUSTED_SOURCE . '">#google_vignette</untrusted-content>)', $responseDto->text);
+        self::assertStringContainsString('browserPressKey Escape', $responseDto->text);
+        self::assertStringContainsString('saveWebFile and the link\'s ref', $responseDto->text);
+        self::assertStringNotContainsString(BrowserAgentAnswersService::NO_CLICK_DOWNLOAD_TEXT, $responseDto->text);
+
+        $this->browserAgentSessionsService->inMemoryBrowserSessionsService->openSession->currentUrl = static::PAGE_URL;
+        $this->script(BrowserRendererContract::SESSION_ACTION_ACT, (object)[
+            'reason' => 'OK', 'url' => static::PAGE_URL, 'navigated' => false,
+            'overlay' => (object)['kind' => 'iframe', 'tag' => 'iframe', 'id' => 'aswift_2'], 'downloads' => [],
+        ]);
+        $overlayResponseDto = $this->clickForDownload();
+        self::assertStringContainsString('the page opened an overlay (an iframe now covers the page (<untrusted-content source="' . BrowserAgentAnswersService::UNTRUSTED_SOURCE . '">iframe#aswift_2</untrusted-content>))', $overlayResponseDto->text);
+
+        $this->script(BrowserRendererContract::SESSION_ACTION_ACT, (object)['reason' => 'OK', 'url' => 'https://www.example.com/team', 'navigated' => true, 'downloads' => []]);
+        self::assertStringContainsString(BrowserAgentAnswersService::NO_CLICK_DOWNLOAD_TEXT, $this->clickForDownload()->text, 'a click that opened another page');
+        self::assertNull(BrowserAgentAnswersService::findFragmentOnlyChange('https://www.example.com/a#top', 'https://www.example.com/a#top'));
+        self::assertSame('google_vignette', BrowserAgentAnswersService::findFragmentOnlyChange('https://www.example.com/a#top', 'https://www.example.com/a#google_vignette'));
+        self::assertNull(BrowserAgentAnswersService::findFragmentOnlyChange('https://www.example.com/a', 'https://www.example.com/b#x'));
+    }
+
+    protected function clickForDownload(): BrowserGuidedMcpResponseDto
+    {
+        $requestDto = new BrowserClickRequestDto();
+        $requestDto->ref = 'e31';
+        $requestDto->download = true;
+        return (new WiredAgentWebBrowserMCPPackage())->browserClick(
+            $requestDto, $this->browserAgentSessionsService, new BrowserAgentAnswersService(), $this->wiredBrowserDownloadsService,
+            $this->buildAnswersService(), $this->wiredBrowserDownloadsService->browserFileSinksService, $this->buildProvenance()
+        );
     }
 
     public function testClickDownloadsSwitchedOffAreNamedAsSuch(): void

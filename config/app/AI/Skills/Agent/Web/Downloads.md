@@ -31,7 +31,7 @@ operator names a folder for a site, pass it as `folder` to `saveWebSite`: the fo
 **Single things of the session's page.** Route: see it → list it → save that one. A picture in a text snapshot carries
 its id (`[asset=a3]`); `browserListAssets` lists every picture, background, SVG, icon, stylesheet, font, document and
 data file with ids; `browserSaveAssets` saves the ids (or one `ref`) as `source`, `svg` or `png`. A PDF behind a link:
-`saveWebFile` with the link's `ref`; behind a button: `browserClick` with `download: true`. "Do anything with this
+`saveWebFile` with the link's `ref`; behind a button: `browserClick` with `download: true` (an answer that says the click opened an overlay: close it with Escape and click again, or `saveWebFile` with the link's `ref`). "Do anything with this
 page": `browserSavePageSnapshot` (one folder, `index.html` with local links, `manifest.json`; what did not fit is
 named `cap`).
 

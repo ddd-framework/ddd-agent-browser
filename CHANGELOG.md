@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+Renderer image first (as always): the overlay of a click needs the renderer image of this release; without it the
+answer still names a fragment-only change of the address.
+
+- feat(renderer): the `act` answer of a click names a layer the click made appear over the whole viewport: `overlay
+  {kind: iframe|layer, tag, id}` (an iframe such as an ad interstitial, a fixed element, an open dialog or an
+  `aria-modal` element covering ≥ 85 % of the viewport at its centre; left out otherwise).
+- fix: a click with `download: true` that started no download but opened an overlay says so. The answer said "the link
+  opened a page" after a click that ended on `…#google_vignette`; now: "No download started: the page opened an
+  overlay (…). Close it (e.g. browserPressKey Escape, or click its close button) and click again, or save the file
+  with saveWebFile and the link's ref." Detected from a fragment-only change of the address
+  (`BrowserAgentAnswersService::findFragmentOnlyChange()`) or the renderer's `overlay`
+  (`BrowserSessionAnswer::$overlayKind`, `$overlayElement`); `BrowserAgentAnswersService::buildNoClickDownloadText()`.
 - fix: an address of a host the operator named that the session's page linked is known in any spelling. A file link
   is shown in full (`→ https://www.example.com/files/a.pdf`, WordPress content links are absolute, often `http://`),
   and the rule matched such an address only character by character: `saveWebFile` on the same file without `www.`,
