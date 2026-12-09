@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- feat(storage): beside ddd-agents with the storage port, the web download folder states its place for
+  `describeStorage` (`BrowserStorageFactsProviderService`: `<web root>/<domain>/` from `AI.Browser.downloads.rootFolder`,
+  living as the own drive keeps that folder, `lifetimeFromDrivePath`), and every download answer's platform note names
+  the folder and its lifetime (`BrowserDownloadAnswersService::buildStoredUnderLine()`: `Stored under .agent/web/acme.de/:
+  lives 30 days after its last change, …`; nothing beside an older ddd-agents).
+- docs(skill): `Agent.Web.Downloads` names where files land and how long they stay, and the route for work over many
+  items (one logo or file per item with `browserFindLogo` / `browserListAssets` + `browserSaveAssets`, never a page or a
+  site for it; what must stay into its record or a lasting folder; `describeStorage` first when offered).
+
 ## 0.10.7
 
 PHP only (renderer unchanged; the image 0.10.7 equals 0.10.6). Keep at least one consumer of the agent_browser_downloads transport running.

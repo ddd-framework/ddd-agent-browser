@@ -18,8 +18,8 @@ subSkillOf: [Agent.Web.Search, Agent.Web.Browser]
 **Download or read.** To answer from a page once, read it (`getWebPageAsMarkdown`). Download when the operator wants
 it kept, needs its pictures or logo, or wants many pages or files analysed.
 
-**Where it lands.** Under the drive's web folder, `<web root>/<domain>` (every answer names the real folder; the
-root is set by the host). Per page `<web root>/<domain>/pages/<slug>/`: `manifest.json` (page facts, every file with
+**Where it lands.** Under the drive's web folder, `<web root>/<domain>` (every answer names the real folder and how
+long files live there; the root is set by the host, often a hidden folder the platform empties by itself). Per page `<web root>/<domain>/pages/<slug>/`: `manifest.json` (page facts, every file with
 role, type, size, alt text, source URL), `page.md`, `page.html`, screenshots in parts. Pictures and other files once
 per site in `<web root>/<domain>/assets/`, the logo files in `<web root>/<domain>/`. The slug comes from the whole
 address path (`/de-de/funktionen` → `pages/de-de-funktionen/`): take each page's folder and manifest path from the
@@ -34,6 +34,15 @@ data file with ids; `browserSaveAssets` saves the ids (or one `ref`) as `source`
 `saveWebFile` with the link's `ref`; behind a button: `browserClick` with `download: true` (an answer that says the click opened an overlay: close it with Escape and click again, or `saveWebFile` with the link's `ref`). "Do anything with this
 page": `browserSavePageSnapshot` (one folder, `index.html` with local links, `manifest.json`; what did not fit is
 named `cap`).
+
+**Many items, one thing each** (40 companies from a list: website, short description, logo<!-- ifToolOffered: describeStorage -->;
+call `describeStorage` once first to know where the files land and how long they stay<!-- endif -->). Per item: find
+the site, read what you need (`getWebPageAsMarkdown`), then fetch only the one thing the task needs: the logo with
+`browserFindLogo` (decision clear: save that candidate at once; unsure: go on and ask the owner once at the end for all
+unsure ones), one picture with `browserListAssets` + `browserSaveAssets`. Never `saveWebPage` or `saveWebSite` to get
+a logo or a description. What must stay goes into its record (the logo onto the record it belongs to) or is moved to a
+lasting folder the owner names; the rest stays in the web folder. At the end tell the owner where the material is and
+how long it stays.
 
 **The logo.** `browserFindLogo` lists the candidates with confidence and shows the operator a numbered contact sheet;
 `candidate: N` saves that one. Before you call a picture the logo, look at it with `viewImages`. `viewImages` shows it

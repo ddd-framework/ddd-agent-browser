@@ -23,6 +23,9 @@ class AgentBrowserModule extends DDDModule
     /** @var string The table condition port of ddd-agents (>= 0.5.0): the session tables' condition registers only beside it */
     public const string FEATURE_TABLE_CONDITION_PROVIDER_CLASS = 'DDD\\Domain\\AI\\Services\\Installation\\AgentFeatureTableConditionProvider';
 
+    /** @var string The storage facts port of ddd-agents: the web download folder's place for `describeStorage` registers only beside it */
+    public const string STORAGE_FACTS_PROVIDER_CLASS = 'DDD\\Domain\\AI\\Services\\Storage\\AgentStorageFactsProvider';
+
     public static function getSourcePath(): string
     {
         return __DIR__ . '/../..';
@@ -53,6 +56,7 @@ class AgentBrowserModule extends DDDModule
             'DDD\\Presentation\\Mcp\\Client\\Browser\\' => self::AGENTS_PACKAGE_CLASS,
             'DDD\\Domain\\AI\\Services\\Browser\\PageText\\' => self::WEB_PAGE_TEXT_SOURCE_CLASS,
             'DDD\\Domain\\AI\\Services\\Browser\\Installation\\' => self::FEATURE_TABLE_CONDITION_PROVIDER_CLASS,
+            'DDD\\Domain\\AI\\Services\\Browser\\Agents\\Storage\\' => self::STORAGE_FACTS_PROVIDER_CLASS,
         ];
     }
 }

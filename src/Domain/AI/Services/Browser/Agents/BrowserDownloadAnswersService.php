@@ -18,6 +18,8 @@ use DDD\Domain\AI\Services\Browser\Agents\BackgroundJobs\BrowserDownloadBackgrou
 use DDD\Domain\AI\Services\Browser\Downloads\BrowserDownloadFilesService;
 use DDD\Domain\AI\Services\Browser\Downloads\BrowserDownloadPagesService;
 use DDD\Domain\AI\Services\Browser\Downloads\BrowserDownloadWorkService;
+use DDD\Domain\AI\Services\Storage\AgentStorageFactsProvider;
+use DDD\Domain\AI\Services\Storage\AgentStorageFactsService;
 use DDD\Infrastructure\Services\Service;
 use DDD\Infrastructure\Libs\Config;
 use DDD\Infrastructure\Services\DDDService;
@@ -331,6 +333,10 @@ class BrowserDownloadAnswersService extends Service
     public function buildGuidanceLines(BrowserDownload $browserDownload, ?AgentBackgroundJob $agentBackgroundJob = null): array
     {
         $guidanceLines = [static::PATHS_SENTENCE];
+        $storedUnderLine = $this->buildStoredUnderLine($browserDownload);
+        if ($storedUnderLine !== null) {
+            $guidanceLines[] = $storedUnderLine;
+        }
         if (!in_array($browserDownload->kind, [BrowserDownload::KIND_FILES, BrowserDownload::KIND_ASSETS], true)) {
             $guidanceLines[] = static::EXACT_PATHS_SENTENCE;
             $guidanceLines[] = static::FOREIGN_NOTE;
@@ -366,6 +372,22 @@ class BrowserDownloadAnswersService extends Service
             $guidanceLines[] = static::LOOK_BEFORE_NAMING_GUIDANCE;
         }
         return $guidanceLines;
+    }
+
+    /**
+     * Where the job's files are and how long they live there (`Stored under .agent/web/acme.de/: lives 30 days after its
+     * last change …`), from the agent's storage facts of ddd-agents (the drive states the lifetime of the folder, live);
+     * null without a folder, beside a ddd-agents without the storage facts, or when no place covers the folder
+     */
+    public function buildStoredUnderLine(BrowserDownload $browserDownload): ?string
+    {
+        $folderPath = (string)($browserDownload->folderPath ?? '');
+        if ($folderPath === '' || !interface_exists(AgentStorageFactsProvider::class)) {
+            return null;
+        }
+        /** @var AgentStorageFactsService $agentStorageFactsService */
+        $agentStorageFactsService = DDDService::instance()->getService(AgentStorageFactsService::class);
+        return $agentStorageFactsService->describeStoredUnder($folderPath);
     }
 
     /** The drive reference of a stored file of the job by its name (`logo-candidates.png`); null while it is not stored or the sink named none */
