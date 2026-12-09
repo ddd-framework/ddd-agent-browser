@@ -109,5 +109,6 @@ cron `app:agent-browser:purge-sessions`, for downloads the three tables, the tra
 | `browserSavePageSnapshot`, `browserListAssets` / `browserSaveAssets` or `browserFindLogo` not offered | the renderer's `/healthz` lacks `pageSnapshot` / `assetList` / `logoCandidates` (image older than the release), no file sink, or the package is not bound to `Agent.Web.Downloads` |
 | answers name paths but no `drive/<id>`, `browserFindLogo` shows no gallery | the sink sets no `BrowserStoredFile::$reference` |
 | a click download answers `CLICK_DOWNLOADS_OFF` | `AI.Browser.downloads.acceptClickDownloads` is false (default); sent when the session opens, so a new session is needed after the change |
+| a click download answers `SIZE_UNWATCHABLE`, `/healthz` names `unavailableFeatures.clickDownloads` | the renderer has no writable downloads directory (`RENDER_DOWNLOADS_DIR`, else the temp directory): it refuses click downloads rather than write without a size cap (renderer/README.md › Click downloads) |
 | `browserExportAssets` missing | `BrowserDesignAssetsMCPPackage` bound to `Agent.Web.BrowserDesign`, a file sink present |
 | a host bound `agent.web.browserDesignAssets` by id and the tool vanished | renamed to `agent.web.browserDesign.assets` (`renames.json`); bind by class |

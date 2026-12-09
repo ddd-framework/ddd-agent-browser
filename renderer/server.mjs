@@ -42,14 +42,17 @@ import { createDrain } from './lib/peer/drain.mjs';
 import { createMetrics, METRICS_CONTENT_TYPE } from './lib/metrics.mjs';
 import { SETTINGS, settingsView } from './lib/settings.mjs';
 import { CAPTURE_STORE_BYTES } from './lib/session/capture-store.mjs';
+import { DOWNLOADS } from './lib/session/downloads.mjs';
 
 /**
  * The session features /healthz names (a caller offers a tool only for a named feature): pageCapture (the capture
  * analysis, files), pageSnapshot, assetList (assets, saveAssets, asset ids in text snapshots), clickDownloads
  * (acceptClickDownloads of open, downloads[] of act and navigate), logoCandidates (logo), requestCaps (maxFileBytes,
- * maxBytes, maxDownloadBytes per request; the session's limits).
+ * maxBytes, maxDownloadBytes per request; the session's limits). clickDownloads only with a downloads directory (the
+ * size watch fails closed without it); `unavailableFeatures` then names why.
  */
 const SESSION_FEATURES = ['pageCapture', 'pageSnapshot', 'assetList', 'clickDownloads', 'logoCandidates', 'requestCaps', 'fileUploads', 'configurableLimits'];
+const UNAVAILABLE_SESSION_FEATURES = DOWNLOADS.directory ? {} : { clickDownloads: DOWNLOADS.reason };
 
 const log = (level, message, fields = {}) =>
   process.stdout.write(JSON.stringify({ time: new Date().toISOString(), level, message, ...fields }) + '\n');
@@ -644,7 +647,8 @@ const health = () => ({
   contractVersion: CONTRACT_VERSION,
   chromeVersion: FAKE_SESSIONS ? null : (renderer.isReady() ? renderer.chrome.version() : null),
   role: ROLE,
-  features: [...(SERVES_SESSIONS ? SESSION_FEATURES : []), 'fileFetch'],
+  features: [...(SERVES_SESSIONS ? SESSION_FEATURES.filter(feature => !(feature in UNAVAILABLE_SESSION_FEATURES)) : []), 'fileFetch'],
+  ...(SERVES_SESSIONS && Object.keys(UNAVAILABLE_SESSION_FEATURES).length ? { unavailableFeatures: UNAVAILABLE_SESSION_FEATURES } : {}),
   limits: { ...settingsView(), captureStoreBytes: CAPTURE_STORE_BYTES },
   ...(sessions ? {
     sessions: sessions.openByClass(),

@@ -64,11 +64,13 @@ Off by default: `AI.Browser.downloads.acceptClickDownloads` (`BrowserRendererSer
 `AI.Browser.downloads.maxDownloadBytes` (`BrowserRendererService::getMaxDownloadBytes()`, default
 `BrowserRendererService::DEFAULT_MAX_DOWNLOAD_BYTES`), sent on the call that opens a session
 (`BrowserSessionRequest::$acceptClickDownloads`, `BrowserSessionRequest::$maxDownloadBytes`,
-`BrowserSessionRequest::opensSession()`). The renderer watches the file while it arrives and cancels it over the cap,
-checks its URL with the address guard and holds it; `act` answers `BrowserSessionAnswer::$clickDownloads`. A stored
+`BrowserSessionRequest::opensSession()`). The renderer watches the file while it arrives and cancels it over the cap
+(fails closed: a renderer that cannot watch the size refuses with `BrowserClickDownload::REASON_SIZE_UNWATCHABLE` and
+leaves `clickDownloads` out of `/healthz` features, renderer/README.md › Click downloads), every hop of it passes the
+address guard (a new window's too), and holds it; `act` answers `BrowserSessionAnswer::$clickDownloads`. A stored
 one goes into the drive as a job (`<web root>/<domain>/files`); the type is read from the bytes, the name is
 `sanitizeFileName()`'s (letters, digits, `.`, `-`, `_`). A refused one is named with its reason; the site's offered
-name is shown escaped (`UnsafeNameCharacters`) inside the untrusted marks. Off: the answer carries
+name is shown escaped (`UnsafeNameCharacters`) inside the untrusted marks. Off or `SIZE_UNWATCHABLE`: the answer carries
 `AgentWebBrowserMCPPackage::CLICK_DOWNLOADS_OFF_GUIDANCE` (save by address with `saveWebFile`).
 
 ## Uploads into a web form

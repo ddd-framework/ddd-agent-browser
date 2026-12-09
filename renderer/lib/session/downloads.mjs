@@ -1,11 +1,47 @@
 // Click downloads of a session. Off by default (`acceptClickDownloads` of `open`): the browser context then denies
 // every download, and the click's answer says so (`downloads[{state: "refused", reason: "CLICK_DOWNLOADS_OFF"}]`)
-// instead of a silent cancel. On: the file goes to a temporary file of the browser, is watched against the byte cap
-// per download while it arrives, checked against the address guard on its final URL, then read into the session's
-// capture store (one capture of kind `download`) and the temporary file deleted. The click's answer names the stored
-// file; the caller takes its bytes with `files`. Never opened, never executed.
+// instead of a silent cancel. On: the file goes to a temporary file of the browser in the renderer's own downloads
+// directory, is watched against the byte cap per download while it arrives (cancelled once it is over), checked
+// against the address guard on its final URL, then read into the session's capture store (one capture of kind
+// `download`) and the temporary file deleted. The click's answer names the stored file; the caller takes its bytes
+// with `files`. Never opened, never executed.
+//
+// The size watch fails closed: the file being written is found by the path Playwright keeps (a private field) or,
+// without it, in the downloads directory Chrome writes to (a file that appeared after the download began and that no
+// other download claimed). Without either a download is refused (SIZE_UNWATCHABLE) before a byte is kept, and
+// /healthz leaves `clickDownloads` out of its features when the directory is missing. Never an unbounded write.
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { SETTINGS } from '../settings.mjs';
+
+/**
+ * The renderer's own downloads directory (Chrome's `downloadsPath`): `RENDER_DOWNLOADS_DIR`, else a fresh private
+ * directory below the temp directory; null when it cannot be made or written (click downloads are then refused).
+ *
+ * @param {Record<string, string|undefined>} env
+ * @returns {{directory: string|null, reason: string|null}}
+ */
+export const prepareDownloadsDirectory = (env = process.env) => {
+  try {
+    const configured = String(env.RENDER_DOWNLOADS_DIR ?? '').trim();
+    let directory;
+    if (configured !== '') {
+      directory = path.resolve(configured);
+      fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+    } else {
+      directory = fs.mkdtempSync(path.join(os.tmpdir(), 'renderer-downloads-'));
+    }
+    if (!fs.statSync(directory).isDirectory()) return { directory: null, reason: `${directory} is not a directory` };
+    fs.accessSync(directory, fs.constants.R_OK | fs.constants.W_OK);
+    return { directory, reason: null };
+  } catch (error) {
+    return { directory: null, reason: `no downloads directory: ${String(error?.message ?? error).split('\n')[0]}` };
+  }
+};
+
+/** The downloads directory of this process (Chrome is launched with it) and, when missing, why. */
+export const DOWNLOADS = prepareDownloadsDirectory();
 
 /** How long a click waits for its download to finish before the download is cancelled. */
 export const DOWNLOAD_WAIT_MS = SETTINGS.downloadWaitMs;
@@ -34,6 +70,7 @@ export const DOWNLOAD_REFUSAL_MESSAGES = {
   CAPTURE_STORE_FULL: 'the session holds too many bytes: take earlier files first',
   TIMEOUT: `the download did not finish within ${DOWNLOAD_WAIT_MS / 1000} s and was cancelled`,
   FAILED: 'the download failed in the browser',
+  SIZE_UNWATCHABLE: 'the renderer cannot watch the size of a download while it arrives: click downloads are refused',
 };
 
 /**
@@ -51,11 +88,15 @@ export const safeDownloadName = name => String(name ?? '').replace(/ß/g, 'ss').
  * @param {import('playwright-core').Download} download
  * @returns {string|null}
  */
-const temporaryPathOf = download => download?._artifact?._initializer?.absolutePath ?? null;
+export const temporaryPathOf = download => {
+  const candidate = download?._artifact?._initializer?.absolutePath;
+  return typeof candidate === 'string' && candidate !== '' ? candidate : null;
+};
 
-const sizeOnDisk = path => {
+/** The size of a download's file, written under its name or with Chrome's `.crdownload` suffix. */
+export const sizeOnDisk = filePath => {
   let largest = 0;
-  for (const candidate of [path, `${path}.crdownload`]) {
+  for (const candidate of [filePath, `${filePath}.crdownload`]) {
     try {
       largest = Math.max(largest, fs.statSync(candidate).size);
     } catch {
@@ -65,16 +106,101 @@ const sizeOnDisk = path => {
   return largest;
 };
 
+/** The files of the downloads directory a running download has claimed (one each). */
+const claimedPaths = new Set();
+
+/**
+ * The file of one download in the downloads directory when Playwright does not name it: the files that appeared after
+ * the download began and that no other download claimed. One such file is claimed; while several are unclaimed, the
+ * largest counts (a concurrent download can only cause a refusal, never let a file through unwatched).
+ *
+ * @param {{directory: string, startedAtMs: number, preexisting: Set<string>}} watch
+ * @returns {{claimed: string|null, unclaimedLargestBytes: number}}
+ */
+export const findDownloadFileInDirectory = ({ directory, startedAtMs, preexisting }) => {
+  let names;
+  try {
+    names = fs.readdirSync(directory);
+  } catch {
+    return { claimed: null, unclaimedLargestBytes: 0 };
+  }
+  const candidates = [];
+  for (const name of new Set(names.map(entry => entry.replace(/\.crdownload$/, '')))) {
+    const filePath = path.join(directory, name);
+    if (preexisting.has(name) || claimedPaths.has(filePath)) continue;
+    let modifiedMs = 0;
+    for (const variant of [filePath, `${filePath}.crdownload`]) {
+      try {
+        const stat = fs.statSync(variant);
+        modifiedMs = Math.max(modifiedMs, stat.birthtimeMs || stat.mtimeMs, stat.mtimeMs);
+      } catch {
+        // one of the two names only
+      }
+    }
+    if (modifiedMs >= startedAtMs - 1000) candidates.push(filePath);
+  }
+  if (candidates.length === 1) {
+    claimedPaths.add(candidates[0]);
+    return { claimed: candidates[0], unclaimedLargestBytes: 0 };
+  }
+  return { claimed: null, unclaimedLargestBytes: Math.max(0, ...candidates.map(sizeOnDisk)) };
+};
+
+/**
+ * The size watch of one download: the path Playwright names, else a file of the downloads directory. null when
+ * neither is available (the download is then refused).
+ *
+ * @param {{download: import('playwright-core').Download, directory: string|null}} input
+ * @returns {{currentBytes: () => number, release: () => void, mechanism: string}|null}
+ */
+export const createDownloadSizeWatch = ({ download, directory }) => {
+  const temporaryPath = temporaryPathOf(download);
+  if (temporaryPath) return { currentBytes: () => sizeOnDisk(temporaryPath), release: () => {}, mechanism: 'temporaryPath' };
+  if (!directory) return null;
+  let preexistingNames;
+  try {
+    preexistingNames = fs.readdirSync(directory).map(entry => entry.replace(/\.crdownload$/, ''));
+  } catch {
+    return null;
+  }
+  // a file Chrome already began before the event fired is no "preexisting" one: only names older than a second stay out
+  const startedAtMs = Date.now();
+  const preexisting = new Set(preexistingNames.filter(name => {
+    try {
+      const stat = fs.statSync(path.join(directory, name));
+      return stat.mtimeMs < startedAtMs - 1000;
+    } catch {
+      return false;
+    }
+  }));
+  let claimed = null;
+  return {
+    mechanism: 'directory',
+    currentBytes: () => {
+      if (!claimed) {
+        const found = findDownloadFileInDirectory({ directory, startedAtMs, preexisting });
+        if (!found.claimed) return found.unclaimedLargestBytes;
+        claimed = found.claimed;
+      }
+      return sizeOnDisk(claimed);
+    },
+    release: () => {
+      if (claimed) claimedPaths.delete(claimed);
+    },
+  };
+};
+
 /**
  * Takes one download of a tab.
  *
  * @param {{download: import('playwright-core').Download, accept: boolean, maxDownloadBytes: number,
  *   sessionMaxBytes: number, sessionUsedBytes: () => number, classifyUrl: (url: string) => Promise<string>,
- *   store: import('./capture-store.mjs').CaptureStore, waitMs?: number}} input
+ *   store: import('./capture-store.mjs').CaptureStore, waitMs?: number, downloadsDirectory?: string|null, pollMs?: number}} input
+ *   downloadsDirectory: where Chrome writes downloads (the size watch's fallback; tests pass their own)
  * @returns {Promise<object>} `{state: "stored", captureId, fileId, name, size, sha256, url, suggestedFilename}` or
  *   `{state: "refused", reason, message, url, suggestedFilename, size?}`
  */
-export const takeDownload = async ({ download, accept, maxDownloadBytes, sessionMaxBytes, sessionUsedBytes, classifyUrl, store, waitMs = DOWNLOAD_WAIT_MS }) => {
+export const takeDownload = async ({ download, accept, maxDownloadBytes, sessionMaxBytes, sessionUsedBytes, classifyUrl, store, waitMs = DOWNLOAD_WAIT_MS, downloadsDirectory = DOWNLOADS.directory, pollMs = POLL_MS }) => {
   const url = download.url();
   const suggestedFilename = String(download.suggestedFilename() ?? '').slice(0, 200) || null;
   const refuse = (reason, extra = {}) => {
@@ -83,25 +209,35 @@ export const takeDownload = async ({ download, accept, maxDownloadBytes, session
     return { state: 'refused', reason, message: DOWNLOAD_REFUSAL_MESSAGES[reason] ?? reason, url, suggestedFilename, ...extra };
   };
   if (!accept) return refuse('CLICK_DOWNLOADS_OFF');
-  const verdict = await classifyUrl(url);
-  if (verdict === 'BLOCKED' || verdict === 'LOCAL') return refuse('BLOCKED');
-  if (verdict === 'UNRESOLVABLE') return refuse('UNRESOLVABLE');
-  const temporaryPath = temporaryPathOf(download);
-  const cap = Math.min(maxDownloadBytes, Math.max(0, sessionMaxBytes - sessionUsedBytes()));
-  // watch the file while it arrives: over the cap it is cancelled at once
+  // fail closed: a download whose size cannot be watched while it arrives is never let through
+  const sizeWatch = createDownloadSizeWatch({ download, directory: downloadsDirectory });
+  if (!sizeWatch) return refuse('SIZE_UNWATCHABLE');
   let overCap = false;
   let timer = null;
-  const watcher = temporaryPath ? setInterval(() => {
-    if (sizeOnDisk(temporaryPath) > cap) {
-      overCap = true;
-      download.cancel().catch(() => {});
-    }
-  }, POLL_MS) : null;
+  let watcher = null;
   try {
+    const verdict = await classifyUrl(url);
+    if (verdict === 'BLOCKED' || verdict === 'LOCAL') return refuse('BLOCKED');
+    if (verdict === 'UNRESOLVABLE') return refuse('UNRESOLVABLE');
+    const cap = Math.min(maxDownloadBytes, Math.max(0, sessionMaxBytes - sessionUsedBytes()));
+    // watch the file while it arrives: over the cap it is cancelled at once
+    let finishWatch = () => {};
+    const overCapSeen = new Promise(resolve => { finishWatch = resolve; });
+    const check = () => {
+      if (!overCap && sizeWatch.currentBytes() > cap) {
+        overCap = true;
+        download.cancel().catch(() => {});
+        finishWatch({ overCap: true });
+      }
+    };
+    watcher = setInterval(check, pollMs);
+    check();
     const finished = await Promise.race([
-      download.path().then(path => ({ path })).catch(error => ({ error: String(error?.message ?? error) })),
+      download.path().then(filePath => ({ path: filePath })).catch(error => ({ error: String(error?.message ?? error) })),
+      overCapSeen,
       new Promise(resolve => { timer = setTimeout(() => resolve({ timeout: true }), waitMs); }),
     ]);
+    if (finished.path) check();
     if (overCap) return refuse(maxDownloadBytes <= cap ? 'TOO_LARGE' : 'SESSION_DOWNLOAD_LIMIT');
     if (finished.timeout) return refuse('TIMEOUT');
     if (!finished.path) return refuse('FAILED', { detail: finished.error ?? (await download.failure().catch(() => null)) });
@@ -120,5 +256,6 @@ export const takeDownload = async ({ download, accept, maxDownloadBytes, session
   } finally {
     if (watcher) clearInterval(watcher);
     clearTimeout(timer);
+    sizeWatch.release();
   }
 };

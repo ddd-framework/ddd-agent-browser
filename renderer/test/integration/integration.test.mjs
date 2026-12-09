@@ -376,7 +376,8 @@ const takeAllFiles = async (sessionKey, captureId, fileIds) => {
 
 test('healthz names the download features', async () => {
   const health = await fetch(`${endpoint}/healthz`).then(response => response.json());
-  assert.deepEqual(health.features, ['pageCapture', 'pageSnapshot', 'assetList', 'clickDownloads', 'logoCandidates', 'requestCaps', 'fileFetch']);
+  assert.deepEqual(health.features, ['pageCapture', 'pageSnapshot', 'assetList', 'clickDownloads', 'logoCandidates', 'requestCaps', 'fileUploads', 'configurableLimits', 'fileFetch']);
+  assert.equal(health.unavailableFeatures, undefined, 'the downloads directory exists: the size watch works');
   assert.equal(health.limits.maxTypedChars, 200);
   assert.equal(health.limits.assetMaxFileBytes, 25_000_000);
 });

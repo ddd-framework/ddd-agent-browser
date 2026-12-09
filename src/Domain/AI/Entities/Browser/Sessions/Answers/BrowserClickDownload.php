@@ -19,6 +19,9 @@ class BrowserClickDownload extends ValueObject
     /** @var string The refusal of a session opened without `acceptClickDownloads` */
     public const string REASON_CLICK_DOWNLOADS_OFF = 'CLICK_DOWNLOADS_OFF';
 
+    /** @var string The refusal of a renderer that cannot watch a download's size while it arrives (fails closed) */
+    public const string REASON_SIZE_UNWATCHABLE = 'SIZE_UNWATCHABLE';
+
     public ?string $tab = null;
 
     /** @var string|null `stored` or `refused` */
@@ -39,7 +42,7 @@ class BrowserClickDownload extends ValueObject
 
     public ?string $suggestedFilename = null;
 
-    /** @var string|null `CLICK_DOWNLOADS_OFF`, `BLOCKED`, `UNRESOLVABLE`, `TOO_LARGE`, `SESSION_DOWNLOAD_LIMIT`, `CAPTURE_STORE_FULL`, `TIMEOUT`, `FAILED` */
+    /** @var string|null `CLICK_DOWNLOADS_OFF`, `BLOCKED`, `UNRESOLVABLE`, `TOO_LARGE`, `SESSION_DOWNLOAD_LIMIT`, `CAPTURE_STORE_FULL`, `TIMEOUT`, `FAILED`, `SIZE_UNWATCHABLE` */
     public ?string $reason = null;
 
     public ?string $message = null;

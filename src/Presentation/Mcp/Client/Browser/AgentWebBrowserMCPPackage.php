@@ -220,7 +220,7 @@ class AgentWebBrowserMCPPackage extends AgentWebSavesMCPPackage
         return $browserGuidedMcpResponseDto;
     }
 
-    /** @var string Guidance beside a download the installation refuses (click downloads off) */
+    /** @var string Guidance beside a download the installation refuses (click downloads off, or the renderer cannot watch its size) */
     public const string CLICK_DOWNLOADS_OFF_GUIDANCE = 'Click downloads are switched off in this installation: save the file by its address with saveWebFile (a link\'s ref works as well).';
 
     /**
@@ -240,7 +240,10 @@ class AgentWebBrowserMCPPackage extends AgentWebSavesMCPPackage
     ): string {
         $downloadName = $browserClickDownload->suggestedFilename ?? $browserClickDownload->name ?? 'a file';
         if (!$browserClickDownload->isStored()) {
-            if ($browserClickDownload->reason === BrowserClickDownload::REASON_CLICK_DOWNLOADS_OFF) {
+            if (
+                $browserClickDownload->reason === BrowserClickDownload::REASON_CLICK_DOWNLOADS_OFF
+                || $browserClickDownload->reason === BrowserClickDownload::REASON_SIZE_UNWATCHABLE
+            ) {
                 $browserGuidedMcpResponseDto->addGuidanceLine(static::CLICK_DOWNLOADS_OFF_GUIDANCE);
             }
             return 'Download refused: ' . static::describeSiteFileName($downloadName)
