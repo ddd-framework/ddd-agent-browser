@@ -97,6 +97,9 @@ export class BrowserSession {
     this.tabs = new Map();
     this.adopting = new Map();
     this.pendingPopupUrls = new WeakMap();
+    // the first GET navigation of a new window whose page Playwright did not know yet (refused; the adopted tab loads it
+    // under the guard): {url, at}
+    this.unattributedPopupNavigations = [];
     this.tabCounter = 0;
     this.activeTab = null;
     this.events = [];
@@ -229,7 +232,7 @@ export class BrowserSession {
         return null;
       }
       const tab = await this.setupTab(page);
-      const pendingUrl = this.pendingPopupUrls.get(page);
+      const pendingUrl = this.pendingPopupUrls.get(page) ?? this.takeUnattributedPopupUrl(page);
       if (pendingUrl) {
         this.event('tabOpened', { tab: tab.id, url: clip(pendingUrl), byPage: true });
         this.popupsDuringAction?.push(tab.id);
@@ -343,13 +346,52 @@ export class BrowserSession {
     }
   }
 
-  /** The context-level layer: pages without the CDP guard send nothing; every first URL is checked once more. */
+  /**
+   * The URL a new window was refused while its page was unknown, for the first tab adopted afterwards that shows no
+   * page yet (within 10 s).
+   *
+   * @param {import('playwright-core').Page} page
+   * @returns {string|null}
+   */
+  takeUnattributedPopupUrl(page) {
+    const now = Date.now();
+    this.unattributedPopupNavigations = this.unattributedPopupNavigations.filter(entry => now - entry.at < 10_000);
+    if (!this.unattributedPopupNavigations.length) return null;
+    const url = page.url();
+    if (url !== 'about:blank' && !url.startsWith('chrome-error:')) return null;
+    return this.unattributedPopupNavigations.shift().url;
+  }
+
+  /**
+   * The context-level layer: pages without the CDP guard send nothing; every first URL is checked once more. A
+   * navigation whose page is not known yet (a new window's first request) is refused too: a route sees only the
+   * first URL of a redirect chain, so its hops would pass unchecked. The adopted tab loads the URL again under its
+   * CDP guard, which sees every hop.
+   */
   async routeLayer(route) {
     const request = route.request();
     let page = null;
+    let frameKnown = true;
     try {
       page = request.frame().page();
     } catch {
+      frameKnown = false;
+    }
+    if (!frameKnown) {
+      let isNavigation = true;
+      try {
+        isNavigation = request.isNavigationRequest();
+      } catch {
+        // unknown: treated as a navigation (refused)
+      }
+      if (isNavigation) {
+        if (request.method() === 'GET') {
+          this.unattributedPopupNavigations.push({ url: request.url(), at: Date.now() });
+          if (this.unattributedPopupNavigations.length > 10) this.unattributedPopupNavigations.shift();
+        }
+        this.event('blocked', { url: clip(request.url()), verdict: 'UNGUARDED_WINDOW', layer: 'context' });
+        return route.abort('blockedbyclient').catch(() => {});
+      }
       // a worker's request has no frame: the address check below still applies
     }
     if (page) {

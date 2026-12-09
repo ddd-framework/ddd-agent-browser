@@ -639,3 +639,24 @@ test('click downloads: off by default and said so; on, the file is stored with i
   const large = await clickDownload({ acceptClickDownloads: true, maxDownloadBytes: 4096 }, 'Große Datei');
   assert.deepEqual(large.clicked.downloads.map(entry => [entry.state, entry.reason]), [['refused', 'TOO_LARGE']]);
 });
+
+test('click downloads: a download that redirects into a private address is refused on every path (button, download link, new window)', async () => {
+  const opened = await session('open', { acceptClickDownloads: true, maxDownloadBytes: 4096 });
+  const downloads = [];
+  // a blocked hop leaves Chrome's error page: each click starts from the page again
+  for (const name of ['Umgeleiteter Knopf', 'Umgeleiteter Link', 'Umgeleitetes Fenster']) {
+    assert.equal((await session('navigate', { sessionKey: opened.sessionKey, url: `${site}/download-redirects` })).reason, 'OK');
+    const interactive = await session('snapshot', { sessionKey: opened.sessionKey, mode: 'interactive' });
+    const clicked = await session('act', { sessionKey: opened.sessionKey, action: 'click', ref: refOf(interactive.text, name) });
+    downloads.push(...(clicked.downloads ?? []));
+  }
+  await sleep(1500);
+  assert.deepEqual([...new Set(hitsFor('/download-redirect/').map(hit => hit.path))].sort(),
+    ['/download-redirect/attribute', '/download-redirect/button', '/download-redirect/window'], 'every first hop went out');
+  assert.deepEqual(hitsFor('/private-hit-click').map(hit => hit.path), [], 'no hop reached the private address');
+  assert.deepEqual(downloads.filter(entry => entry.state === 'stored'), [], JSON.stringify(downloads));
+  const { events } = await session('log', { sessionKey: opened.sessionKey });
+  const blocked = events.filter(entry => entry.type === 'blocked' || entry.type === 'downloadRefused').map(entry => entry.url ?? '');
+  assert.ok(blocked.some(url => url.includes('/private-hit-click-button')), `button hop blocked: ${JSON.stringify(events.slice(-12))}`);
+});
+

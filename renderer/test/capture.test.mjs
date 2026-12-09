@@ -134,3 +134,41 @@ test('streaming fetch: the whole file, the rest from an offset (Range or skipped
     server.close();
   }
 });
+
+test('plain fetch (assets, logo): every redirect hop passes the guard; a hop into a private address is refused before it is asked', async () => {
+  const { guardedFetch } = await import('../lib/fetch.mjs');
+  const { AddressGuard } = await import('../lib/guard.mjs');
+  const asked = [];
+  const server = http.createServer((request, response) => {
+    asked.push(`${request.headers.host?.split(':')[0]}${request.url}`);
+    if (request.url === '/logo-moved') {
+      response.writeHead(301, { Location: `http://cdn.example:${server.address().port}/logo.png` });
+      response.end();
+      return;
+    }
+    if (request.url === '/logo-internal') {
+      response.writeHead(302, { Location: `http://metadata.internal.example:${server.address().port}/secret` });
+      response.end();
+      return;
+    }
+    response.writeHead(200, { 'Content-Type': 'image/png' });
+    response.end(Buffer.from('png-bytes'));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  // files.example and cdn.example are public; metadata.internal.example answers a private address
+  const guard = new AddressGuard(async host => [{ address: host === 'metadata.internal.example' ? '10.0.0.7' : '93.184.215.14', family: 4 }]);
+  const lookup = (hostname, options, callback) => (options.all ? callback(null, [{ address: '127.0.0.1', family: 4 }]) : callback(null, '127.0.0.1', 4));
+  try {
+    const moved = await guardedFetch(`http://files.example:${port}/logo-moved`, { guard, lookup });
+    assert.equal(moved.reason, 'OK');
+    assert.equal(moved.finalUrl, `http://cdn.example:${port}/logo.png`);
+    const internal = await guardedFetch(`http://files.example:${port}/logo-internal`, { guard, lookup });
+    assert.equal(internal.reason, 'BLOCKED');
+    assert.equal(internal.finalUrl, `http://metadata.internal.example:${port}/secret`);
+    assert.deepEqual(asked.filter(entry => entry.startsWith('metadata.internal.example')), [], 'the private hop was never asked');
+  } finally {
+    server.close();
+  }
+});
+

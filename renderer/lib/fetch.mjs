@@ -13,17 +13,18 @@ export const MAX_FETCH_BYTES = SETTINGS.assetMaxFileBytes;
 
 /**
  * @param {string} url
- * @param {{maxBytes?: number, timeoutMs?: number, maxRedirects?: number, headers?: Record<string, string>, guard?: AddressGuard}} options
+ * @param {{maxBytes?: number, timeoutMs?: number, maxRedirects?: number, headers?: Record<string, string>, guard?: AddressGuard,
+ *   lookup?: Function}} options lookup: the connect's DNS lookup (tests only; the default connects to public addresses only)
  * @returns {Promise<{reason: string, url: string, finalUrl?: string, statusCode?: number, contentType?: string, body?: Buffer}>}
  */
-export const guardedFetch = async (url, { maxBytes = MAX_FETCH_BYTES, timeoutMs = SETTINGS.fetchTimeoutMs, maxRedirects = SETTINGS.fetchMaxRedirects, headers = {}, guard = new AddressGuard() } = {}) => {
+export const guardedFetch = async (url, { maxBytes = MAX_FETCH_BYTES, timeoutMs = SETTINGS.fetchTimeoutMs, maxRedirects = SETTINGS.fetchMaxRedirects, headers = {}, guard = new AddressGuard(), lookup = publicOnlyLookup } = {}) => {
   const deadline = Date.now() + timeoutMs;
   let currentUrl = url;
   for (let hop = 0; hop <= maxRedirects; hop++) {
     const verdict = await guard.classifyUrl(currentUrl);
     if (verdict === 'LOCAL' || verdict === 'BLOCKED') return { reason: 'BLOCKED', url, finalUrl: currentUrl };
     if (verdict === 'UNRESOLVABLE') return { reason: 'UNRESOLVABLE', url, finalUrl: currentUrl };
-    const answer = await requestOnce(currentUrl, { maxBytes, headers, remainingMs: deadline - Date.now() });
+    const answer = await requestOnce(currentUrl, { maxBytes, headers, remainingMs: deadline - Date.now(), lookup });
     if (answer.reason !== 'OK') return { ...answer, url, finalUrl: currentUrl };
     if (answer.statusCode >= 300 && answer.statusCode < 400 && answer.location) {
       currentUrl = new URL(answer.location, currentUrl).href;
@@ -35,7 +36,7 @@ export const guardedFetch = async (url, { maxBytes = MAX_FETCH_BYTES, timeoutMs 
   return { reason: 'TOO_MANY_REDIRECTS', url, finalUrl: currentUrl };
 };
 
-const requestOnce = (url, { maxBytes, headers, remainingMs }) => new Promise(resolve => {
+const requestOnce = (url, { maxBytes, headers, remainingMs, lookup }) => new Promise(resolve => {
   if (remainingMs <= 0) {
     resolve({ reason: 'TIMEOUT' });
     return;
@@ -45,7 +46,7 @@ const requestOnce = (url, { maxBytes, headers, remainingMs }) => new Promise(res
   const request = client.request(parsed, {
     method: 'GET',
     headers: { 'Accept': '*/*', 'Accept-Language': 'de-DE,de;q=0.9,en;q=0.8', ...headers },
-    lookup: publicOnlyLookup,
+    lookup,
     timeout: remainingMs,
     rejectUnauthorized: false,
   }, response => {

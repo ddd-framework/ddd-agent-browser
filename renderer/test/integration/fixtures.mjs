@@ -133,6 +133,18 @@ const pages = ({ port, privateHost }) => ({
     '/api/send': () => ({ type: 'text/plain', body: 'ok' }),
     '/api/form': () => html({ title: 'Danke', body: '<main><h1>Danke</h1></main>' }),
     '/redirect-private': () => ({ status: 302, location: `http://${privateHost}:${port}/private-hit` }),
+    // click downloads whose address redirects into a private address: a button (navigation), a link with `download`
+    // and a link that opens a new window; every hop must pass the guard, so /private-hit-click-* is never reached
+    '/download-redirects': () => html({
+      title: 'Umleitungen',
+      body: `<main><h1>Umleitungen</h1>
+        <button type="button" onclick="location.href='/download-redirect/button'">Umgeleiteter Knopf</button>
+        <a href="/download-redirect/attribute" download="liste.pdf">Umgeleiteter Link</a>
+        <a href="/download-redirect/window" target="_blank">Umgeleitetes Fenster</a></main>`,
+    }),
+    '/download-redirect/button': () => ({ status: 302, location: `http://${privateHost}:${port}/private-hit-click-button` }),
+    '/download-redirect/attribute': () => ({ status: 302, location: `http://${privateHost}:${port}/private-hit-click-attribute` }),
+    '/download-redirect/window': () => ({ status: 302, location: `http://${privateHost}:${port}/private-hit-click-window` }),
     '/redirect-loop': () => ({ status: 302, location: '/redirect-loop2' }),
     '/redirect-loop2': () => ({ status: 302, location: '/redirect-loop' }),
     '/subframe': () => html({
@@ -171,7 +183,8 @@ export const startFixtureServer = async ({ port = 0, privateHost = '127.0.0.1', 
       if (serveDownloadSite({ request, response, host, pathname: url.pathname, sitesFolder, privateHost: state.privateHost, port: server.address().port })) return;
       const route = pages({ port: server.address().port, privateHost: state.privateHost })[host]?.[url.pathname];
       if (!route) {
-        response.writeHead(url.pathname.startsWith('/private-hit') ? 200 : 404, { 'Content-Type': 'text/plain' });
+        // a private hit answers as an attachment: had it passed, a download would hold the bytes
+        response.writeHead(url.pathname.startsWith('/private-hit') ? 200 : 404, { 'Content-Type': 'text/plain', ...(url.pathname.startsWith('/private-hit-click') ? { 'Content-Disposition': 'attachment; filename="intern.txt"' } : {}) });
         response.end(url.pathname.startsWith('/private-hit') ? 'reached' : 'not found');
         return;
       }
