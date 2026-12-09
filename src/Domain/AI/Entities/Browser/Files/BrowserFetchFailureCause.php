@@ -7,8 +7,8 @@ namespace DDD\Domain\AI\Entities\Browser\Files;
 use DDD\Domain\Base\Entities\ValueObject;
 
 /**
- * Why the renderer's guarded fetch of a file failed (`cause` of a `FETCH_FAILED` or `TIMEOUT` outcome of
- * `POST /browser/fetch`): the phase it reached, the error code, and the address it tried last with its family. Read
+ * Why the renderer's guarded fetch of a file failed (`cause` of a `FETCH_FAILED`, `TIMEOUT` or `TLS_INVALID`
+ * outcome of `POST /browser/fetch`): the phase it reached, the error code, and the address it tried last with its family. Read
  * only through {@see fromRendererData()}, which keeps only values of the expected shape (a phase name, an upper-case
  * code, an IP address), so the description carries no text of the site.
  */

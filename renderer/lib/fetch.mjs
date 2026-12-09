@@ -155,7 +155,7 @@ const askHop = async (ask, hopHeaders) => {
 /** One file of the plain fetch: RENDER_ASSET_MAX_FILE_BYTES (25,000,000); a request may ask for less. */
 export const MAX_FETCH_BYTES = SETTINGS.assetMaxFileBytes;
 
-/** The request options every hop shares: the guarded lookup, every checked address tried (IPv4 first), no cert check */
+/** The request options every hop shares: the guarded lookup, every checked address tried (IPv4 first), the server certificate verified */
 const hopRequestOptions = lookup => ({ lookup, autoSelectFamily: true, rejectUnauthorized: true });
 
 /** The reason of a request error that is no plain failure */

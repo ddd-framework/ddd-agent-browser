@@ -45,7 +45,7 @@ class BrowserFetchedFile extends ValueObject
     /** @var int|null The cap of the whole file in force (the renderer's `X-Fetch-Max-Bytes` or `maxBytes`, else the one asked for) */
     public ?int $maxBytes = null;
 
-    /** @var BrowserFetchFailureCause|null Why a `FETCH_FAILED` or `TIMEOUT` failed (phase, code, family, address) */
+    /** @var BrowserFetchFailureCause|null Why a `FETCH_FAILED`, `TIMEOUT` or `TLS_INVALID` failed (phase, code, family, address) */
     public ?BrowserFetchFailureCause $cause = null;
 
     public const string REASON_TRANSPORT_FAILED = 'TRANSPORT_FAILED';

@@ -603,8 +603,8 @@ const FETCH_TOO_LARGE_MESSAGE = DOWNLOAD_REFUSAL_MESSAGES.TOO_LARGE;
  * it), X-Fetch-Max-Bytes (the cap in force). A file announced over the cap is the JSON outcome TOO_LARGE before a byte
  * is read; a file without an announced size streams up to the cap, then the connection is cut without the end of the
  * chunked body (never a complete-looking answer): the caller reads a cut stream at the cap as TOO_LARGE. Every other
- * outcome is the usual JSON {status: 200, data: {reason, …}}; FETCH_FAILED and TIMEOUT carry `cause` {phase, code,
- * family, address}.
+ * outcome is the usual JSON {status: 200, data: {reason, …}}; FETCH_FAILED, TIMEOUT and TLS_INVALID (the server's
+ * certificate does not verify) carry `cause` {phase, code, family, address}.
  */
 const handleFetch = async (request, response) => {
   const callerClass = callers.resolve(request);

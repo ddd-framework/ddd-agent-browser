@@ -505,9 +505,10 @@ is cut off (the caller continues at its offset). Every other outcome is the usua
 
 **TLS.** Every hop verifies the server's certificate against the system's trust store, like a browser (since 0.10.6;
 before, certificates were not checked). A server whose certificate is expired, self-signed, has an incomplete chain or
-names another host is refused `TLS_INVALID` with its `cause` (`tls CERT_HAS_EXPIRED …`, `CERTIFICATE_ERROR_CODES` in
-`lib/fetch.mjs`); there is no switch and no fetch without the check. The same holds for the guarded fetch of a
-click-navigated file (inline PDF), logo pictures and assets.
+names another host is refused `TLS_INVALID` with its `cause` (`tls CERT_HAS_EXPIRED …`, `CERTIFICATE_ERROR_CODES` and
+`isCertificateError()` in `lib/fetch.mjs`); there is no switch and no fetch without the check. The same holds for the
+guarded fetch of a click-navigated file (inline PDF), logo pictures and assets. Pages the browser itself loads (renders,
+sessions, and a click download Chrome takes) are not covered: their browser contexts run with `ignoreHTTPSErrors`.
 
 **Byte cap.** The cap is the request's `maxBytes`, at most `RENDER_FETCH_MAX_BYTES` (50 MiB; it holds also when a
 caller sends none), counted for the whole file (an `offset` counts as received). Fail closed:
