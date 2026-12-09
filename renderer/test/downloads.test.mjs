@@ -179,6 +179,12 @@ test('the file a navigation answered: by the guarded fetch with the cap, fail cl
   assert.equal(blocked.reason, 'BLOCKED');
   const httpError = await takeNavigatedFile({ ...base, store: new CaptureStore(10_000), fetchFile: async () => ({ reason: 'HTTP_ERROR' }) });
   assert.equal(httpError.reason, 'FAILED');
+  const cause = { phase: 'connect', code: 'ENETUNREACH', family: 'IPv6', address: '2001:db8::1' };
+  const failed = await takeNavigatedFile({ ...base, store: new CaptureStore(10_000), fetchFile: async () => ({ reason: 'FETCH_FAILED', cause }) });
+  assert.equal(failed.reason, 'FAILED');
+  assert.equal(failed.detail, 'FETCH_FAILED');
+  assert.deepEqual(failed.cause, cause);
+  assert.equal(failed.message, 'the renderer could not fetch the file the click opened (connect ENETUNREACH IPv6 [2001:db8::1])', 'the cause reaches the caller');
   const off = await takeNavigatedFile({ ...base, accept: false, store: new CaptureStore(10_000), fetchFile });
   assert.equal(off.reason, 'CLICK_DOWNLOADS_OFF');
   assert.deepEqual(fetched, [1000], 'off: nothing fetched');

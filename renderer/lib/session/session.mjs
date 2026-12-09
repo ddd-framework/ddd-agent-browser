@@ -23,7 +23,7 @@ import { snapshotPage } from '../analysis/page-snapshot.mjs';
 import { AssetRegistry, assetKeyOf, buildAssetList, collectAssetsInPage, pageAssetList } from '../analysis/asset-list.mjs';
 import { saveAssets } from '../analysis/asset-save.mjs';
 import { buildLogoContactSheet, describeLogoCandidate, exportLogoCandidate, findLogoCandidates } from '../analysis/logo.mjs';
-import { guardedFetch } from '../fetch.mjs';
+import { formatCause, guardedFetch } from '../fetch.mjs';
 import { SETTINGS, capRequested } from '../settings.mjs';
 
 /** The session limits; the environment sets them (lib/settings.mjs, RENDER_SESSION_*). */
@@ -333,7 +333,7 @@ export class BrowserSession {
       .catch(error => ({ state: 'refused', reason: 'FAILED', message: String(error?.message ?? error).split('\n')[0], url, suggestedFilename: null }))
       .then(result => {
         if (result.state === 'stored') this.downloadBytes += result.size;
-        this.event(result.state === 'stored' ? 'downloadStored' : 'downloadRefused', { tab: tab.id, url: clip(result.url), reason: result.reason ?? null, size: result.size ?? null, ...(result.via ? { via: result.via } : {}) });
+        this.event(result.state === 'stored' ? 'downloadStored' : 'downloadRefused', { tab: tab.id, url: clip(result.url), reason: result.reason ?? null, size: result.size ?? null, ...(result.via ? { via: result.via } : {}), ...(result.cause ? { cause: formatCause(result.cause) } : {}) });
         return { tab: tab.id, ...result, url: clip(result.url, 2048) };
       });
   }

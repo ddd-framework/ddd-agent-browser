@@ -34,7 +34,7 @@ import { FIXTURE_HOSTS } from './lib/guard.mjs';
 import { launchChrome } from './lib/chrome.mjs';
 import { SessionManager, sessionLimitsFromEnv } from './lib/session/manager.mjs';
 import { SESSION_ACTIONS, validateSessionRequest } from './lib/session/requests.mjs';
-import { guardedStream } from './lib/fetch.mjs';
+import { formatCause, guardedStream } from './lib/fetch.mjs';
 import { createIncarnation, parseSessionKey } from './lib/peer/session-key.mjs';
 import { createPeers, PEER_HEADER, PEER_TOKEN_HEADER, PEER_STATE_PATH } from './lib/peer/peers.mjs';
 import { decideRoute, isCreate, placeOnPeers, TRY_NEXT_STATUSES } from './lib/peer/router.mjs';
@@ -43,7 +43,7 @@ import { createDrain } from './lib/peer/drain.mjs';
 import { createMetrics, METRICS_CONTENT_TYPE } from './lib/metrics.mjs';
 import { SETTINGS, settingsView } from './lib/settings.mjs';
 import { CAPTURE_STORE_BYTES } from './lib/session/capture-store.mjs';
-import { DOWNLOADS } from './lib/session/downloads.mjs';
+import { DOWNLOAD_REFUSAL_MESSAGES, DOWNLOADS } from './lib/session/downloads.mjs';
 
 /**
  * The session features /healthz names (a caller offers a tool only for a named feature): pageCapture (the capture
@@ -585,13 +585,26 @@ const validateFetchRequest = body => {
   if (!Number.isSafeInteger(offset) || offset < 0) throw Object.assign(new Error('offset must be a whole number of bytes'), { statusCode: 400 });
   const userAgent = typeof body.userAgent === 'string' && body.userAgent.length <= 400 ? body.userAgent : null;
   const referer = typeof body.referer === 'string' && body.referer.length <= 2048 && /^https?:\/\//.test(body.referer) ? body.referer : null;
-  return { url: parsed.href, offset, userAgent, referer };
+  if (body.maxBytes !== undefined && body.maxBytes !== null && (!Number.isSafeInteger(body.maxBytes) || body.maxBytes < 1)) {
+    throw Object.assign(new Error('maxBytes must be a whole number of bytes above 0'), { statusCode: 400 });
+  }
+  // the caller may ask for less than the renderer's ceiling, never for more
+  const maxBytes = Math.min(body.maxBytes ?? SETTINGS.fetchMaxBytes, SETTINGS.fetchMaxBytes);
+  return { url: parsed.href, offset, userAgent, referer, maxBytes };
 };
 
+/** The sentence of a fetch over its cap: the one a click download over its cap answers */
+const FETCH_TOO_LARGE_MESSAGE = DOWNLOAD_REFUSAL_MESSAGES.TOO_LARGE;
+
 /**
- * One public file as a byte stream. Outcome headers: X-Fetch-Reason OK, X-Fetch-Final-Url, X-Fetch-Status,
- * X-Fetch-Content-Type (what the server claimed; the caller types by the bytes), X-Fetch-Offset, X-Fetch-Total-Size
- * (when the server named it). Every other outcome is the usual JSON {status: 200, data: {reason, …}}.
+ * One public file as a byte stream, capped for the whole file (`maxBytes` of the request, at most
+ * RENDER_FETCH_MAX_BYTES). Outcome headers: X-Fetch-Reason OK, X-Fetch-Final-Url, X-Fetch-Status, X-Fetch-Content-Type
+ * (what the server claimed; the caller types by the bytes), X-Fetch-Offset, X-Fetch-Total-Size (when the server named
+ * it), X-Fetch-Max-Bytes (the cap in force). A file announced over the cap is the JSON outcome TOO_LARGE before a byte
+ * is read; a file without an announced size streams up to the cap, then the connection is cut without the end of the
+ * chunked body (never a complete-looking answer): the caller reads a cut stream at the cap as TOO_LARGE. Every other
+ * outcome is the usual JSON {status: 200, data: {reason, …}}; FETCH_FAILED and TIMEOUT carry `cause` {phase, code,
+ * family, address}.
  */
 const handleFetch = async (request, response) => {
   const callerClass = callers.resolve(request);
@@ -602,6 +615,8 @@ const handleFetch = async (request, response) => {
   const startedAt = Date.now();
   let job = null;
   let reason = null;
+  let cause = null;
+  let userAgentRepeated = false;
   let bytes = 0;
   try {
     job = validateFetchRequest(await readJson(request));
@@ -609,9 +624,17 @@ const handleFetch = async (request, response) => {
     if (job.userAgent) headers['User-Agent'] = job.userAgent;
     // the page that showed or linked the file, as Chrome would send it (strict-origin-when-cross-origin, no fragment)
     Object.assign(headers, refererHeader(job.referer, job.url));
-    const answer = await guardedStream(job.url, { offset: job.offset, idleTimeoutMs: FETCH_IDLE_TIMEOUT_MS, headers });
+    const answer = await guardedStream(job.url, { offset: job.offset, maxBytes: job.maxBytes, idleTimeoutMs: FETCH_IDLE_TIMEOUT_MS, headers });
     reason = answer.reason;
-    if (answer.reason !== 'OK') return sendJson(response, 200, { status: 200, data: { reason: answer.reason, url: job.url, finalUrl: answer.finalUrl ?? null, statusCode: answer.statusCode ?? null } });
+    cause = answer.cause ?? null;
+    userAgentRepeated = answer.userAgentRepeated === true;
+    if (answer.reason !== 'OK') {
+      return sendJson(response, 200, { status: 200, data: {
+        reason: answer.reason, url: job.url, finalUrl: answer.finalUrl ?? null, statusCode: answer.statusCode ?? null,
+        ...(answer.reason === 'TOO_LARGE' ? { maxBytes: job.maxBytes, totalSize: answer.totalSize ?? null, message: FETCH_TOO_LARGE_MESSAGE } : {}),
+        ...(answer.cause ? { cause: answer.cause } : {}),
+      } });
+    }
     response.writeHead(200, {
       'Content-Type': 'application/octet-stream',
       'X-Fetch-Reason': 'OK',
@@ -619,14 +642,24 @@ const handleFetch = async (request, response) => {
       'X-Fetch-Status': String(answer.statusCode),
       'X-Fetch-Content-Type': String(answer.contentType ?? '').slice(0, 200).replace(/[^\x20-\x7e]/g, ''),
       'X-Fetch-Offset': String(job.offset),
+      'X-Fetch-Max-Bytes': String(job.maxBytes),
       ...(answer.totalSize !== null ? { 'X-Fetch-Total-Size': String(answer.totalSize) } : {}),
     });
     await new Promise(resolve => {
       answer.stream.on('data', chunk => { bytes += chunk.length; });
       answer.stream.on('error', () => { reason = 'FETCH_INTERRUPTED'; response.destroy(); resolve(); });
       response.on('close', () => { answer.abort(); resolve(); });
-      answer.stream.on('end', resolve);
-      answer.stream.pipe(response);
+      answer.stream.on('end', () => {
+        if (answer.isOverCap()) {
+          // over the cap: the bytes up to it are written, then the connection ends without the chunked body's end
+          reason = 'TOO_LARGE';
+          response.socket?.end();
+        } else {
+          response.end();
+        }
+        resolve();
+      });
+      answer.stream.pipe(response, { end: false });
     });
   } catch (error) {
     const statusCode = error.statusCode ?? 500;
@@ -634,7 +667,8 @@ const handleFetch = async (request, response) => {
     if (!response.headersSent) sendError(response, statusCode, String(error.message ?? error).split('\n')[0]);
   } finally {
     activeFetches.set(callerClass, (activeFetches.get(callerClass) ?? 1) - 1);
-    log('info', 'fetch', { callerClass, reason, host: job ? hostOf(job.url) : null, offset: job?.offset ?? null, bytes, totalMs: Date.now() - startedAt });
+    log('info', 'fetch', { callerClass, reason, host: job ? hostOf(job.url) : null, offset: job?.offset ?? null, maxBytes: job?.maxBytes ?? null, bytes, totalMs: Date.now() - startedAt,
+      ...(cause ? { cause: formatCause(cause) } : {}), ...(userAgentRepeated ? { userAgentRepeated } : {}) });
   }
 };
 

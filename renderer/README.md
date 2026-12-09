@@ -32,7 +32,7 @@ A route of the other role answers `404`. The roles `session` and `all` also open
 | | |
 |---|---|
 | Port | `PORT` (8080) |
-| `GET /healthz` | `200 {"status":"ok","contractVersion":"0.1.0","chromeVersion":"…","role":"session","features":["pageCapture","pageSnapshot","assetList","clickDownloads","logoCandidates","requestCaps","fileFetch"],"limits":{"assetMaxFileBytes":25000000,"captureStoreBytes":96000000,"maxTypedChars":200,"downloadMaxBytes":52428800,"downloadSessionBytes":150000000},"sessions":{"prod":1},"pod":{"incarnation":"0f1e2d3c4b5a6978"},"caps":{"prod":4},"draining":false,"peerService":null}` once Chrome runs, `503 {"status":"starting",…}` before; no auth. `pod`, `caps`, `draining`, `peerService` only in the session roles; with peers also `"peers":{"seen":2,"reachable":2,"checkedAt":"…","drainingPeers":[],"unreachablePeers":[]}` ("Several session pods" › Peer table) and 200 only once the first peer round has ended (whatever it found). It never asks DNS or a peer itself, a lost peer never changes it, and it stays 200 while draining |
+| `GET /healthz` | `200 {"status":"ok","contractVersion":"0.1.0","chromeVersion":"…","role":"session","features":["pageCapture","pageSnapshot","assetList","clickDownloads","logoCandidates","requestCaps","fileFetch"],"limits":{"assetMaxFileBytes":25000000,"captureStoreBytes":96000000,"maxTypedChars":200,"downloadMaxBytes":52428800,"downloadSessionBytes":150000000,"fetchMaxBytes":52428800},"sessions":{"prod":1},"pod":{"incarnation":"0f1e2d3c4b5a6978"},"caps":{"prod":4},"draining":false,"peerService":null}` once Chrome runs, `503 {"status":"starting",…}` before; no auth. `pod`, `caps`, `draining`, `peerService` only in the session roles; with peers also `"peers":{"seen":2,"reachable":2,"checkedAt":"…","drainingPeers":[],"unreachablePeers":[]}` ("Several session pods" › Peer table) and 200 only once the first peer round has ended (whatever it found). It never asks DNS or a peer itself, a lost peer never changes it, and it stays 200 while draining |
 | Contract version | the `version` of `package.json`, which the release workflow sets to the release tag. Within one major the contract only grows |
 | Features | `features` in `/healthz`: `pageCapture` (the `capture` analysis and the `files` action, role `session` or `all`), `pageSnapshot` (the `pageSnapshot` action), `assetList` (`assets`, `saveAssets`, asset ids in text snapshots), `clickDownloads` (`acceptClickDownloads` of `open`, `downloads[]` of `act` and `navigate`), `logoCandidates` (the `logo` action and the rebuilt logo ranking), `requestCaps` (the per-request caps `maxFileBytes`, `maxBytes`, `maxDownloadBytes` and the session's `limits`), `fileFetch` (`POST /browser/fetch`, every role). A caller offers a tool only when the renderer names its feature. A session feature this pod cannot serve is left out and named with its reason in `unavailableFeatures` (`{"clickDownloads": "no downloads directory: …"}`) |
 | Limits | `limits` in `/healthz` (session roles too): the caps of the deployment (`assetMaxFileBytes`, `captureStoreBytes`, `maxTypedChars`, `downloadMaxBytes`, `downloadSessionBytes`, `uploadMaxBytes`, `uploadSessionBytes`, `uploadMaxFilesPerClick`, `maxTabs`, `maxNavigations`, `maxTransferBytes`, `snapshotMaxChars`, `screenshotMaxBytes`, `screenshotFormats`, `filesPacketBytes`; "Environment"). A request may ask for less (never more). Features `fileUploads` and `configurableLimits` name this release |
@@ -457,16 +457,50 @@ answer names what happened: `fileChoosers[{state: "filled", files[{name, size}]}
 
 ## File fetch (`POST /browser/fetch`, every role)
 
-Body `url` (http/https), `offset` (bytes already received, default 0), optional `userAgent`, `referer` (the page
-that showed or linked the file; sent as Chrome would send it: › Click downloads › Referer of fetched files). The same
-guarded fetch as the analyses (every hop checked, the connect pinned to the checked public address, at most 5
-redirects), as a **stream without a size limit**: `200 application/octet-stream` with the headers `X-Fetch-Reason: OK`,
-`X-Fetch-Final-Url`, `X-Fetch-Status`, `X-Fetch-Content-Type` (what the server claimed), `X-Fetch-Offset`,
-`X-Fetch-Total-Size` (when the server named it). `offset` asks the server for the rest (`Range`); a server that
-answers the whole file has its first `offset` bytes skipped by the renderer, so the stream always starts at `offset`. A
-transfer without progress for `RENDER_FETCH_IDLE_TIMEOUT_MS` is cut off (the caller continues at its offset). Every
-other outcome is the usual JSON `{"status":200,"data":{"reason":"BLOCKED"|"UNRESOLVABLE"|"HTTP_ERROR"|"OUT_OF_RANGE"|
-"TIMEOUT"|"TOO_MANY_REDIRECTS"|"FETCH_FAILED", url, finalUrl, statusCode}}`.
+Body `url` (http/https), `offset` (bytes already received, default 0), optional `maxBytes` (the cap of the whole
+file; PHP sends `AI.Browser.downloads.maxDownloadBytes`, the cap of a click download), `userAgent`, `referer` (the
+page that showed or linked the file; sent as Chrome would send it: › Click downloads › Referer of fetched files). The
+same guarded fetch as the analyses (every hop checked, the connect pinned to the checked public addresses, at most 5
+redirects), as a **stream with a cap on the whole file**: `200 application/octet-stream` with the headers
+`X-Fetch-Reason: OK`, `X-Fetch-Final-Url`, `X-Fetch-Status`, `X-Fetch-Content-Type` (what the server claimed),
+`X-Fetch-Offset`, `X-Fetch-Total-Size` (when the server named it), `X-Fetch-Max-Bytes` (the cap in force). `offset`
+asks the server for the rest (`Range`); a server that answers the whole file has its first `offset` bytes skipped by
+the renderer, so the stream always starts at `offset`. A transfer without progress for `RENDER_FETCH_IDLE_TIMEOUT_MS`
+is cut off (the caller continues at its offset). Every other outcome is the usual JSON
+`{"status":200,"data":{"reason":"BLOCKED"|"UNRESOLVABLE"|"HTTP_ERROR"|"OUT_OF_RANGE"|"TIMEOUT"|"TOO_MANY_REDIRECTS"|
+"FETCH_FAILED"|"TOO_LARGE", url, finalUrl, statusCode}}`.
+
+**Byte cap.** The cap is the request's `maxBytes`, at most `RENDER_FETCH_MAX_BYTES` (50 MiB; it holds also when a
+caller sends none), counted for the whole file (an `offset` counts as received). Fail closed:
+
+- a file whose size is announced over the cap (`Content-Length`, or the total of a `Content-Range`) is the JSON outcome
+  `TOO_LARGE` with `maxBytes`, `totalSize` and `message` (`the file is larger than the cap per download`, the sentence
+  of a click download over its cap) before a byte of its body is read; an `offset` past the cap is `TOO_LARGE` at once;
+- a file without an announced size streams up to the cap; the first byte over it aborts the source connection, and the
+  answer ends after the bytes up to the cap **without the end of its chunked body** (the connection is closed): a
+  client never reads it as complete. PHP reads a cut stream that reached `X-Fetch-Max-Bytes` as `TOO_LARGE` and never
+  writes more than its own cap either (so a renderer before 0.10.4, which streams without a cap, is stopped there).
+
+One refused file is fetched once: `TOO_LARGE` fails the file at once (no retry, no second transfer by the worker).
+
+**Addresses and families.** The guard resolves every address of the host (A and AAAA) and refuses the host when one is
+not public; the connect gets all of them, **IPv4 first**, and tries the next checked address when one cannot be
+reached (`ENETUNREACH`, `EHOSTUNREACH`, `ECONNREFUSED`, no answer within 250 ms: Node's `autoSelectFamily`). A pod
+without an IPv6 route therefore reaches a host with A and AAAA records over IPv4.
+
+**User-Agent.** The request's `userAgent`, else `Mozilla/5.0 (compatible; ddd-agent-browser-renderer/<version>)`.
+Some file servers cut the connection right after they read a browser's User-Agent from a client whose TLS handshake is
+no browser's (and also when none is sent): a request that loses its connection in the http phase before any answer
+(`ECONNRESET`) is asked once more under the renderer's own name (log field `userAgentRepeated`). The same holds for
+the guarded fetch of a click-navigated file, logo pictures and assets.
+
+**Cause of a failure.** `FETCH_FAILED` and `TIMEOUT` carry `cause`
+`{"phase":"dns"|"connect"|"tls"|"http","code":"ENETUNREACH","family":"IPv6","address":"2001:db8::1","tried":2}`
+(`tried` only when several addresses were tried; for a connect that failed on every address, the last one). The log
+line `fetch` names it (`"cause":"connect ENETUNREACH IPv6 [2001:db8::1]"`), a click download refused `FAILED` carries
+it as `cause` and in its `message` (`the renderer could not fetch the file the click opened (connect ENETUNREACH IPv6
+[2001:db8::1])`); PHP shows it after the reason (`BrowserFetchFailureCause`). Only error codes and IP addresses, no
+text of the site.
 
 ## Environment
 
@@ -489,6 +523,7 @@ other outcome is the usual JSON `{"status":200,"data":{"reason":"BLOCKED"|"UNRES
 | `RENDER_DOWNLOADS_DIR` | a fresh private directory below the temp directory | where Chrome writes click downloads (the size watch's fallback looks there); not writable: click downloads are refused (`unavailableFeatures`) |
 | `RENDER_CAPTURE_MAX_SCREENSHOT_HEIGHT` | 200,000 | page height the screenshot parts of a capture cover |
 | `RENDER_FETCH_IDLE_TIMEOUT_MS` | 30,000 | a transfer without progress for this long is cut off |
+| `RENDER_FETCH_MAX_BYTES` | 52,428,800 | the whole file of one `POST /browser/fetch` (also without `maxBytes`); a request's `maxBytes` may ask for less (File fetch › Byte cap); named in `/healthz` `limits` (`fetchMaxBytes`) |
 | `RENDER_SESSION_IDLE_SECONDS` | 300 | idle close of a session (at least 30); with a waiting release `max(idle, 900)` |
 | `RENDER_SESSION_MAX_SECONDS` | 1800 | maximum age of a session (at least the idle time); a bad value stops the start |
 | `RENDER_PEER_SERVICE` | — | peer mode: the DNS name of the **headless** Service of the session pods (never the ClusterIP Service) |

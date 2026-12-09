@@ -13,6 +13,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { formatCause } from '../fetch.mjs';
 import { SETTINGS } from '../settings.mjs';
 
 /**
@@ -178,6 +179,9 @@ export const fileNameOfResponse = (url, disposition) => {
   }
 };
 
+/** The sentence of a click's file the renderer's guarded fetch could not take (the cause follows in brackets) */
+export const NAVIGATED_FILE_FETCH_FAILED_MESSAGE = 'the renderer could not fetch the file the click opened';
+
 /** The refusal reason of a guarded fetch's answer, as a click download names it */
 const FETCH_REFUSALS = { BLOCKED: 'BLOCKED', UNRESOLVABLE: 'UNRESOLVABLE', TIMEOUT: 'TIMEOUT' };
 
@@ -201,7 +205,16 @@ export const takeNavigatedFile = async ({ url, disposition = null, accept, maxDo
   const capReason = cap === maxDownloadBytes ? 'TOO_LARGE' : (cap === sessionLeft ? 'SESSION_DOWNLOAD_LIMIT' : 'CAPTURE_STORE_FULL');
   const fetched = await fetchFile(url, cap);
   if (fetched.reason === 'TOO_LARGE') return refuse(capReason);
-  if (fetched.reason !== 'OK' || !fetched.body) return refuse(FETCH_REFUSALS[fetched.reason] ?? 'FAILED', { detail: fetched.reason });
+  if (fetched.reason !== 'OK' || !fetched.body) {
+    const reason = FETCH_REFUSALS[fetched.reason] ?? 'FAILED';
+    // the cause of a failed fetch (phase, code, family, address) in the sentence the caller shows
+    const causeLine = formatCause(fetched.cause);
+    return refuse(reason, {
+      detail: fetched.reason,
+      ...(fetched.cause ? { cause: fetched.cause } : {}),
+      ...(causeLine && reason === 'FAILED' ? { message: `${NAVIGATED_FILE_FETCH_FAILED_MESSAGE} (${causeLine})` } : {}),
+    });
+  }
   const bytes = fetched.body;
   const decision = decideDownload({ size: bytes.length, maxDownloadBytes, sessionUsedBytes: sessionUsedBytes(), sessionMaxBytes, storeFreeBytes: store.freeBytes });
   if (!decision.store) return refuse(decision.reason, { size: bytes.length });

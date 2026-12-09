@@ -206,6 +206,13 @@ const pages = ({ port, privateHost }) => ({
     // the same file from a server that answers only after 12 s (a file built before its first byte): longer than the
     // click's own wait for a navigation (10 s) and the configured download wait of the test container (7 s)
     '/files/langsam.bin': () => ({ type: 'application/octet-stream', size: CROSS_HOST_LARGE_FILE_BYTES, delayMs: 12_000 }),
+    // the large file without an announced size (chunked): a cap can only stop it while it streams
+    '/files/ohne-laenge.bin': () => ({ type: 'application/octet-stream', size: CROSS_HOST_LARGE_FILE_BYTES, chunked: true }),
+    // a file server that cuts the connection after a browser's User-Agent from a client that is no browser, and lets a
+    // plainly named client through (the renderer's own name)
+    '/files/nur-programme.bin': (query, request) => (String(request.headers['user-agent'] ?? '').includes('(compatible; ddd-agent-browser-renderer/')
+      ? { type: 'application/octet-stream', body: Buffer.from('programm-datei') }
+      : { cut: true }),
     // hotlink protection: only a request whose Referer is a page of fixtures.test gets the file
     '/hotlink/bericht.pdf': (query, request) => (String(request.headers.referer ?? '').startsWith(`http://fixtures.test:${port}/`)
       ? { type: 'application/pdf', body: PRICE_LIST_PDF }
@@ -254,8 +261,12 @@ export const startFixtureServer = async ({ port = 0, privateHost = '127.0.0.1', 
     });
     const respond = answer => {
       if (response.destroyed) return;
+      if (answer.cut) {
+        request.socket.destroy();
+        return;
+      }
       if (answer.size !== undefined) {
-        response.writeHead(200, { 'Content-Type': answer.type, 'Content-Length': answer.size });
+        response.writeHead(200, { 'Content-Type': answer.type, ...(answer.chunked ? {} : { 'Content-Length': answer.size }) });
         const chunk = Buffer.alloc(64 * 1024);
         let written = 0;
         const writeMore = () => {

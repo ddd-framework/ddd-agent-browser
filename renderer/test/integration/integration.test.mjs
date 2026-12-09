@@ -478,6 +478,70 @@ test('fetch: a large file streams whole and from an offset; a public page that r
   assert.equal(unknown.status, 401);
 });
 
+test('fetch cap: a file announced over the cap is refused before its body, one without a size is cut at the cap, one at the cap streams whole', async () => {
+  const local = fs.readFileSync(path.join(SITES_FOLDER, 'shop/media/werkstatt-rundgang.mp4'));
+  const stream = async body => fetch(`${endpoint}/browser/fetch`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Render-Token': TOKENS.prod }, body: JSON.stringify(body) });
+  const health = await (await fetch(`${endpoint}/healthz`)).json();
+  assert.equal(health.limits.fetchMaxBytes, 52_428_800, 'the ceiling of the renderer (RENDER_FETCH_MAX_BYTES)');
+
+  const hitsBefore = hitsFor('/files/gross.bin').length;
+  // no maxBytes: the renderer's ceiling (50 MiB) holds against the announced 100 MiB
+  const announced = await (await stream({ url: `http://other.test:${fixtures.port}/files/gross.bin` })).json();
+  assert.equal(announced.data.reason, 'TOO_LARGE', JSON.stringify(announced));
+  assert.equal(announced.data.maxBytes, 52_428_800);
+  assert.equal(announced.data.totalSize, 100 * 1024 * 1024);
+  assert.equal(announced.data.message, 'the file is larger than the cap per download');
+  assert.equal(hitsFor('/files/gross.bin').length, hitsBefore + 1, 'asked once');
+  const asked = await (await stream({ url: `http://other.test:${fixtures.port}/files/gross.bin`, maxBytes: 1_000_000 })).json();
+  assert.deepEqual([asked.data.reason, asked.data.maxBytes], ['TOO_LARGE', 1_000_000], 'the caller asks for less');
+  const tooMuch = await (await stream({ url: `http://other.test:${fixtures.port}/files/gross.bin`, maxBytes: 200 * 1024 * 1024 })).json();
+  assert.deepEqual([tooMuch.data.reason, tooMuch.data.maxBytes], ['TOO_LARGE', 52_428_800], 'never more than the ceiling');
+
+  const chunked = await stream({ url: `http://other.test:${fixtures.port}/files/ohne-laenge.bin`, maxBytes: 1_000_000 });
+  assert.equal(chunked.headers.get('x-fetch-reason'), 'OK');
+  assert.equal(chunked.headers.get('x-fetch-max-bytes'), '1000000');
+  assert.equal(chunked.headers.get('x-fetch-total-size'), null);
+  let received = 0;
+  let cut = null;
+  try {
+    for await (const chunk of chunked.body) received += chunk.length;
+  } catch (error) {
+    cut = error;
+  }
+  assert.ok(cut, 'the stream ends cut, never as a complete answer');
+  assert.equal(received, 1_000_000, 'the bytes up to the cap');
+
+  const atCap = await stream({ url: `${shop}/media/werkstatt-rundgang.mp4`, maxBytes: local.length });
+  assert.equal(atCap.headers.get('x-fetch-reason'), 'OK');
+  assert.deepEqual(Buffer.from(await atCap.arrayBuffer()), local);
+  const rangedOver = await (await stream({ url: `${shop}/media/werkstatt-rundgang.mp4`, offset: 10_000_000, maxBytes: local.length - 1 })).json();
+  assert.equal(rangedOver.data.reason, 'TOO_LARGE', 'from an offset the whole file counts');
+  assert.match(docker('logs', containerId), /"reason":"TOO_LARGE"/, 'the log names the cap');
+});
+
+test('fetch: a server that cuts the connection after a browser User-Agent gets the file under the renderer\'s own name', async () => {
+  const fileUrl = `http://other.test:${fixtures.port}/files/nur-programme.bin`;
+  const hitsBefore = hitsFor('/files/nur-programme.bin').length;
+  const streamed = await fetch(`${endpoint}/browser/fetch`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Render-Token': TOKENS.prod },
+    body: JSON.stringify({ url: fileUrl, userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36' }) });
+  assert.equal(streamed.headers.get('x-fetch-reason'), 'OK');
+  assert.equal(Buffer.from(await streamed.arrayBuffer()).toString(), 'programm-datei');
+  assert.equal(hitsFor('/files/nur-programme.bin').length, hitsBefore + 2, 'once as the browser, once under the renderer\'s name');
+  const logs = docker('logs', containerId);
+  assert.match(logs, /"userAgentRepeated":true/);
+});
+
+test('fetch: a host that does not answer names the cause (phase, code, family, address)', async () => {
+  // a fixture host name resolves to the host gateway; nothing listens on port 9 there
+  const answer = await (await fetch(`${endpoint}/browser/fetch`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Render-Token': TOKENS.prod },
+    body: JSON.stringify({ url: 'http://other.test:9/files/nichts.bin' }) })).json();
+  assert.equal(answer.data.reason, 'FETCH_FAILED', JSON.stringify(answer));
+  assert.equal(answer.data.cause.phase, 'connect');
+  assert.match(answer.data.cause.code, /^E[A-Z]+$/);
+  assert.ok(['IPv4', 'IPv6'].includes(answer.data.cause.family), JSON.stringify(answer.data.cause));
+  assert.ok(answer.data.cause.address, JSON.stringify(answer.data.cause));
+});
+
 
 // ---- web tooling: page snapshot, asset list and saves, click downloads, logo candidates (static fixture pages)
 

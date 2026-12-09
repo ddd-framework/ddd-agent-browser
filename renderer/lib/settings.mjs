@@ -133,6 +133,8 @@ export const readSettings = (env = process.env) => ({
   // the deadline of each session action
   actionDeadlinesMs: Object.fromEntries(Object.entries(ACTION_DEADLINE_DEFAULTS_MS)
     .map(([action, fallback]) => [action, integerFromEnv(deadlineVariable(action), fallback, env)])),
+  // the whole file of one download stream (`POST /browser/fetch`); a request's `maxBytes` may ask for less (50 MiB)
+  fetchMaxBytes: integerFromEnv('RENDER_FETCH_MAX_BYTES', 52_428_800, env),
   // the guarded fetch of single files (assets, logo)
   fetchTimeoutMs: integerFromEnv('RENDER_FETCH_TIMEOUT_MS', 20_000, env),
   fetchMaxRedirects: integerFromEnv('RENDER_FETCH_MAX_REDIRECTS', 5, env),
@@ -151,6 +153,7 @@ export const settingsView = (settings = SETTINGS) => ({
   maxTypedChars: settings.maxTypedChars,
   downloadMaxBytes: settings.downloadMaxBytes,
   downloadSessionBytes: settings.downloadSessionBytes,
+  fetchMaxBytes: settings.fetchMaxBytes,
   uploadMaxBytes: settings.uploadMaxBytes,
   uploadSessionBytes: settings.uploadSessionBytes,
   uploadMaxFilesPerClick: settings.uploadMaxFilesPerClick,

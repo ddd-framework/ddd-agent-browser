@@ -110,16 +110,33 @@ export class AddressGuard {
 }
 
 /**
- * A `lookup` for node:http(s) that refuses non-public answers at connect time: the address that is checked is the
- * address that is connected to, so a DNS answer cannot change between the check and the connect.
+ * The addresses of one host in the order a connect tries them: IPv4 before IPv6, each family in the resolver's order. A
+ * host with both A and AAAA records is reached over IPv4 first, so a pod without an IPv6 route (an IPv4-only egress)
+ * never starts with an address it cannot reach; an IPv6-only host keeps its addresses.
  *
- * @param {string} hostname
- * @param {object} options
- * @param {Function} callback
+ * @param {{address: string, family: number}[]} addresses
+ * @returns {{address: string, family: number}[]}
  */
-export const publicOnlyLookup = (hostname, options, callback) => {
+export const orderAddressesForConnect = addresses => [
+  ...addresses.filter(entry => entry.family !== 6),
+  ...addresses.filter(entry => entry.family === 6),
+];
+
+/**
+ * A `lookup` for node:http(s) that refuses non-public answers at connect time: the address that is checked is the
+ * address that is connected to, so a DNS answer cannot change between the check and the connect. Every address the
+ * host resolves to must be public (one private address refuses the host); the connect gets all of them, IPv4 first
+ * (orderAddressesForConnect), and with `autoSelectFamily` (set by the fetch) tries the next checked address when one
+ * cannot be reached (ENETUNREACH, EHOSTUNREACH, ECONNREFUSED, a connect that does not answer within 250 ms).
+ *
+ * @param {(hostname: string, options: object) => Promise<{address: string, family: number}[]>} resolve the resolver
+ *   (tests stub it; the default is the system resolver)
+ * @returns {(hostname: string, options: object, callback: Function) => void}
+ */
+export const createPublicOnlyLookup = (resolve = dns.lookup) => (hostname, options, callback) => {
   const wantsAll = options?.all === true;
-  dns.lookup(hostname, { ...options, all: true, verbatim: true })
+  // `hints` stays the caller's (Node sends ADDRCONFIG: no AAAA answer on a host without any IPv6 address)
+  Promise.resolve(resolve(hostname, { ...options, all: true, verbatim: true }))
     .then(addresses => {
       const allowed = FIXTURE_HOSTS.has(String(hostname).toLowerCase())
         ? addresses
@@ -128,8 +145,12 @@ export const publicOnlyLookup = (hostname, options, callback) => {
         callback(Object.assign(new Error(`${hostname} resolves to a non-public address`), { code: 'EBLOCKED' }));
         return;
       }
-      if (wantsAll) callback(null, allowed);
-      else callback(null, allowed[0].address, allowed[0].family);
+      const ordered = orderAddressesForConnect(allowed);
+      if (wantsAll) callback(null, ordered);
+      else callback(null, ordered[0].address, ordered[0].family);
     })
     .catch(error => callback(error));
 };
+
+/** The connect lookup of every guarded fetch: the system resolver, public addresses only, IPv4 first. */
+export const publicOnlyLookup = createPublicOnlyLookup();
