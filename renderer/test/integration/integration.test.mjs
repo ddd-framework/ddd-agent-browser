@@ -755,3 +755,30 @@ test('smoke: every web tooling route answers against the image (pageSnapshot, as
   assert.ok(bytes[clicked.downloads[0].fileId].equals(PRICE_LIST_PDF));
 });
 
+test('overlay: a click that puts a full-viewport iframe or fixed layer over the page names it; a fragment-only change and a plain click name none', async () => {
+  const opened = await session('open', {});
+  const key = opened.sessionKey;
+  const clickOn = async name => {
+    assert.equal((await session('navigate', { sessionKey: key, url: `${site}/overlays` })).reason, 'OK');
+    const interactive = await session('snapshot', { sessionKey: key, mode: 'interactive' });
+    const clicked = await session('act', { sessionKey: key, action: 'click', ref: refOf(interactive.text, name) });
+    assert.equal(clicked.reason, 'OK', JSON.stringify(clicked));
+    return clicked;
+  };
+  const vignette = await clickOn('Anzeige laden');
+  assert.deepEqual(vignette.overlay, { kind: 'iframe', tag: 'iframe', id: 'aswift_1' });
+  assert.match(vignette.url, /\/overlays#google_vignette$/, 'the fragment of the ad interstitial');
+  const layer = await clickOn('Ebene öffnen');
+  assert.deepEqual(layer.overlay, { kind: 'layer', tag: 'div', id: 'cover' });
+  const fragment = await clickOn('Nur Fragment');
+  assert.equal(fragment.overlay, undefined, JSON.stringify(fragment.overlay));
+  assert.match(fragment.url, /\/overlays#vignette$/);
+  const plain = await clickOn('Nichts');
+  assert.equal(plain.overlay, undefined);
+  assert.match(plain.changed, /geklickt/);
+  // a navigation never reads an overlay and answers 200
+  const navigated = await call('/browser/session/navigate', { sessionKey: key, url: `${site}/overlays#vignette` });
+  assert.equal(navigated.status, 200, JSON.stringify(navigated.json));
+  assert.equal(navigated.json.data.overlay, undefined);
+});
+

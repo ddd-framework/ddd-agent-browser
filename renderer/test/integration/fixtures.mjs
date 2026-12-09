@@ -157,6 +157,17 @@ const pages = ({ port, privateHost }) => ({
           document.getElementById('result').textContent = 'gewählt ' + file.name + ' ' + bytes.length + ' ' + hash.toString(16);
         });</script></main>`,
     }),
+    // clicks that only put a layer over the page (an ad interstitial): a full-viewport iframe with the vignette
+    // fragment, a fixed layer, a fragment-only change, and a click that changes nothing
+    '/overlays': () => html({
+      title: 'Ebenen',
+      body: `<main><h1>Ebenen</h1>
+        <button type="button" onclick="const frame = document.createElement('iframe'); frame.id = 'aswift_1'; frame.srcdoc = '<p>Anzeige</p>'; frame.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;border:0;z-index:9999;background:#fff'; document.body.appendChild(frame); location.hash = 'google_vignette';">Anzeige laden</button>
+        <button type="button" onclick="const cover = document.createElement('div'); cover.id = 'cover'; cover.style.cssText = 'position:fixed;top:0;left:0;width:100vw;height:100vh;z-index:9999;background:rgba(0,0,0,.6)'; document.body.appendChild(cover);">Ebene öffnen</button>
+        <button type="button" onclick="location.hash = 'vignette';">Nur Fragment</button>
+        <button type="button" onclick="document.getElementById('note').textContent = 'geklickt';">Nichts</button>
+        <p id="note">offen</p></main>`,
+    }),
     '/redirect-loop': () => ({ status: 302, location: '/redirect-loop2' }),
     '/redirect-loop2': () => ({ status: 302, location: '/redirect-loop' }),
     '/subframe': () => html({
