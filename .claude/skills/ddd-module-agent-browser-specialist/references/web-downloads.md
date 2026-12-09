@@ -8,6 +8,7 @@ Short names are relative to `DDD\Domain\AI\{Entities,Services,Repo}\Browser\…`
 - [Job model](#job-model)
 - [Background jobs of ddd-agents](#background-jobs-of-ddd-agents)
 - [Referer of a saved file](#referer-of-a-saved-file)
+- [Size cap and fetch failures](#size-cap-and-fetch-failures)
 - [Where the files land](#where-the-files-land)
 - [The file sink contract](#the-file-sink-contract)
 - [Worker, transport and retries](#worker-transport-and-retries)
@@ -23,7 +24,7 @@ Short names are relative to `DDD\Domain\AI\{Entities,Services,Repo}\Browser\…`
 |---|---|
 | `saveWebPage` | one page or several (`url` / `urls`), or without an address the page open in the browser session as it is now (after clicks); `parts` (`AgentWebDownloadsMCPPackage::PARTS`: text, html, images, screenshots, logo, stylesheets, fonts, media, all), `images` content / all, `device` desktop / mobile |
 | `saveWebSite` | a whole site as a job: from the start page every page of the same host (www. is the same host) reached by links, breadth first, each address once; a page whose text equals a saved one is not followed. `maxPages` (≥ 1), `maxDepth` (≥ 0), `pathPrefix` (normalised to a leading `/`), `folder` (a folder of the own drive the operator named; replaces `<web root>/<domain>`) |
-| `saveWebFile` | files by address (`url` / `urls`) or a link's `ref` of the session's newest snapshot (`BrowserAgentSessionsService::findLinkUrlOfRef()`; runs like following the link, no operator question), any size: streamed, continued at its offset after an interruption; type read from the bytes, nothing is run; an address the browser session's page showed or linked is fetched with that page as Referer ([Referer of a saved file](#referer-of-a-saved-file)) |
+| `saveWebFile` | files by address (`url` / `urls`) or a link's `ref` of the session's newest snapshot (`BrowserAgentSessionsService::findLinkUrlOfRef()`; runs like following the link, no operator question), each file up to the download cap ([Size cap and fetch failures](#size-cap-and-fetch-failures)): streamed, continued at its offset after an interruption; type read from the bytes, nothing is run; an address the browser session's page showed or linked is fetched with that page as Referer ([Referer of a saved file](#referer-of-a-saved-file)) |
 | `browserSavePageSnapshot` | the session's page as one folder (`<web root>/<domain>/snapshots/<slug>-<YYYYmmdd-HHMMSS>` or below `folder`): the renderer's `index.html`, screenshot, `css/`, `img/`, … and its `manifest.json`; `maxMegabytes` asks for less than the store; what did not fit is listed (`cap`, `notBuffered`). Job kind `SNAPSHOT`. Package `agent.web.downloads.snapshot`, feature `pageSnapshot` |
 | `browserListAssets` | the session page's assets with ids (`a3`), kind, region, pixel size, type, bytes, alt, ref, address; `kinds`, `cursor`, `limit` (≤ 200). READ. Package `agent.web.downloads.assets`, feature `assetList` |
 | `browserSaveAssets` | `ids` (≤ 20) or one `ref`, `form` source / svg / png, `folder` (default `<web root>/<domain>/assets`). Job kind `ASSETS`; refusals (`NOT_BUFFERED`, `NO_SVG`, …) as failed rows with the reason |
@@ -42,8 +43,9 @@ Short names are relative to `DDD\Domain\AI\{Entities,Services,Repo}\Browser\…`
 - Origin rule: only public http(s) addresses (PHP before the job and the renderer on every hop: `BLOCKED`); an address
   the model wrote without an origin asks the operator first. The consents of one call are reserved as
   `OwnerConsentReservations` (ddd-agents) and marked used once the job exists.
-- No robots or policy gate and no product limit (pages, files, bytes, days): what the drive limits (quota, its largest
-  file, its scan) stands as the reason at the file; the job goes on.
+- No robots or policy gate and no limit on pages, files or days. One file is capped at
+  `AI.Browser.downloads.maxDownloadBytes` (the cap of a click download; [Size cap and fetch failures](#size-cap-and-fetch-failures));
+  what the drive limits (quota, its largest file, its scan) stands as the reason at the file; the job goes on.
 
 ## Job model
 
@@ -165,6 +167,32 @@ https to http. A hotlink check that lets a real visitor through lets the fetch t
 address leaves than Chrome would let leave (renderer/README.md › Click downloads › Referer of fetched files). Never
 cookies. The renderer's click-navigated file and its own picture fetches follow the same rule, and every redirect hop
 gets the Referer computed again for its own address (a redirect to another host: the origin only).
+
+## Size cap and fetch failures
+
+Every file a job streams goes through `BrowserRendererService::fetchToFile()` with `maxBytes` =
+`BrowserRendererService::getMaxDownloadBytes()` (`AI.Browser.downloads.maxDownloadBytes`, 50 MiB; the parameter
+`$maxBytes` overrides it). The renderer takes the smaller of it and `RENDER_FETCH_MAX_BYTES` and names the cap in force
+(`BrowserRendererContract::FETCH_HEADER_MAX_BYTES`, `BrowserFetchedFile::$maxBytes`).
+
+| Case | Outcome |
+|---|---|
+| size announced over the cap (`Content-Length`, a `Content-Range` total) | the renderer's JSON `TOO_LARGE` before a byte of the body is read |
+| no size announced, more bytes than the cap | the renderer delivers the bytes up to the cap and cuts the answer; `fetchToFile()` reads the cut stream at the cap as `TOO_LARGE` |
+| a renderer before 0.10.4 (no cap) | `BrowserFetchStreamWriter` stops writing past the cap (`$isOverCap`): `TOO_LARGE`, never more than the cap on disk |
+
+`TOO_LARGE` (`BrowserFetchedFile::REASON_TOO_LARGE`) fails the file at once with `TOO_LARGE (the file is larger than
+the cap per download)` (`BrowserFetchedFile::TOO_LARGE_MESSAGE`, the sentence of a click download over its cap): no
+retry and no second transfer. Before 0.10.4 a file over the cap was streamed whole in the tool call's window, then
+handed to the worker (`BrowserDownloadWorkService::handFileToWorker()`: the bytes lie on the tool call's disk, the
+worker starts again at offset 0), which streamed it whole a second time; only the drive refused it.
+
+A failed fetch names its cause: `FETCH_FAILED` and `TIMEOUT` carry `BrowserFetchedFile::$cause`
+(`BrowserFetchFailureCause`: `phase` dns / connect / tls / http, `code`, `family`, `address`, `triedAddressCount`,
+read by `BrowserFetchFailureCause::fromRendererData()`, which keeps only values of the expected shape). The file row's
+reason is `BrowserFetchedFile::describeFailure()`: `FETCH_FAILED: connect ENETUNREACH IPv6 [2001:db8::1]`. The
+renderer tries every checked address of a host, IPv4 first, and asks a server that cut the connection after a
+browser's User-Agent once more under its own name (renderer/README.md › File fetch).
 
 ## Where the files land
 
@@ -334,7 +362,9 @@ when it fits the rest of it), `stallTimeoutSeconds` 1800 (read by the background
 renderer answers at most 8 MB per `files` packet and names the rest), `fileTimeoutSeconds` 60 (a stream without a
 byte stops and continues at its offset), `busyRetrySeconds` 30, `maxAnswerCharacters` 6000, `rootFolder` `web` (the
 web root, see "Where the files land"), `acceptClickDownloads` false (sent when a session opens; the renderer stores
-the downloads a click starts), `maxDownloadBytes` 52428800 (one click download, capped by the renderer).
+the downloads a click starts), `maxDownloadBytes` 52428800 (one click download and one streamed file, `maxBytes` of
+`POST /browser/fetch`; the renderer caps them at `RENDER_DOWNLOAD_MAX_BYTES` / `RENDER_FETCH_MAX_BYTES`, 50 MiB each:
+a higher value needs both raised).
 `config/app/AI/Browser/files.php`: `maxFileBytes` 26214400 is sent as `maxFileBytes` with `analyse assets|capture`,
 `saveAssets` and `logo` (`BrowserRendererService::prepareSessionRequest()`). The window of a tool call
 is ddd-agents' `AI.backgroundJobs.detachWindowSeconds` (30; the former `inlineBudgetSeconds` 40 is gone), the limit of
@@ -415,6 +445,8 @@ mounts the two routes and adds them to its navigation and route classification (
 | a job ended FAILED | four failed slices in a row: `reason` of the job, the worker log ("failed run N") |
 | a job ended FAILED with `NO_OPERATOR_REASON` | the account that started it (`accountId`) no longer exists; the job stops at once, what was stored stays; start it again as an existing account |
 | a slice's drive write is refused | the slice writes as the job's operator (USER context, the drive checks that account's rights since ddd-clouddrive 0.10): the operator lacks rights on the target folder or space |
+| a file failed `TOO_LARGE (the file is larger than the cap per download)` | over `AI.Browser.downloads.maxDownloadBytes`: raise it together with the renderer's `RENDER_FETCH_MAX_BYTES` ([Size cap and fetch failures](#size-cap-and-fetch-failures)) |
+| a file failed `FETCH_FAILED: <phase> <code> …` | the cause names where the fetch broke: `dns` (the host does not resolve from the renderer), `connect` with `ENETUNREACH` / `EHOSTUNREACH` (the pod has no route to that address; every checked address was tried, IPv4 first), `tls`, `http` `ECONNRESET` (the server cut the connection after the request, also under the renderer's own name); the renderer's log line `fetch` has the same cause |
 | files `locked` | larger than the drive scanner's limit: raise the scanner limit, the drive's maintenance rescans |
 | files stay `scanPending` | the drive's malware scan did not decide yet (scanner reachable?) |
 | 409 on stop / resume | the job is not running (stop) or neither stopped nor stalled (resume) |

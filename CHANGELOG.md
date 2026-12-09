@@ -1,5 +1,45 @@
 # Changelog
 
+## Unreleased
+
+Renderer image first (as always): the byte cap of `POST /browser/fetch`, the IPv4-first connect, the repeat under the
+renderer's own User-Agent and the failure cause need the renderer image of this release. PHP caps on its side too, so
+an older renderer is stopped at the cap (after it streamed up to it).
+
+- fix(renderer): a click on a large file of a public speed-test host ended `FETCH_FAILED` with 0 bytes in about 300 ms.
+  Root cause: the file server cuts the connection (TCP reset right after the request, before any answer) when a
+  client whose TLS handshake is no browser's sends a browser's User-Agent, and also when it sends none; a plain Node
+  fetch passed because it names itself (`node`). Not the address family: Node's connect already tries every address
+  (`autoSelectFamily`). Now a hop whose connection is cut in the http phase before any answer (`ECONNRESET`) is asked
+  once more under the renderer's own name `Mozilla/5.0 (compatible; ddd-agent-browser-renderer/<version>)`, which is
+  also the User-Agent of a fetch that names none (`RENDERER_USER_AGENT`, log field `userAgentRepeated`). For every
+  guarded fetch: the click-navigated file, `/browser/fetch`, logo pictures, assets.
+- fix(renderer): the guarded connect is explicit about address families: every address of the host is checked (one
+  private address refuses the host, as before), the connect gets all of them IPv4 first
+  (`orderAddressesForConnect()`, `createPublicOnlyLookup()`) with `autoSelectFamily`, so a pod without an IPv6 route
+  reaches a host with A and AAAA records over IPv4 and the next checked address is tried on `ENETUNREACH`,
+  `EHOSTUNREACH`, `ECONNREFUSED` or a connect without answer.
+- feat(renderer): `FETCH_FAILED` and `TIMEOUT` name their cause `{phase: dns|connect|tls|http, code, family, address,
+  tried}` in the JSON outcome of `/browser/fetch`, the log line `fetch`, and a refused click download (`cause`, and
+  in `message`: `the renderer could not fetch the file the click opened (connect ENETUNREACH IPv6 [2001:db8::1])`).
+  PHP shows it after the reason (`BrowserFetchFailureCause`, `BrowserFetchedFile::$cause`,
+  `BrowserFetchedFile::describeFailure()`).
+- fix: `/browser/fetch` had no byte cap: a 100 MB file was streamed whole although `maxDownloadBytes` is 50 MiB, and
+  twice (the tool call fetched it inside its window, could not store it before the window ended and handed it to the
+  worker, which starts again at offset 0 because it does not share the tool call's disk; only the drive refused it).
+  Now the request carries `maxBytes` (`fetchToFile()` sends `AI.Browser.downloads.maxDownloadBytes`, new optional
+  parameter `$maxBytes`), capped by the renderer's `RENDER_FETCH_MAX_BYTES` (default 50 MiB, also without `maxBytes`;
+  `/healthz` `limits.fetchMaxBytes`): a size announced over the cap is `TOO_LARGE` before the body is read, a stream
+  without a size is cut at the cap (never as a complete answer; `X-Fetch-Max-Bytes` names the cap), and PHP never
+  writes more than the cap (`BrowserFetchStreamWriter::$isOverCap`). `TOO_LARGE` fails the file at once with the
+  sentence of a click download over its cap (`TOO_LARGE (the file is larger than the cap per download)`), so there is
+  no second transfer.
+
+  **Behaviour change for hosts:** `saveWebFile` and the files of page and site jobs were unlimited ("any size"); each
+  file is now capped at `AI.Browser.downloads.maxDownloadBytes` (50 MiB). A host that saves larger files raises that
+  setting and the renderer's `RENDER_FETCH_MAX_BYTES` together. The tool description of `saveWebFile` changed (a host's
+  surface snapshot shows it).
+
 ## 0.10.3
 
 Renderer image first (as always): the Referer rule, the longer wait of a click download and `pendingUrl` /
