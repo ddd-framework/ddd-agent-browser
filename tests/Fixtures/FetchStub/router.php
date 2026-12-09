@@ -5,7 +5,8 @@ declare(strict_types=1);
 // a stub of the renderer's POST /browser/fetch for the fetchToFile test (php -S): `big` streams 64 MB in 1 MB chunks
 // from the asked offset (like a renderer before 0.10.4: it ignores `maxBytes`), `missing` answers the JSON outcome of a
 // 404, `short` announces more bytes than it sends, `announced` the JSON TOO_LARGE of a file announced over the cap,
-// `unsized` a file without a size the renderer cuts at the cap, `unreachable` a FETCH_FAILED with its cause; the last
+// `unsized` a file without a size the renderer cuts at the cap, `proxied` the same cut as a proxy that ends the answer
+// cleanly, `exact` a file of exactly the cap with its size, `unreachable` a FETCH_FAILED with its cause; the last
 // request body is written next to the router (`last-request.json`)
 $requestBody = json_decode((string)file_get_contents('php://input'));
 file_put_contents(sys_get_temp_dir() . '/browser-fetch-stub-last-request.json', json_encode($requestBody));
@@ -38,6 +39,19 @@ if (str_ends_with($url, '/unsized')) {
     header('Content-Length: ' . ($maxBytes - $offset + 1));
     echo str_repeat('u', $maxBytes - $offset);
     flush();
+    return;
+}
+if (str_ends_with($url, '/proxied') || str_ends_with($url, '/exact')) {
+    // `proxied`: the bytes up to the cap in a complete answer without a size; `exact`: the same with its size
+    header('Content-Type: application/octet-stream');
+    header('X-Fetch-Reason: OK');
+    header('X-Fetch-Status: 200');
+    header('X-Fetch-Max-Bytes: ' . $maxBytes);
+    header('X-Fetch-Final-Url: ' . rawurlencode($url));
+    if (str_ends_with($url, '/exact')) {
+        header('X-Fetch-Total-Size: ' . $maxBytes);
+    }
+    echo str_repeat('p', $maxBytes - $offset);
     return;
 }
 $totalSize = str_ends_with($url, '/short') ? 2 * 1048576 : 64 * 1048576;

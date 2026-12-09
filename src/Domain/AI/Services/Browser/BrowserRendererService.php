@@ -441,8 +441,11 @@ class BrowserRendererService extends Service
             $receivedTo = $offset + $browserFetchedFile->bytesWritten;
             $rendererMaxBytes = $responseHeaders[strtolower(BrowserRendererContract::FETCH_HEADER_MAX_BYTES)] ?? null;
             $browserFetchedFile->maxBytes = is_numeric($rendererMaxBytes) && (int)$rendererMaxBytes > 0 ? min($maxBytes, (int)$rendererMaxBytes) : $maxBytes;
-            // over the cap: this side stopped the stream, or the renderer cut it at its cap (never a complete answer)
-            if ($streamHeaderCollector->isOverCap || (!$curlSucceeded && $receivedTo >= $browserFetchedFile->maxBytes)) {
+            // over the cap: this side stopped the stream, or the renderer cut it at its cap (never a complete answer).
+            // Without an announced size a stream that reaches the cap counts as cut even when it ended cleanly: a proxy
+            // between here and the renderer may close the renderer's cut answer as complete
+            $reachedCap = $receivedTo >= $browserFetchedFile->maxBytes;
+            if ($streamHeaderCollector->isOverCap || ($reachedCap && (!$curlSucceeded || $browserFetchedFile->totalSize === null))) {
                 $browserFetchedFile->reason = BrowserFetchedFile::REASON_TOO_LARGE;
                 $browserFetchedFile->isComplete = false;
                 return $browserFetchedFile;

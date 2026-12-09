@@ -137,6 +137,25 @@ class BrowserFetchToFileTest extends TestCase
         self::assertSame(3 * 1048576, $browserFetchedFile->maxBytes);
     }
 
+    public function testAStreamOfExactlyTheCapWithoutASizeIsTooLargeEvenWhenItEndsCleanly(): void
+    {
+        // a proxy between PHP and the renderer may end the renderer's cut answer cleanly: without an announced size,
+        // a stream that reaches the cap cannot be told from a cut one, so it is never stored as complete
+        $browserFetchedFile = $this->createRenderer()->fetchToFile('https://www.example.com/proxied', 0, $this->targetPath, 60, 10, null, 1048576);
+
+        self::assertSame(BrowserFetchedFile::REASON_TOO_LARGE, $browserFetchedFile->reason);
+        self::assertFalse($browserFetchedFile->isComplete);
+    }
+
+    public function testAFileOfExactlyTheCapWithItsSizeIsComplete(): void
+    {
+        $browserFetchedFile = $this->createRenderer()->fetchToFile('https://www.example.com/exact', 0, $this->targetPath, 60, 10, null, 1048576);
+
+        self::assertSame(BrowserRendererContract::REASON_OK, $browserFetchedFile->reason);
+        self::assertTrue($browserFetchedFile->isComplete);
+        self::assertSame(1048576, $browserFetchedFile->bytesWritten);
+    }
+
     public function testARendererThatIgnoresTheCapIsStoppedAtTheCapOnThisSide(): void
     {
         $browserFetchedFile = $this->createRenderer()->fetchToFile('https://www.example.com/big', 0, $this->targetPath, 60, 10, null, 10 * 1048576);

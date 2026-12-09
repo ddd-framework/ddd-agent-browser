@@ -31,7 +31,8 @@ an older renderer is stopped at the cap (after it streamed up to it).
   parameter `$maxBytes`), capped by the renderer's `RENDER_FETCH_MAX_BYTES` (default 50 MiB, also without `maxBytes`;
   `/healthz` `limits.fetchMaxBytes`): a size announced over the cap is `TOO_LARGE` before the body is read, a stream
   without a size is cut at the cap (never as a complete answer; `X-Fetch-Max-Bytes` names the cap), and PHP never
-  writes more than the cap (`BrowserFetchStreamWriter::$isOverCap`). `TOO_LARGE` fails the file at once with the
+  writes more than the cap (`BrowserFetchStreamWriter::$isOverCap`); a stream without an announced size that reaches
+  the cap is `TOO_LARGE` even when it ends cleanly (a proxy may close the renderer's cut answer as complete). `TOO_LARGE` fails the file at once with the
   sentence of a click download over its cap (`TOO_LARGE (the file is larger than the cap per download)`), so there is
   no second transfer.
 
