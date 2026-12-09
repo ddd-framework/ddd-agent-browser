@@ -397,6 +397,41 @@ wait). With `none`: `waitingPage` (the click navigated or loaded a frame) and `f
 of the click's navigations that names a file by its extension, else a meta refresh or a link to a file in the frames
 the click loaded; page text). A click without `expectDownload` neither waits nor fetches.
 
+While a main-frame navigation of the click (its tab or a popup) has not answered yet — a slow server, a file the
+server builds before its first byte — the wait goes on past `RENDER_CLICK_DOWNLOAD_WAIT_MS` up to the `act` deadline
+less 10 s: a download that begins then is still this click's (stored or refused in `downloads[]`). Such a click does
+not wait for its navigation to commit either (`noWaitAfter`; a download never commits, and a server slower than the
+element timeout turned the click into `ACTION_TIMEOUT`). When nothing came, `none` adds what the click's navigation
+did:
+
+```json
+"downloadWait": { "state": "none", "waitedMs": 35000, "waitingPage": false, "fileUrl": null,
+  "pendingUrl": "https://files.example.net/export.bin" }
+```
+
+`pendingUrl`: the address that had not answered (a download it starts later is reported in `downloads[]` of the next
+`act` or `navigate`); else `failedUrl` with Chrome's `failure` (`net::ERR_ABORTED`, `net::ERR_BLOCKED_BY_CLIENT`)
+for a request that failed and was not repeated (a popup's first request, aborted and loaded again in its guarded tab,
+does not count). Page text.
+
+Every download a page starts is reported, refused ones included (`TOO_LARGE` when the size watch cancelled it, with
+its `url`): in the answer of the action that caused it, a download that began after that answer in the next `act` or
+`navigate`. A download to another host (a direct link, a redirect, a link into a new window) reaches the same
+listener; the integration suite covers all three with a 100 MiB `application/octet-stream` that announces its
+`Content-Length`.
+
+#### Referer of fetched files
+
+Where the renderer fetches a file itself — the click-navigated file above, a picture of the logo export, an asset of
+the design analysis, `POST /browser/fetch` with `referer` — it sends the page that showed or linked the file as
+`Referer`, exactly as Chrome does under its default policy `strict-origin-when-cross-origin` (`lib/referer.mjs`): on
+the page's own origin the page's address without fragment, to another host only the page's origin
+(`https://www.example.com/`), from an https page to an http file none, never user info. A site's hotlink check that
+lets a real visitor through lets the fetch through too, and no more of the address leaves than Chrome would let leave.
+The click-navigated file takes the Referer Chrome sent with the navigation, else the page the click was on. A popup's
+first request is aborted until its tab is guarded; its guarded repeat sends the Referer Chrome had sent. Never
+cookies.
+
 Why no Chrome preference (`plugins.always_open_pdf_externally`): it lives in the profile's `Preferences` file, which a
 non-persistent launch cannot set without a persistent profile per session, and it would turn every PDF a session only
 reads (`navigate` to a PDF) into a download. Taking the navigated file only for a click that asked for a download
@@ -420,7 +455,8 @@ answer names what happened: `fileChoosers[{state: "filled", files[{name, size}]}
 
 ## File fetch (`POST /browser/fetch`, every role)
 
-Body `url` (http/https), `offset` (bytes already received, default 0), optional `userAgent`, `referer`. The same
+Body `url` (http/https), `offset` (bytes already received, default 0), optional `userAgent`, `referer` (the page
+that showed or linked the file; sent as Chrome would send it: › Click downloads › Referer of fetched files). The same
 guarded fetch as the analyses (every hop checked, the connect pinned to the checked public address, at most 5
 redirects), as a **stream without a size limit**: `200 application/octet-stream` with the headers `X-Fetch-Reason: OK`,
 `X-Fetch-Final-Url`, `X-Fetch-Status`, `X-Fetch-Content-Type` (what the server claimed), `X-Fetch-Offset`,

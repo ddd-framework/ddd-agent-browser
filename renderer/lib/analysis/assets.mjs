@@ -2,6 +2,7 @@
 // (type from the bytes, nothing executable). Most bytes come from what the page already loaded (the network buffer of
 // the page's CDP session, stylesheet texts from CSS), so the export adds no requests; anything else goes through the
 // guarded fetch.
+import { refererHeader } from '../referer.mjs';
 import { CssInspector, parseFontFaces } from './css.mjs';
 import { MAX_FETCH_BYTES, guardedFetch } from '../fetch.mjs';
 import { exportBestLogo } from './logo.mjs';
@@ -55,7 +56,7 @@ export const exportAssets = async ({ page, cdp, mainFrameId, responseBody, kinds
     const cap = Math.min(maxBytes ?? maxFileBytes, maxFileBytes);
     const buffered = await responseBody(url);
     if (buffered) return buffered.body.length > cap ? { reason: 'TOO_LARGE' } : buffered;
-    const fetched = await guardedFetch(url, { headers: { 'User-Agent': userAgent, 'Referer': page.url() }, maxBytes: cap, ...(maxBytes ? { timeoutMs: 10_000 } : {}) });
+    const fetched = await guardedFetch(url, { headers: { 'User-Agent': userAgent, ...refererHeader(page.url(), url) }, maxBytes: cap, ...(maxBytes ? { timeoutMs: 10_000 } : {}) });
     if (fetched.reason !== 'OK') return { reason: fetched.reason };
     return { body: fetched.body, mimeType: (fetched.contentType ?? 'application/octet-stream').split(';')[0] };
   };

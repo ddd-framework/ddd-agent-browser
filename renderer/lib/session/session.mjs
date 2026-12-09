@@ -16,7 +16,8 @@ import { inspectElement } from '../analysis/inspect.mjs';
 import { exportAssets } from '../analysis/assets.mjs';
 import { capturePage, loadLazyContent } from '../analysis/capture.mjs';
 import { CaptureStore, CAPTURE_STORE_BYTES } from './capture-store.mjs';
-import { CLICK_DOWNLOAD_POLL_MS, CLICK_DOWNLOAD_WAIT_MS, clickDownloadWaitMs, isAttachmentResponse, isFileResponse, looksLikeFileUrl, navigatedFileFetchTimeoutMs, takeDownload, takeNavigatedFile } from './downloads.mjs';
+import { CLICK_DOWNLOAD_POLL_MS, CLICK_DOWNLOAD_WAIT_MS, clickDownloadWaitMs, describeUnansweredClickNavigation, hasPendingMainFrameNavigation, isAttachmentResponse, isFileResponse, looksLikeFileUrl, navigatedFileFetchTimeoutMs, takeDownload, takeNavigatedFile } from './downloads.mjs';
+import { refererHeader } from '../referer.mjs';
 import { findNewOverlay, readCoveringLayer } from './overlay.mjs';
 import { snapshotPage } from '../analysis/page-snapshot.mjs';
 import { AssetRegistry, assetKeyOf, buildAssetList, collectAssetsInPage, pageAssetList } from '../analysis/asset-list.mjs';
@@ -100,6 +101,8 @@ export class BrowserSession {
     this.tabs = new Map();
     this.adopting = new Map();
     this.pendingPopupUrls = new WeakMap();
+    // the Referer Chrome sent with a popup's first request (aborted until the tab is guarded): its guarded repeat sends it too
+    this.pendingPopupReferers = new WeakMap();
     // the first GET navigation of a new window whose page Playwright did not know yet (refused; the adopted tab loads it
     // under the guard): {url, at}
     this.unattributedPopupNavigations = [];
@@ -239,7 +242,8 @@ export class BrowserSession {
       if (pendingUrl) {
         this.event('tabOpened', { tab: tab.id, url: clip(pendingUrl), byPage: true });
         this.popupsDuringAction?.push(tab.id);
-        await page.goto(pendingUrl, { waitUntil: 'domcontentloaded', timeout: 20_000 }).catch(() => {});
+        const popupReferer = this.pendingPopupReferers.get(page) ?? null;
+        await page.goto(pendingUrl, { waitUntil: 'domcontentloaded', timeout: 20_000, ...(popupReferer ? { referer: popupReferer } : {}) }).catch(() => {});
       } else if (page.url() !== 'about:blank') {
         this.event('tabOpened', { tab: tab.id, url: clip(page.url()), byPage: true });
         this.popupsDuringAction?.push(tab.id);
@@ -341,13 +345,18 @@ export class BrowserSession {
    * becomes the download (the guarded fetch; the download caps, fail closed). Stops early when the
    * tab is closed. Nothing arrived: whether the page shows a waiting page (the click navigated or loaded a frame) and
    * the address of a file the click's navigations or the new frames name (a file response, a file link, a meta refresh).
+   * While a main-frame navigation of the click has not answered (a slow server, a file built before its first byte),
+   * the wait goes on up to the act deadline less the reserve: a download that begins then is still this click's. When
+   * none came, the answer names that address (`pendingUrl`) or the address whose request failed (`failedUrl`,
+   * `failure`); a download that begins after the answer is reported with the next action.
    *
-   * @returns {Promise<{state: string, waitedMs: number, waitingPage?: boolean, fileUrl?: string|null}>}
+   * @returns {Promise<{state: string, waitedMs: number, waitingPage?: boolean, fileUrl?: string|null, pendingUrl?: string, failedUrl?: string, failure?: string|null}>}
    *   state: `download` (a download started), `fileResponse` (a navigation answered a file), `none`
    */
-  async waitForClickDownload(tab, { downloadsAtStart, navigationResponses, frameUrlsBefore, navigationBefore }) {
+  async waitForClickDownload(tab, { downloadsAtStart, navigationResponses, navigationRequests, frameUrlsBefore, navigationBefore, urlBefore }) {
     const startedAt = Date.now();
     const waitMs = clickDownloadWaitMs({ configuredMs: CLICK_DOWNLOAD_WAIT_MS, actionStartedAt: this.actionStartedAt, actionDeadlineMs: SETTINGS.actionDeadlinesMs.act, now: startedAt });
+    const longestWaitMs = clickDownloadWaitMs({ configuredMs: Number.POSITIVE_INFINITY, actionStartedAt: this.actionStartedAt, actionDeadlineMs: SETTINGS.actionDeadlinesMs.act, now: startedAt });
     const takenUrls = new Set();
     for (;;) {
       if ((this.downloadsDuringAction?.length ?? 0) > downloadsAtStart) return { state: 'download', waitedMs: Date.now() - startedAt };
@@ -362,20 +371,25 @@ export class BrowserSession {
           url: fileResponse.url, disposition: fileResponse.disposition, accept: Boolean(this.options.acceptClickDownloads),
           maxDownloadBytes: this.maxDownloadBytes, sessionMaxBytes: SETTINGS.downloadSessionBytes, sessionUsedBytes: () => this.downloadBytes,
           store: this.captureStore,
-          fetchFile: (url, maxBytes) => guardedFetch(url, { headers: { 'User-Agent': userAgent, 'Referer': fileResponse.referer ?? '' }, maxBytes,
+          // the Referer Chrome sent with the navigation, else the page the click was on (as Chrome would send it)
+          fetchFile: (url, maxBytes) => guardedFetch(url, { headers: { 'User-Agent': userAgent, ...(fileResponse.referer ? { Referer: fileResponse.referer } : refererHeader(urlBefore, url)) }, maxBytes,
             timeoutMs: navigatedFileFetchTimeoutMs({ actionStartedAt: this.actionStartedAt, actionDeadlineMs: SETTINGS.actionDeadlinesMs.act, now: Date.now() }) }),
         });
         this.downloadsDuringAction?.push(this.recordDownload(owner, taking, fileResponse.url));
         return { state: 'fileResponse', waitedMs: Date.now() - startedAt };
       }
-      if (tab.page.isClosed() || Date.now() - startedAt >= waitMs) break;
+      if (tab.page.isClosed()) break;
+      const waitedMs = Date.now() - startedAt;
+      if (waitedMs >= waitMs && (waitedMs >= longestWaitMs || !hasPendingMainFrameNavigation(navigationRequests))) break;
       await sleep(CLICK_DOWNLOAD_POLL_MS);
     }
     const newFrameUrls = this.frameUrlsOf(tab).filter(url => !frameUrlsBefore.has(url));
     const waitingPage = tab.navigationId !== navigationBefore || newFrameUrls.length > 0;
     const fileUrl = tab.page.isClosed() ? null : await this.findFileUrlOfWaitingPage(tab, navigationResponses, frameUrlsBefore);
-    this.event('clickDownloadWait', { tab: tab.id, waitedMs: Date.now() - startedAt, waitingPage, fileUrl: fileUrl ? clip(fileUrl) : null });
-    return { state: 'none', waitedMs: Date.now() - startedAt, waitingPage, fileUrl };
+    const unanswered = describeUnansweredClickNavigation(navigationRequests);
+    this.event('clickDownloadWait', { tab: tab.id, waitedMs: Date.now() - startedAt, waitingPage, fileUrl: fileUrl ? clip(fileUrl) : null,
+      ...(unanswered.pendingUrl ? { pendingUrl: clip(unanswered.pendingUrl) } : {}), ...(unanswered.failedUrl ? { failedUrl: clip(unanswered.failedUrl), failure: unanswered.failure } : {}) });
+    return { state: 'none', waitedMs: Date.now() - startedAt, waitingPage, fileUrl, ...unanswered };
   }
 
   /** The http(s) addresses of the tab's frames other than the main frame */
@@ -485,7 +499,11 @@ export class BrowserSession {
       const tab = this.tabByPage(page);
       if (!tab || !tab.guarded) {
         try {
-          if (request.isNavigationRequest() && request.frame() === page.mainFrame() && request.method() === 'GET') this.pendingPopupUrls.set(page, request.url());
+          if (request.isNavigationRequest() && request.frame() === page.mainFrame() && request.method() === 'GET') {
+            this.pendingPopupUrls.set(page, request.url());
+            const popupReferer = request.headers().referer;
+            if (popupReferer) this.pendingPopupReferers.set(page, popupReferer);
+          }
         } catch {
           // the frame is gone
         }
@@ -795,22 +813,63 @@ export class BrowserSession {
         // a response without a frame (a worker's): no navigation
       }
     };
-    if (expectDownload) this.context.on('response', onNavigationResponse);
+    // the navigation requests of the action (every tab, main frame or not) and how they ended: a click whose download
+    // never began names the address that did not answer or whose request failed
+    const navigationRequests = [];
+    const navigationRequestEntries = new Map();
+    const onNavigationRequest = navigationRequest => {
+      try {
+        if (!navigationRequest.isNavigationRequest()) return;
+        let mainFrame = true;
+        try {
+          const frame = navigationRequest.frame();
+          mainFrame = frame === frame.page().mainFrame();
+        } catch {
+          // a popup's request before its page is known: a main frame
+        }
+        const entry = { url: navigationRequest.url(), mainFrame, state: 'pending', failure: null };
+        navigationRequests.push(entry);
+        navigationRequestEntries.set(navigationRequest, entry);
+      } catch {
+        // a request without a frame: no navigation
+      }
+    };
+    const onNavigationAnswered = response => {
+      const entry = navigationRequestEntries.get(response.request());
+      if (entry) entry.state = 'answered';
+    };
+    const onNavigationFailed = failedRequest => {
+      const entry = navigationRequestEntries.get(failedRequest);
+      if (entry && entry.state === 'pending') Object.assign(entry, { state: 'failed', failure: failedRequest.failure()?.errorText ?? null });
+    };
+    if (expectDownload) {
+      this.context.on('response', onNavigationResponse);
+      this.context.on('request', onNavigationRequest);
+      this.context.on('response', onNavigationAnswered);
+      this.context.on('requestfailed', onNavigationFailed);
+    }
     try {
-      return await this.actWithDownloadWatch(request, { tab, page, locator, before, urlBefore, navigationBefore, submissionsBefore, dialogsBefore, frameUrlsBefore, expectDownload, downloadsAtStart, navigationResponses });
+      return await this.actWithDownloadWatch(request, { tab, page, locator, before, urlBefore, navigationBefore, submissionsBefore, dialogsBefore, frameUrlsBefore, expectDownload, downloadsAtStart, navigationResponses, navigationRequests });
     } finally {
-      if (expectDownload) this.context.off('response', onNavigationResponse);
+      if (expectDownload) {
+        this.context.off('response', onNavigationResponse);
+        this.context.off('request', onNavigationRequest);
+        this.context.off('response', onNavigationAnswered);
+        this.context.off('requestfailed', onNavigationFailed);
+      }
     }
   }
 
-  async actWithDownloadWatch(request, { tab, page, locator, before, urlBefore, navigationBefore, submissionsBefore, dialogsBefore, frameUrlsBefore, expectDownload, downloadsAtStart, navigationResponses }) {
+  async actWithDownloadWatch(request, { tab, page, locator, before, urlBefore, navigationBefore, submissionsBefore, dialogsBefore, frameUrlsBefore, expectDownload, downloadsAtStart, navigationResponses, navigationRequests }) {
     // a click that only opens an overlay (an ad interstitial) is named in the answer: the layer before, to compare
     const layerBefore = request.action === 'click' ? await readCoveringLayer(page) : null;
     try {
       switch (request.action) {
         case 'click':
           this.event('click', { tab: tab.id, ref: request.ref });
-          await locator.click({ timeout: ACTION_TIMEOUT_MS });
+          // a click that should download does not wait for its navigation to commit (a download never commits, a slow
+          // file server would turn the click into ACTION_TIMEOUT): the download wait below watches it instead
+          await locator.click({ timeout: ACTION_TIMEOUT_MS, ...(expectDownload ? { noWaitAfter: true } : {}) });
           break;
         case 'type': {
           const check = await locator.evaluate(fieldRefusal);
@@ -868,7 +927,7 @@ export class BrowserSession {
     await this.settleAfterAction(tab, urlBefore, navigationBefore);
     this.disarmReleases();
     // a click that should download: wait for the download to start (a waiting page), or take the file its navigation answered
-    const downloadWait = expectDownload ? await this.waitForClickDownload(tab, { downloadsAtStart, navigationResponses, frameUrlsBefore, navigationBefore }) : null;
+    const downloadWait = expectDownload ? await this.waitForClickDownload(tab, { downloadsAtStart, navigationResponses, navigationRequests, frameUrlsBefore, navigationBefore, urlBefore }) : null;
     // a download the action started: stored or refused, never silently (each waits for its file, DOWNLOAD_WAIT_MS)
     const downloads = await Promise.all(this.downloadsDuringAction ?? []);
     this.downloadsDuringAction = null;
@@ -895,7 +954,12 @@ export class BrowserSession {
       tab: tab.id, url: facts.url, title: facts.title, navigated, changed,
       ...(overlay ? { overlay } : {}),
       ...(frameUrls.length ? { frameUrls } : {}),
-      ...(downloadWait ? { downloadWait: { ...downloadWait, ...(downloadWait.fileUrl ? { fileUrl: clip(downloadWait.fileUrl, 2048) } : {}) } } : {}),
+      ...(downloadWait ? { downloadWait: {
+        ...downloadWait,
+        ...(downloadWait.fileUrl ? { fileUrl: clip(downloadWait.fileUrl, 2048) } : {}),
+        ...(downloadWait.pendingUrl ? { pendingUrl: clip(downloadWait.pendingUrl, 2048) } : {}),
+        ...(downloadWait.failedUrl ? { failedUrl: clip(downloadWait.failedUrl, 2048), failure: clip(String(downloadWait.failure ?? ''), 120) || null } : {}),
+      } } : {}),
       newTabs: this.popupsDuringAction, dialogs: tab.dialogs.slice(dialogsBefore), released: this.releasedDuringAction, downloads,
       ...(fileChoosers.length || uploadsWereGiven ? { fileChoosers: fileChoosers.length ? fileChoosers : [{ state: 'none', message: 'the click opened no file chooser; nothing was chosen' }] } : {}),
       ...(request.releaseToken ? { releaseUsed: this.releasedDuringAction.length > 0 } : {}),
@@ -1166,7 +1230,7 @@ export class BrowserSession {
       const limit = Math.min(maxBytes, cap);
       const buffered = await this.bufferedBody(tab, url);
       if (buffered) return buffered.body.length > limit ? { reason: 'TOO_LARGE' } : buffered;
-      const fetched = await guardedFetch(url, { headers: { 'User-Agent': userAgent, 'Referer': tab.page.url() }, maxBytes: limit, timeoutMs: 10_000 });
+      const fetched = await guardedFetch(url, { headers: { 'User-Agent': userAgent, ...refererHeader(tab.page.url(), url) }, maxBytes: limit, timeoutMs: 10_000 });
       if (fetched.reason !== 'OK') return { reason: fetched.reason };
       return { body: fetched.body, mimeType: (fetched.contentType ?? 'application/octet-stream').split(';')[0] };
     };

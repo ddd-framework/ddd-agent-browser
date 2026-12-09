@@ -716,6 +716,49 @@ test('click downloads: a download that redirects into a private address is refus
   assert.ok(blocked.some(url => url.includes('/private-hit-click-button')), `button hop blocked: ${JSON.stringify(events.slice(-12))}`);
 });
 
+test('click downloads: a large octet-stream of another host (Content-Length over the cap) is refused TOO_LARGE with its address, by link, redirect and new window', async () => {
+  const opened = await session('navigate', { url: `${site}/cross-host-download`, acceptClickDownloads: true, maxDownloadBytes: 4096 });
+  const fileUrl = `http://other.test:${fixtures.port}/files/gross.bin`;
+  for (const name of ['Große Datei anderswo', 'Umgeleitete große Datei', 'Große Datei im neuen Fenster']) {
+    assert.equal((await session('navigate', { sessionKey: opened.sessionKey, url: `${site}/cross-host-download` })).reason, 'OK');
+    const interactive = await session('snapshot', { sessionKey: opened.sessionKey, mode: 'interactive' });
+    const clicked = await session('act', { sessionKey: opened.sessionKey, action: 'click', ref: refOf(interactive.text, name), expectDownload: true });
+    assert.equal(clicked.reason, 'OK', `${name}: ${JSON.stringify(clicked)}`);
+    assert.deepEqual(clicked.downloads.map(entry => [entry.state, entry.reason, entry.url]), [['refused', 'TOO_LARGE', fileUrl]], `${name}: ${JSON.stringify(clicked.downloads)}`);
+    assert.equal(clicked.downloadWait.state, 'download', `${name}: the download listener saw it`);
+  }
+});
+
+test('click downloads: a file whose server answers after the wait is still the click\'s download (the wait goes on while the navigation is pending)', async () => {
+  const opened = await session('navigate', { url: `${site}/cross-host-download`, acceptClickDownloads: true, maxDownloadBytes: 4096 });
+  const interactive = await session('snapshot', { sessionKey: opened.sessionKey, mode: 'interactive' });
+  const clicked = await session('act', { sessionKey: opened.sessionKey, action: 'click', ref: refOf(interactive.text, 'Langsame große Datei'), expectDownload: true });
+  assert.equal(clicked.reason, 'OK', JSON.stringify(clicked));
+  assert.ok(clicked.downloadWait.waitedMs >= CLICK_DOWNLOAD_WAIT_MS, `waited past the configured wait: ${clicked.downloadWait.waitedMs}`);
+  assert.deepEqual(clicked.downloads.map(entry => [entry.state, entry.reason]), [['refused', 'TOO_LARGE']], JSON.stringify(clicked.downloads));
+});
+
+test('hotlink protection: the fetch of a file sends the page that showed it as Referer (its origin across hosts), the click-navigated PDF too', async () => {
+  const fileUrl = `http://other.test:${fixtures.port}/hotlink/bericht.pdf`;
+  const stream = async body => fetch(`${endpoint}/browser/fetch`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Render-Token': TOKENS.prod }, body: JSON.stringify(body) });
+  const without = await stream({ url: fileUrl });
+  assert.notEqual(without.headers.get('x-fetch-reason'), 'OK', 'no Referer: the site answers 403');
+  await without.arrayBuffer();
+  const hitsBefore = hitsFor('/hotlink/').length;
+  const withReferer = await stream({ url: fileUrl, referer: `${site}/cross-host-download?ansicht=1#google_vignette` });
+  assert.equal(withReferer.headers.get('x-fetch-reason'), 'OK');
+  assert.deepEqual(Buffer.from(await withReferer.arrayBuffer()), PRICE_LIST_PDF);
+  assert.equal(hitsFor('/hotlink/').slice(hitsBefore)[0].referer, `${site}/`, 'another host gets the origin only (as Chrome sends it), never the fragment');
+
+  const opened = await session('navigate', { url: `${site}/cross-host-download`, acceptClickDownloads: true, maxDownloadBytes: 4096 });
+  const interactive = await session('snapshot', { sessionKey: opened.sessionKey, mode: 'interactive' });
+  const clicked = await session('act', { sessionKey: opened.sessionKey, action: 'click', ref: refOf(interactive.text, 'Bericht mit Hotlink-Schutz'), expectDownload: true });
+  const [stored] = clicked.downloads;
+  assert.equal(stored?.state, 'stored', JSON.stringify(clicked.downloads));
+  const bytes = await takeFiles(opened.sessionKey, stored.captureId, [stored.fileId]);
+  assert.ok(bytes[stored.fileId].equals(PRICE_LIST_PDF));
+});
+
 // ---- regression guards before the release: a plain navigate, uploads end to end, the web tooling routes once each
 
 test('navigate: a plain navigate answers 200 with OK (no upload involved)', async () => {

@@ -27,6 +27,7 @@ import crypto from 'node:crypto';
 import { validateScreenshotJob } from './lib/job.mjs';
 import { PageRenderer } from './lib/renderer.mjs';
 import { HostPacer } from './lib/pacer.mjs';
+import { refererHeader } from './lib/referer.mjs';
 import { getCookieFiltersEngine } from './lib/consent.mjs';
 import { CallerRegistry } from './lib/callers.mjs';
 import { FIXTURE_HOSTS } from './lib/guard.mjs';
@@ -606,7 +607,8 @@ const handleFetch = async (request, response) => {
     job = validateFetchRequest(await readJson(request));
     const headers = {};
     if (job.userAgent) headers['User-Agent'] = job.userAgent;
-    if (job.referer) headers['Referer'] = job.referer;
+    // the page that showed or linked the file, as Chrome would send it (strict-origin-when-cross-origin, no fragment)
+    Object.assign(headers, refererHeader(job.referer, job.url));
     const answer = await guardedStream(job.url, { offset: job.offset, idleTimeoutMs: FETCH_IDLE_TIMEOUT_MS, headers });
     reason = answer.reason;
     if (answer.reason !== 'OK') return sendJson(response, 200, { status: 200, data: { reason: answer.reason, url: job.url, finalUrl: answer.finalUrl ?? null, statusCode: answer.statusCode ?? null } });

@@ -108,6 +108,32 @@ export const isFileResponse = ({ status, contentType, disposition, mainFrame = t
   return mainFrame !== false || !FRAME_PAGE_PART_TYPE_PATTERN.test(type);
 };
 
+/**
+ * Whether a main-frame navigation the click started (its tab or a popup) still waits for its answer: a slow server, or
+ * one that builds the file before it sends a byte. The wait for the download then goes on up to the act deadline.
+ *
+ * @param {{url: string, mainFrame: boolean, state: string}[]} navigationRequests state: pending, answered, failed
+ * @returns {boolean}
+ */
+export const hasPendingMainFrameNavigation = navigationRequests => navigationRequests.some(entry => entry.mainFrame && entry.state === 'pending');
+
+/**
+ * What a click with `expectDownload` that started no download can say about its navigation: the address that has not
+ * answered (`pendingUrl`), else the address whose request failed (`failedUrl`, with Chrome's `failure` text such as
+ * `net::ERR_ABORTED`), else nothing. A failed request that a later request of the same address replaced (the guarded
+ * repeat of a popup's first request) does not count.
+ *
+ * @param {{url: string, mainFrame: boolean, state: string, failure?: string|null}[]} navigationRequests
+ * @returns {{pendingUrl?: string, failedUrl?: string, failure?: string|null}}
+ */
+export const describeUnansweredClickNavigation = navigationRequests => {
+  const pending = navigationRequests.find(entry => entry.mainFrame && entry.state === 'pending');
+  if (pending) return { pendingUrl: pending.url };
+  const failed = [...navigationRequests].reverse().find(entry => entry.mainFrame && entry.state === 'failed'
+    && !navigationRequests.some(other => other !== entry && other.url === entry.url && other.state !== 'failed'));
+  return failed ? { failedUrl: failed.url, failure: failed.failure ?? null } : {};
+};
+
 /** What the fetch of a navigation's file leaves of the act deadline for the snapshot and the answer */
 export const NAVIGATED_FILE_RESERVE_MS = 5000;
 

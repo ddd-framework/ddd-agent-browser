@@ -7,8 +7,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { CaptureStore } from '../lib/session/capture-store.mjs';
-import { clickDownloadWaitMs, fileNameOfResponse, isAttachmentResponse, isFileResponse, looksLikeFileUrl, navigatedFileFetchTimeoutMs, prepareDownloadsDirectory, takeDownload, takeNavigatedFile } from '../lib/session/downloads.mjs';
+import { clickDownloadWaitMs, describeUnansweredClickNavigation, fileNameOfResponse, hasPendingMainFrameNavigation, isAttachmentResponse, isFileResponse, looksLikeFileUrl, navigatedFileFetchTimeoutMs, prepareDownloadsDirectory, takeDownload, takeNavigatedFile } from '../lib/session/downloads.mjs';
 import { validateSessionRequest } from '../lib/session/requests.mjs';
+import { refererFor, refererHeader } from '../lib/referer.mjs';
 
 const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 
@@ -207,4 +208,35 @@ test('the fetch of a navigation\'s file ends before the act deadline', () => {
   assert.equal(navigatedFileFetchTimeoutMs({ actionStartedAt: 0, actionDeadlineMs: 45_000, now: 5000, downloadWaitMs: 30_000 }), 30_000);
   assert.equal(navigatedFileFetchTimeoutMs({ actionStartedAt: 0, actionDeadlineMs: 45_000, now: 25_000, downloadWaitMs: 30_000 }), 15_000);
   assert.equal(navigatedFileFetchTimeoutMs({ actionStartedAt: 0, actionDeadlineMs: 45_000, now: 44_000, downloadWaitMs: 30_000 }), 1000);
+});
+
+test('the Referer of a fetched file is what Chrome sends: the page without fragment on its own origin, the origin elsewhere, none on a downgrade', () => {
+  const page = 'https://www.example.com/downloads/list?year=2026#google_vignette';
+  assert.equal(refererFor(page, 'https://www.example.com/files/report.pdf'), 'https://www.example.com/downloads/list?year=2026');
+  assert.equal(refererFor(page, 'https://cdn.example.net/report.pdf'), 'https://www.example.com/');
+  assert.equal(refererFor(page, 'http://www.example.com/files/report.pdf'), null, 'https page, http file: no Referer');
+  assert.equal(refererFor('http://www.example.com/a', 'https://cdn.example.net/b.pdf'), 'http://www.example.com/');
+  assert.equal(refererFor('https://user:secret@www.example.com/a#x', 'https://www.example.com/b.pdf'), 'https://www.example.com/a', 'never credentials of the page address');
+  assert.equal(refererFor('about:blank', 'https://www.example.com/b.pdf'), null);
+  assert.equal(refererFor(null, 'https://www.example.com/b.pdf'), null);
+  assert.equal(refererFor('chrome-extension://abc/index.html', 'https://www.example.com/b.pdf'), null);
+  assert.deepEqual(refererHeader('about:blank', 'https://www.example.com/b.pdf'), {});
+  assert.deepEqual(refererHeader(page, 'https://cdn.example.net/b.pdf'), { Referer: 'https://www.example.com/' });
+});
+
+test('a click whose download never began names the address that did not answer, else the one whose request failed', () => {
+  assert.equal(hasPendingMainFrameNavigation([{ url: 'https://ads.example.net/frame', mainFrame: false, state: 'pending' }]), false, 'a frame of the page does not hold the wait');
+  assert.equal(hasPendingMainFrameNavigation([{ url: 'https://files.example.net/big.bin', mainFrame: true, state: 'pending' }]), true);
+  assert.deepEqual(describeUnansweredClickNavigation([]), {});
+  assert.deepEqual(describeUnansweredClickNavigation([
+    { url: 'https://files.example.net/big.bin', mainFrame: true, state: 'pending' },
+    { url: 'https://ads.example.net/frame', mainFrame: false, state: 'pending' },
+  ]), { pendingUrl: 'https://files.example.net/big.bin' });
+  assert.deepEqual(describeUnansweredClickNavigation([
+    { url: 'https://files.example.net/big.bin', mainFrame: true, state: 'failed', failure: 'net::ERR_ABORTED' },
+  ]), { failedUrl: 'https://files.example.net/big.bin', failure: 'net::ERR_ABORTED' });
+  assert.deepEqual(describeUnansweredClickNavigation([
+    { url: 'https://files.example.net/page', mainFrame: true, state: 'failed', failure: 'net::ERR_BLOCKED_BY_CLIENT' },
+    { url: 'https://files.example.net/page', mainFrame: true, state: 'answered' },
+  ]), {}, 'the guarded repeat of a popup\'s first request replaced it');
 });

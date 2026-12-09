@@ -1,5 +1,47 @@
 # Changelog
 
+## Unreleased
+
+Renderer image first (as always): the Referer rule, the longer wait of a click download and `pendingUrl` /
+`failedUrl` need the renderer image of this release; an older renderer ignores them and answers as before.
+
+- fix: `saveWebFile` sends the browser session's page as Referer for an address that page showed or linked (a `ref`,
+  the page's own host, or a session result that showed it in full): a site with hotlink protection answered 403.
+  Decision: PHP passes the page's address without fragment; the renderer sends it as Chrome does under its default
+  policy `strict-origin-when-cross-origin` (full address on the same origin, only the origin to another host, none
+  from https to http; `renderer/lib/referer.mjs`), so a check that lets a real visitor through lets the fetch through
+  and no more of the address leaves than Chrome would let leave. Never cookies. The same rule for the renderer's own
+  fetches: the click-navigated file (the Referer Chrome sent, else the page the click was on), logo pictures, assets,
+  a popup's guarded repeat of its first request. `BrowserAgentSessionsService::findRefererPageUrlOfShownUrl()`,
+  `BrowserDownloadParameters::$refererPageUrl` / `$refererSourceUrls`. — reference `web-downloads.md` › Referer of a
+  saved file, `renderer/README.md` › Referer of fetched files
+- fix: a click with `download: true` that ended on Google's ad vignette (`#google_vignette`) adds that the page can be
+  opened again without the fragment (`browserNavigate` to the address, as page text;
+  `BrowserAgentAnswersService::GOOGLE_VIGNETTE_TEXT`). Nothing clicks into an ad frame.
+- fix: no refused or cancelled download is silent. Findings: the renderer's listener sees downloads to another host
+  (direct link, redirect, new window) and reports one the size watch cancelled as `TOO_LARGE` with its address (new
+  integration fixture: a 100 MiB `application/octet-stream` with `Content-Length` on another host, all three paths).
+  A click stayed silent when the file's server answered after the 15 s wait: the click's answer had no download, and
+  the download that began later came with the next action, whose answer PHP dropped unless it was a click. Now the
+  renderer waits on while a main-frame navigation of the click has not answered (up to the `act` deadline less 10 s),
+  the click does not wait for its navigation to commit (a slow file server turned it into `ACTION_TIMEOUT`), and
+  `downloadWait` names `pendingUrl` (not answered) or `failedUrl` with `failure` (`BrowserClickDownloadWait`,
+  `BrowserAgentAnswersService::PENDING_CLICK_NAVIGATION_TEXT`, `FAILED_CLICK_NAVIGATION_TEXT`); `browserNavigate`,
+  `browserPressKey`, `browserType`, `browserSelectOption` and `browserScroll` name every download of their answer
+  (`AgentWebBrowserMCPPackage::appendDownloadsNotSaved()`, `buildRefusedDownloadLine()`, `buildHeldDownloadLine()`). —
+  reference `web-tooling.md` › Click downloads
+- fix: a download whose background job ddd-agents refused states the refusal reason as a fact. A synchronous console
+  chat (`app:ai-agent:chat`) has no worker run claim, ddd-agents refuses the detach with `SYNCHRONOUS_DRIVE`, and the
+  answer said "the conversation refused another background job". The stored reason now carries the code
+  (`not moved to the background: [SYNCHRONOUS_DRIVE] …`), the result says "background jobs are not available in this
+  conversation" — one fact per refusal reason (`BrowserDownloadBackgroundJobsService::REFUSAL_FACTS`,
+  `findRefusalCodeOfReason()`); a reason stored before keeps the general fact `REFUSED_REASON`. — reference
+  `web-downloads.md` › Background jobs of ddd-agents
+- fix: `getWebDownload` `resume` (and the admin resume) of a job with nothing left — its only file failed, or every
+  file is stored or failed — ends it DONE at once with its failures named, instead of a background job answering
+  "running · files 1 of 1, 1 failed" (`BrowserDownloadsService::hasOpenWork()`, `finishJobWithoutOpenWork()`); after a
+  started background job the answer reads the stored row (a worker may have ended it meanwhile).
+
 ## 0.10.2
 
 Renderer image first (as always): the wait for a late download, the PDF of a click navigation and `frameUrls` need

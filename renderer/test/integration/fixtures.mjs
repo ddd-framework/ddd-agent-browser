@@ -5,7 +5,10 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { LOGO_PAGES } from '../fixtures/logo-pictures.mjs';
-import { TOOLING_PAGES } from '../fixtures/tooling-pages.mjs';
+import { PRICE_LIST_PDF, TOOLING_PAGES } from '../fixtures/tooling-pages.mjs';
+
+/** The size the large file of another host announces (Content-Length), above every click download cap (100 MiB) */
+export const CROSS_HOST_LARGE_FILE_BYTES = 100 * 1024 * 1024;
 
 /** The download sites of test/fixtures/build-download-sites.py, one folder per host name. */
 export const DOWNLOAD_SITE_FOLDERS = { 'shop.test': 'shop', 'kettenwerk.test': 'sponsor-a', 'sonnenrad.test': 'sponsor-b', 'pedalpost.test': 'sponsor-c' };
@@ -168,6 +171,18 @@ const pages = ({ port, privateHost }) => ({
         <button type="button" onclick="document.getElementById('note').textContent = 'geklickt';">Nichts</button>
         <p id="note">offen</p></main>`,
     }),
+    // links to files of another host: a large octet-stream (Content-Length over every cap) directly, by a redirect and
+    // in a new window, and a PDF that checks the Referer (hotlink protection: 403 unless the page of this host linked it)
+    '/cross-host-download': () => html({
+      title: 'Fremde Dateien',
+      body: `<main><h1>Fremde Dateien</h1>
+        <a href="http://other.test:${port}/files/gross.bin">Große Datei anderswo</a>
+        <a href="/go/gross">Umgeleitete große Datei</a>
+        <a href="http://other.test:${port}/files/gross.bin" target="_blank">Große Datei im neuen Fenster</a>
+        <a href="http://other.test:${port}/files/langsam.bin">Langsame große Datei</a>
+        <a href="http://other.test:${port}/hotlink/bericht.pdf">Bericht mit Hotlink-Schutz</a></main>`,
+    }),
+    '/go/gross': () => ({ status: 302, location: `http://other.test:${port}/files/gross.bin` }),
     '/redirect-loop': () => ({ status: 302, location: '/redirect-loop2' }),
     '/redirect-loop2': () => ({ status: 302, location: '/redirect-loop' }),
     '/subframe': () => html({
@@ -186,6 +201,15 @@ const pages = ({ port, privateHost }) => ({
     '/hop': () => ({ status: 302, location: `http://${privateHost}:${port}/private-hit-frame-image` }),
     '/hop-fetch': () => ({ status: 302, location: `http://${privateHost}:${port}/private-hit-frame-fetch` }),
     '/collect': () => ({ type: 'text/plain', body: 'collected' }),
+    // a large file without a name: zeros, streamed while the client reads (a client that stops ends it)
+    '/files/gross.bin': () => ({ type: 'application/octet-stream', size: CROSS_HOST_LARGE_FILE_BYTES }),
+    // the same file from a server that answers only after 12 s (a file built before its first byte): longer than the
+    // click's own wait for a navigation (10 s) and the configured download wait of the test container (7 s)
+    '/files/langsam.bin': () => ({ type: 'application/octet-stream', size: CROSS_HOST_LARGE_FILE_BYTES, delayMs: 12_000 }),
+    // hotlink protection: only a request whose Referer is a page of fixtures.test gets the file
+    '/hotlink/bericht.pdf': (query, request) => (String(request.headers.referer ?? '').startsWith(`http://fixtures.test:${port}/`)
+      ? { type: 'application/pdf', body: PRICE_LIST_PDF }
+      : { status: 403, type: 'text/plain', body: 'hotlinking not allowed' }),
   },
 });
 
@@ -202,7 +226,7 @@ export const startFixtureServer = async ({ port = 0, privateHost = '127.0.0.1', 
     request.on('end', () => {
       const url = new URL(request.url ?? '/', 'http://fixture');
       const host = (request.headers.host ?? '').split(':')[0];
-      hits.push({ host, method: request.method, path: url.pathname, query: url.search, body: Buffer.concat(chunks).toString('utf8') });
+      hits.push({ host, method: request.method, path: url.pathname, query: url.search, body: Buffer.concat(chunks).toString('utf8'), referer: request.headers.referer ?? null });
       if (serveDownloadSite({ request, response, host, pathname: url.pathname, sitesFolder, privateHost: state.privateHost, port: server.address().port })) return;
       const route = pages({ port: server.address().port, privateHost: state.privateHost })[host]?.[url.pathname];
       if (!route) {
@@ -211,7 +235,7 @@ export const startFixtureServer = async ({ port = 0, privateHost = '127.0.0.1', 
         response.end(url.pathname.startsWith('/private-hit') ? 'reached' : 'not found');
         return;
       }
-      const answer = route(url.searchParams);
+      const answer = route(url.searchParams, request);
       if (typeof answer === 'string') {
         response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         response.end(answer);
@@ -222,9 +246,33 @@ export const startFixtureServer = async ({ port = 0, privateHost = '127.0.0.1', 
         response.end();
         return;
       }
-      response.writeHead(200, { 'Content-Type': answer.type, ...(answer.headers ?? {}) });
-      response.end(answer.body);
+      if (answer.delayMs && !answer.delayed) {
+        setTimeout(() => respond({ ...answer, delayed: true }), answer.delayMs);
+        return;
+      }
+      respond(answer);
     });
+    const respond = answer => {
+      if (response.destroyed) return;
+      if (answer.size !== undefined) {
+        response.writeHead(200, { 'Content-Type': answer.type, 'Content-Length': answer.size });
+        const chunk = Buffer.alloc(64 * 1024);
+        let written = 0;
+        const writeMore = () => {
+          while (written < answer.size && !response.destroyed) {
+            const part = written + chunk.length <= answer.size ? chunk : chunk.subarray(0, answer.size - written);
+            written += part.length;
+            if (!response.write(part)) return response.once('drain', writeMore);
+          }
+          if (!response.destroyed) response.end();
+        };
+        response.on('close', () => { written = answer.size; });
+        writeMore();
+        return;
+      }
+      response.writeHead(answer.status ?? 200, { 'Content-Type': answer.type, ...(answer.headers ?? {}) });
+      response.end(answer.body);
+    };
   });
   await new Promise(resolve => server.listen(port, '0.0.0.0', resolve));
   return { server, port: server.address().port, hits, setPrivateHost: host => { state.privateHost = host; } };
