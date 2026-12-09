@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.2
 
 Renderer image first (as always): the wait for a late download, the PDF of a click navigation and `frameUrls` need
 the renderer image of this release; an older renderer ignores `expectDownload` and answers as before.
