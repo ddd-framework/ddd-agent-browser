@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.11.0
+
+PHP only (the renderer is unchanged since 0.10.6; its image tag follows the version).
 
 - **Breaking (hosts):** the ddd-agents floor is now 0.46.0 (Composer `conflict` `<0.46.0`, before `<0.16.0`): the web
   tools report their outcomes through ddd-agents 0.46. A host updates ddd-agents in the same step.
