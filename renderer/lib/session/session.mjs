@@ -17,6 +17,7 @@ import { exportAssets } from '../analysis/assets.mjs';
 import { capturePage, loadLazyContent } from '../analysis/capture.mjs';
 import { CaptureStore, CAPTURE_STORE_BYTES } from './capture-store.mjs';
 import { takeDownload } from './downloads.mjs';
+import { findNewOverlay, readCoveringLayer } from './overlay.mjs';
 import { snapshotPage } from '../analysis/page-snapshot.mjs';
 import { AssetRegistry, assetKeyOf, buildAssetList, collectAssetsInPage, pageAssetList } from '../analysis/asset-list.mjs';
 import { saveAssets } from '../analysis/asset-save.mjs';
@@ -589,6 +590,8 @@ export class BrowserSession {
   async navigateTab(tab, url) {
     this.downloadsDuringAction = [...this.downloadsOutsideAction];
     this.downloadsOutsideAction = [];
+    // a click that only opens an overlay (an ad interstitial) is named in the answer: the layer before, to compare
+    const layerBefore = request.action === 'click' ? await readCoveringLayer(page) : null;
     try {
       const result = await this.navigateTabOnce(tab, url);
       const downloads = await Promise.all(this.downloadsDuringAction);
@@ -688,6 +691,8 @@ export class BrowserSession {
     }
     this.downloadsDuringAction = [...this.downloadsOutsideAction];
     this.downloadsOutsideAction = [];
+    // a click that only opens an overlay (an ad interstitial) is named in the answer: the layer before, to compare
+    const layerBefore = request.action === 'click' ? await readCoveringLayer(page) : null;
     try {
       switch (request.action) {
         case 'click':
@@ -768,8 +773,10 @@ export class BrowserSession {
       const snapshot = await this.takeSnapshot(tab).catch(() => null);
       changed = snapshot ? changedLines(navigated ? [] : before, snapshot.lines, 1500) : '';
     }
+    const overlay = request.action === 'click' && !tab.page.isClosed() ? findNewOverlay(layerBefore, await readCoveringLayer(tab.page)) : null;
     const result = {
       tab: tab.id, url: facts.url, title: facts.title, navigated, changed,
+      ...(overlay ? { overlay } : {}),
       newTabs: this.popupsDuringAction, dialogs: tab.dialogs.slice(dialogsBefore), released: this.releasedDuringAction, downloads,
       ...(fileChoosers.length || uploadsWereGiven ? { fileChoosers: fileChoosers.length ? fileChoosers : [{ state: 'none', message: 'the click opened no file chooser; nothing was chosen' }] } : {}),
       ...(request.releaseToken ? { releaseUsed: this.releasedDuringAction.length > 0 } : {}),

@@ -444,7 +444,9 @@ contract only grows: the renderer is deployed first, then the PHP release that r
     items}`; a ref of an older snapshot → `STALE_REF`.
   - `act` `{action: click|type|select|press|scroll, ref, text?, submit?, values?, key?, direction?, releaseToken?}` →
     `{url, title, navigated, changed (≤ 1,500 characters), newTabs[], dialogs[], released[], releaseUsed (when a
-    releaseToken was sent), submissions[]}`.
+    releaseToken was sent), submissions[], overlay?}`. `overlay {kind: iframe|layer, tag, id}` (click, renderer
+    0.10.1 and newer): the click made a layer appear that covers the viewport (an ad interstitial, a modal); an older
+    renderer sends none and PHP falls back to the URL (a fragment-only change such as `#google_vignette`).
   - `CONSENT_REQUIRED`: `submissions[{kind, method, target (origin + path), url, resourceType, frame, fields[{name,
     value, typed}], typed[], releaseToken, expiresAt}]`. `kind: submission` is releasable: PHP asks the operator and,
     after the yes, repeats the same act with `releaseToken`, which lets exactly one matching request through, once

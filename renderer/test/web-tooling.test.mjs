@@ -222,3 +222,14 @@ test('logo ranking: header SVG icons (icon-binoculars.svg, icon-search.svg) neve
   assert.equal(iconsOnly.decision, 'unsure', 'no blind store of an icon');
   assert.ok(iconsOnly.candidates.every(candidate => candidate.confidence <= 0.3), JSON.stringify(iconsOnly.candidates.map(candidate => candidate.confidence)));
 });
+
+test('overlay: a covering layer the click made appear is named, one that covered the page before is not', async () => {
+  const { findNewOverlay, OVERLAY_COVERED_SHARE } = await import('../lib/session/overlay.mjs');
+  const vignette = { kind: 'iframe', tag: 'iframe', id: 'aswift_2' };
+  assert.deepEqual(findNewOverlay(null, vignette), vignette, 'an ad interstitial in a full-viewport iframe');
+  assert.equal(findNewOverlay(vignette, vignette), null, 'the same layer before and after');
+  assert.equal(findNewOverlay(null, null), null, 'nothing covers the page');
+  assert.deepEqual(findNewOverlay({ kind: 'layer', tag: 'div', id: 'app' }, { kind: 'layer', tag: 'div', id: 'modal' }), { kind: 'layer', tag: 'div', id: 'modal' });
+  assert.equal(findNewOverlay(null, { kind: 'frame', tag: 'x'.repeat(50), id: 'y'.repeat(100) }).id.length, 60, 'page strings are clipped');
+  assert.ok(OVERLAY_COVERED_SHARE > 0.5 && OVERLAY_COVERED_SHARE < 1);
+});
