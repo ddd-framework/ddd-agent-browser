@@ -137,7 +137,7 @@ class BrowserDownloadBackgroundJobProviderService extends Service implements Age
             $limitSeconds = BrowserDownloadBackgroundJobsService::findLimitSecondsOfJob($agentBackgroundJob);
             return 'stopped after the time limit of its background job (' . $limitSeconds . ' s)';
         }
-        return 'stopped with its background job ' . $agentBackgroundJob->buildName();
+        return 'stopped with its background job «' . ($agentBackgroundJob->label ?? '') . '»';
     }
 
     protected function describeProgress(BrowserDownload $browserDownload): string

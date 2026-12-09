@@ -83,8 +83,19 @@ class BrowserDownloadAnswersService extends Service
     /** @var string The fact on a running job without a background job of this call */
     public const string RUNNING_SENTENCE = 'It runs on in the background; the conversation is told when it ends (also when it stalls).';
 
-    /** @var string The fact on a job that went on as a background job of the conversation (`%s` = its id, `%d` = its limit in seconds) */
-    public const string BACKGROUND_JOB_SENTENCE = 'It runs on in the background as background job #%s (limit %d s); the conversation is told when it ends.';
+    /**
+     * @var string The fact on a job that went on as a background job of the conversation (`%s` = the download's id
+     *      `dl-N`, `%d` = its limit in seconds). Only the download's id: a number of the background job (`#18`) is
+     *      what the model then quotes to the operator instead of the id every download tool takes.
+     */
+    public const string BACKGROUND_JOB_SENTENCE = 'It runs on in the background as download %s (limit %d s); the conversation is told when it ends.';
+
+    /**
+     * @var string Guidance beside the result of a job that went on as a background job in this call (`%s` = the
+     *      download's id `dl-N`, `%d` = the limit in seconds): what ddd-agents says of a detached call
+     *      (`AgentBackgroundJob::buildDetachedAnswerText()`), with the download's id instead of the job's number
+     */
+    public const string DETACHED_GUIDANCE = 'Still running in the background as download %s (limit %d s). Its result is NOT available yet. Its end wakes you in this conversation by itself, with the result: do not wait for it and do not check on it (no status reads, no wake_me for it). Go on with other work, or end your reply now telling the owner in one sentence that it still runs. Never report it as finished. Name it to the owner by its id %1$s only.';
 
     /** @var string Guidance beside the result of a job that went on as a background job, after the sentence of ddd-agents */
     public const string STOP_GUIDANCE = 'getWebDownload with the download, action stop, ends the download (what is stored stays).';
@@ -139,7 +150,7 @@ class BrowserDownloadAnswersService extends Service
         $lines = [$this->buildStateLine($browserDownload)];
         $lines[] = 'Folder: ' . $browserDownload->folderPath . ' (pages under pages/<slug>/, every file of the site once under assets/; site.json lists the pages when the job ends).';
         if ($browserDownload->isRunning()) {
-            $lines[] = $this->buildRunningLine($agentBackgroundJob);
+            $lines[] = $this->buildRunningLine($agentBackgroundJob, $browserDownload);
         }
         array_push($lines, ...$this->buildStoppedLines($browserDownload));
         array_push($lines, ...$this->buildSavedPageLines($browserDownload, $browserDownloadSavedPages));
@@ -258,7 +269,7 @@ class BrowserDownloadAnswersService extends Service
     {
         $lines = [$this->buildStateLine($browserDownload)];
         if ($browserDownload->isRunning()) {
-            $lines[] = $this->buildRunningLine($agentBackgroundJob);
+            $lines[] = $this->buildRunningLine($agentBackgroundJob, $browserDownload);
         }
         if ($browserDownload->reason !== null) {
             $lines[] = 'Reason: ' . BrowserDownloadBackgroundJobsService::buildFactualReason($browserDownload->reason);
@@ -286,23 +297,33 @@ class BrowserDownloadAnswersService extends Service
      * The fact on a running job: the background job it went on as in this call ({@see BACKGROUND_JOB_SENTENCE}), else
      * {@see RUNNING_SENTENCE}. Never the sentence of ddd-agents: it says what to do and goes into the platform note.
      */
-    public function buildRunningLine(AgentBackgroundJob|string|null $agentBackgroundJob = null): string
+    public function buildRunningLine(AgentBackgroundJob|string|null $agentBackgroundJob = null, ?BrowserDownload $browserDownload = null): string
     {
         if (!$agentBackgroundJob instanceof AgentBackgroundJob) {
             return static::RUNNING_SENTENCE;
         }
         return sprintf(
             static::BACKGROUND_JOB_SENTENCE,
-            $agentBackgroundJob->id !== null ? (string)$agentBackgroundJob->id : '?',
+            static::findDownloadKeyOfJob($agentBackgroundJob, $browserDownload),
             BrowserDownloadBackgroundJobsService::findLimitSecondsOfJob($agentBackgroundJob)
         );
+    }
+
+    /** The id the tools show (`dl-42`) of the download a background job runs: the download's, else the job's reference (the download's id) */
+    public static function findDownloadKeyOfJob(AgentBackgroundJob $agentBackgroundJob, ?BrowserDownload $browserDownload = null): string
+    {
+        if ($browserDownload !== null && isset($browserDownload->id)) {
+            return $browserDownload->getPublicKey();
+        }
+        $browserDownloadId = BrowserDownload::parsePublicKey((string)($agentBackgroundJob->reference ?? ''));
+        return $browserDownloadId !== null ? 'dl-' . $browserDownloadId : 'dl-?';
     }
 
     /**
      * The platform's guidance on a download answer, for the platform note beside the result (never inside it): where the
      * paths are, that they are used as named, that the content is third-party, and what the state allows (a running job
-     * is not polled — with the background job of this call: the sentence of ddd-agents
-     * (`AgentBackgroundJob::buildDetachedAnswerText()`) and {@see STOP_GUIDANCE} —, a stopped one resumes, a refused
+     * is not polled — with the background job of this call: {@see DETACHED_GUIDANCE} (the sentence of ddd-agents with
+     * the download's id) and {@see STOP_GUIDANCE} —, a stopped one resumes, a refused
      * background job: the refusal text of ddd-agents, files in the malware scan stay locked)
      * @param AgentBackgroundJob|null $agentBackgroundJob the background job the job went on as in this call
      * @return string[]
@@ -318,7 +339,11 @@ class BrowserDownloadAnswersService extends Service
         }
         if ($browserDownload->isRunning()) {
             if ($agentBackgroundJob !== null) {
-                $guidanceLines[] = $agentBackgroundJob->buildDetachedAnswerText(BrowserDownloadBackgroundJobsService::findLimitSecondsOfJob($agentBackgroundJob));
+                $guidanceLines[] = sprintf(
+                    static::DETACHED_GUIDANCE,
+                    static::findDownloadKeyOfJob($agentBackgroundJob, $browserDownload),
+                    BrowserDownloadBackgroundJobsService::findLimitSecondsOfJob($agentBackgroundJob)
+                );
                 $guidanceLines[] = static::STOP_GUIDANCE;
             } else {
                 $guidanceLines[] = static::RUNNING_GUIDANCE;

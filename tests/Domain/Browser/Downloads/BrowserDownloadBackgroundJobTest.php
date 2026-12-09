@@ -72,7 +72,7 @@ class BrowserDownloadBackgroundJobTest extends TestCase
         self::assertSame(BrowserDownload::STATE_RUNNING, $browserDownload->state);
         $answersService = new WiredBrowserDownloadAnswersService($this->wiredBrowserDownloadsService);
         $answer = $answersService->buildSiteAnswer($browserDownload, $agentBackgroundJob);
-        self::assertStringContainsString(sprintf(BrowserDownloadAnswersService::BACKGROUND_JOB_SENTENCE, $agentBackgroundJob->id, 3600), $answer, 'the result names the background job as a fact');
+        self::assertStringContainsString(sprintf(BrowserDownloadAnswersService::BACKGROUND_JOB_SENTENCE, $browserDownload->getPublicKey(), 3600), $answer, 'the result names the background job as a fact, by the download\'s id');
         self::assertStringNotContainsString('Progress: getWebDownload', $answer, 'no invitation to poll beside it');
         $detachedAnswerText = $agentBackgroundJob->buildDetachedAnswerText(3600);
         self::assertStringNotContainsString($detachedAnswerText, $answer, 'the sentence of ddd-agents says what to do: never in the screened result');
@@ -80,7 +80,8 @@ class BrowserDownloadBackgroundJobTest extends TestCase
             self::assertStringNotContainsString($instructionMark, $answer);
         }
         $guidanceLines = $answersService->buildGuidanceLines($browserDownload, $agentBackgroundJob);
-        self::assertContains($detachedAnswerText, $guidanceLines, 'the sentence of ddd-agents goes into the platform note');
+        self::assertContains(sprintf(BrowserDownloadAnswersService::DETACHED_GUIDANCE, $browserDownload->getPublicKey(), 3600), $guidanceLines, 'the sentence of ddd-agents, with the download\'s id, goes into the platform note');
+        self::assertNotContains($detachedAnswerText, $guidanceLines, 'never with the number of the background job');
         self::assertContains(BrowserDownloadAnswersService::STOP_GUIDANCE, $guidanceLines);
         self::assertNotContains(BrowserDownloadAnswersService::RUNNING_GUIDANCE, $guidanceLines, 'no "getWebDownload shows its progress" beside "do not check on it"');
         self::assertStringNotContainsString($detachedAnswerText, $answersService->buildProgressAnswer($browserDownload, $agentBackgroundJob));
@@ -451,6 +452,37 @@ class BrowserDownloadBackgroundJobTest extends TestCase
         self::assertSame(AgentBackgroundJob::STATE_FAILED, BrowserDownloadBackgroundJobProviderService::mapDownloadStateToEndState(BrowserDownload::STATE_FAILED));
         self::assertSame(AgentBackgroundJob::STATE_FAILED, BrowserDownloadBackgroundJobProviderService::mapDownloadStateToEndState(BrowserDownload::STATE_STALLED));
         self::assertSame(AgentBackgroundJob::STATE_CANCELLED, BrowserDownloadBackgroundJobProviderService::mapDownloadStateToEndState(BrowserDownload::STATE_STOPPED));
+    }
+
+    /**
+     * A model quoted "Job #18" to the operator instead of `dl-38`: no answer of the download tools, no platform note
+     * and no stop reason names the number of a background job, only the download's id.
+     */
+    public function testNoAnswerOrNoteNamesTheNumberOfABackgroundJob(): void
+    {
+        $this->recordingAgentBackgroundJobsService->lastJobId = 17;
+        $answersService = new WiredBrowserDownloadAnswersService($this->wiredBrowserDownloadsService);
+        $pageDownload = $this->wiredBrowserDownloadsService->createJob(BrowserDownload::KIND_PAGE, $this->sinkContext(), ['https://www.example.com/vorlagen/'], new BrowserDownloadParameters());
+        $pageJob = $this->detach($pageDownload);
+        $fileDownload = $this->createFileJob();
+        $fileJob = $this->detach($fileDownload);
+        self::assertNotSame((int)$pageJob->id, (int)$pageDownload->id, 'the job number differs from the download id');
+
+        $modelFacingTexts = [
+            $answersService->buildPagesAnswer($pageDownload, $pageJob),
+            $answersService->buildProgressAnswer($pageDownload, $pageJob),
+            $answersService->buildFilesAnswer($fileDownload, $fileJob),
+            $answersService->buildSiteAnswer($this->createSiteJob(), $fileJob),
+            ...$answersService->buildGuidanceLines($pageDownload, $pageJob),
+            ...$answersService->buildGuidanceLines($fileDownload, $fileJob),
+            $pageJob->label,
+            BrowserDownloadBackgroundJobProviderService::buildStopReason($pageJob, new DateTime()),
+        ];
+        foreach ($modelFacingTexts as $modelFacingText) {
+            self::assertDoesNotMatchRegularExpression('/#\d+/', (string)$modelFacingText, 'no background job number in: ' . $modelFacingText);
+        }
+        self::assertStringContainsString($pageDownload->getPublicKey(), $answersService->buildProgressAnswer($pageDownload, $pageJob));
+        self::assertStringContainsString($pageDownload->getPublicKey(), implode("\n", $answersService->buildGuidanceLines($pageDownload, $pageJob)));
     }
 
     public function testARunningAnswerWithoutABackgroundJobKeepsItsOwnSentence(): void

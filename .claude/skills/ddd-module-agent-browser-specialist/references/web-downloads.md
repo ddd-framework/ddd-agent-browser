@@ -66,9 +66,9 @@ Short names are relative to `DDD\Domain\AI\{Entities,Services,Repo}\Browser\…`
   `Services\Agents\BackgroundJobs\BrowserDownloadBackgroundJobsService` and the provider
   `BrowserDownloadBackgroundJobProviderService` ([Background jobs of ddd-agents](#background-jobs-of-ddd-agents)).
 - A tool call runs its job for the detach window (`AI.backgroundJobs.detachWindowSeconds`, 30 s): done within it, the
-  answer carries the result; otherwise the job becomes a background job of the conversation, the answer names it
-  (ddd-agents' sentence "Still running in the background as job #N") and the worker goes on; the model is told not to
-  poll.
+  answer carries the result; otherwise the job becomes a background job of the conversation, the answer names it by
+  the download's id only ("Still running in the background as download dl-N", never the job's number `#N`, which a
+  model then quotes to the operator) and the worker goes on; the model is told not to poll.
 - The state of a job (`state`, `reason`, `finishedAt`) changes only by conditional UPDATEs (`changeJobState()`: `WHERE
   id AND state IN (…)`); `saveJob()` of a stored row writes every other column (`BrowserDownloadsService::WORK_COLUMNS`)
   and the reason only while the row is RUNNING. A slice that still holds RUNNING in memory never writes over a stop, a
@@ -223,7 +223,7 @@ the model beside the result and stays out of `ToolCall::$result`:
 | `EXACT_PATHS_SENTENCE`, `FOREIGN_NOTE` (use the paths as named; the pictures belong to the site) | page and site jobs |
 | `FILES_FOREIGN_NOTE` (never run or open the files) | file jobs |
 | `RUNNING_GUIDANCE` (no polling; getWebDownload for progress, stop) | a running job without a background job of this call |
-| ddd-agents' detached-job sentence (`AgentBackgroundJob::buildDetachedAnswerText()`), then `STOP_GUIDANCE` | a job that went on as a background job in this call |
+| `DETACHED_GUIDANCE`: ddd-agents' detached-job sentence (`AgentBackgroundJob::buildDetachedAnswerText()`) with the download's id `dl-N` instead of the job's number, then `STOP_GUIDANCE` | a job that went on as a background job in this call |
 | `RESUME_GUIDANCE` (getWebDownload, action resume) | a stopped or stalled job |
 | ddd-agents' refusal text (`BrowserDownloadBackgroundJobsService::findRefusalTextOfReason()`, e.g. "Wait for one to end, or stop one with …") | a job whose background job was refused |
 | `SCAN_PENDING_GUIDANCE` (tell the operator) | files in the malware scan |
@@ -237,9 +237,12 @@ with a result, so its texts that say what to do go into the platform note:
 
 - A job that goes on as a background job: the answers take the `AgentBackgroundJob` (`buildPagesAnswer()`,
   `buildSiteAnswer()`, `buildFilesAnswer()`, `buildProgressAnswer()`) and the result states
-  `BACKGROUND_JOB_SENTENCE` ("It runs on in the background as background job #N (limit S s); …",
+  `BACKGROUND_JOB_SENTENCE` ("It runs on in the background as download dl-N (limit S s); …",
   `buildRunningLine()`); `buildGuidanceLines($browserDownload, $agentBackgroundJob)` carries ddd-agents' sentence
-  ("… do not wait for it and do not check on it … Never report it as finished") and `STOP_GUIDANCE`. A string passed
+  with the download's id (`DETACHED_GUIDANCE`: "… do not wait for it and do not check on it … Never report it as
+  finished") and `STOP_GUIDANCE`. No answer, note or stop reason of the package names the number of a background job
+  (`#18`): the model would quote it instead of `dl-N` (`findDownloadKeyOfJob()`; the stop reason names the job by its
+  label). The end notification and the activity lines of ddd-agents carry the job's label, which holds `dl-N`. A string passed
   there (the sentence itself, as callers did before 0.9.2) is never quoted: it counts as a job without id
   (`RUNNING_SENTENCE`).
 - A refused background job: the reason stored on the download stays `REFUSAL_REASON_PREFIX` + ddd-agents' refusal text

@@ -7,6 +7,12 @@
   and the rule matched such an address only character by character: `saveWebFile` on the same file without `www.`,
   with the other scheme or percent-decoded asked the operator. Host and path count now
   (`BrowserOriginRulesService::isUrlOfNamedHostSeenOnSessionPage()`); the named host alone is still not enough.
+- fix: answers name a download only by its id `dl-N`, never by the number of its background job. A model quoted
+  "Job #18" to the operator instead of `dl-38` after `saveWebPage parts:["all"]`: the result said "background job
+  #18" (`BrowserDownloadAnswersService::BACKGROUND_JOB_SENTENCE` now takes `dl-N`), the platform note carried
+  ddd-agents' sentence with `job #18` (now `BrowserDownloadAnswersService::DETACHED_GUIDANCE` with `dl-N`), and a
+  stop reason named `#18 «label»` (now the label). `BrowserDownloadAnswersService::findDownloadKeyOfJob()` finds the id
+  of a job's download.
 
 ## 0.10.0
 

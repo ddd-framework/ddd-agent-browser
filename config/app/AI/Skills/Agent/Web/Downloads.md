@@ -43,7 +43,7 @@ Logo wrong or missing (or a save answered `UNSURE`): list the candidates, never 
 **Jobs.** Every call is a job. Every save answer starts with `Download dl-N: done.` and names each file with its drive
 reference (`drive/812`) and, for a picture, its size in pixels: use that reference; `getWebDownload` without an id
 answers the newest job. Done within 30 seconds: the answer has the result. Otherwise it names the job (`dl-…`)
-and runs on in the background ("runs on in the background as background job #N"); you are notified in this conversation
+and runs on in the background ("runs on in the background as download dl-N"; name it to the operator by that id only); you are notified in this conversation
 when it ends, also when it stalls or reaches its time limit. Do not poll: answer the operator, use `getWebDownload`
 when asked. A stopped or stalled job continues with `getWebDownload`, action `resume` (a page saved from the browser
 session whose session has ended cannot: save it again). In a sub-agent a job that does not end within the call is
