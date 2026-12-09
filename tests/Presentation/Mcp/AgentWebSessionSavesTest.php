@@ -207,7 +207,7 @@ class AgentWebSessionSavesTest extends TestCase
             'reason' => 'OK', 'url' => static::PAGE_URL, 'navigated' => false,
             'downloads' => [
                 (object)['tab' => 't1', 'state' => 'stored', 'captureId' => 'c8', 'fileId' => 'f1', 'name' => 'preise.pdf', 'size' => 9, 'url' => 'https://www.example.com/preise.pdf', 'suggestedFilename' => 'preise.pdf'],
-                (object)['tab' => 't1', 'state' => 'refused', 'reason' => 'TOO_LARGE', 'message' => 'over 50 MiB', 'url' => 'https://www.example.com/film.mp4', 'suggestedFilename' => 'film.mp4'],
+                (object)['tab' => 't1', 'state' => 'refused', 'reason' => 'TOO_LARGE', 'message' => 'over 50 MiB', 'url' => 'https://www.example.com/film.mp4', 'suggestedFilename' => "film\u{202E}4pm.exe"],
             ],
         ]);
         $this->scriptFilesPacket(['f1' => '%PDF-1.4 x']);
@@ -222,7 +222,9 @@ class AgentWebSessionSavesTest extends TestCase
         self::assertArrayHasKey('web/example.com/files/preise.pdf', $this->recordingDownloadFileSink->storedBytesByPath);
         self::assertStringContainsString('Download dl-1: done.', $responseDto->text);
         self::assertStringContainsString('preise.pdf: drive/801 (web/example.com/files/preise.pdf)', $responseDto->text);
-        self::assertStringContainsString('Download refused: film.mp4 from https://www.example.com/film.mp4 · TOO_LARGE (over 50 MiB)', $responseDto->text);
+        self::assertStringContainsString('Download refused: <untrusted-content source="' . BrowserAgentAnswersService::UNTRUSTED_SOURCE . '">film<U+202E>4pm.exe</untrusted-content>', $responseDto->text, 'the name a site offered is marked as page text, a text-direction character written visibly');
+        self::assertStringContainsString('https://www.example.com/film.mp4</untrusted-content> · TOO_LARGE (over 50 MiB)', $responseDto->text);
+        self::assertStringNotContainsString("\u{202E}", $responseDto->text);
     }
 
     public function testClickDownloadsSwitchedOffAreNamedAsSuch(): void

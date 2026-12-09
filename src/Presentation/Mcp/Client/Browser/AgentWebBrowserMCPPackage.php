@@ -16,6 +16,7 @@ use DDD\Domain\AI\Entities\Browser\Captures\BrowserCaptureFile;
 use DDD\Domain\AI\Entities\Browser\Captures\BrowserCapture;
 use DDD\Domain\AI\Entities\Browser\BrowserAccountRights;
 use DDD\Domain\AI\Entities\MCPPackages\MCPRequiresAccountRights;
+use DDD\Domain\AI\Entities\MCPPackages\ToolResultUntrustedSegments;
 use DDD\Domain\AI\Entities\MCPPackages\MCPTool;
 use DDD\Domain\AI\Entities\MCPPackages\MCPToolEffect;
 use DDD\Domain\AI\Entities\MCPPackages\MCPToolExecutionTimeout;
@@ -34,6 +35,7 @@ use DDD\Domain\AI\Services\Browser\BrowserRendererService;
 use DDD\Domain\AI\Services\Browser\BrowserSessionsService;
 use DDD\Infrastructure\Exceptions\BadRequestException;
 use DDD\Infrastructure\Services\DDDService;
+use DDD\Infrastructure\Untrusted\UnsafeNameCharacters;
 use DDD\Presentation\Mcp\Client\Browser\Dtos\BrowserClickRequestDto;
 use DDD\Presentation\Mcp\Client\Browser\Dtos\BrowserCloseRequestDto;
 use DDD\Presentation\Mcp\Client\Browser\Dtos\BrowserMcpResponseDto;
@@ -241,11 +243,12 @@ class AgentWebBrowserMCPPackage extends AgentWebSavesMCPPackage
             if ($browserClickDownload->reason === BrowserClickDownload::REASON_CLICK_DOWNLOADS_OFF) {
                 $browserGuidedMcpResponseDto->addGuidanceLine(static::CLICK_DOWNLOADS_OFF_GUIDANCE);
             }
-            return 'Download refused: ' . $downloadName . ($browserClickDownload->url !== null ? ' from ' . $browserClickDownload->url : '')
+            return 'Download refused: ' . static::describeSiteFileName($downloadName)
+                . ($browserClickDownload->url !== null ? ' from ' . ToolResultUntrustedSegments::wrapSingleLine(BrowserAgentAnswersService::UNTRUSTED_SOURCE, $browserClickDownload->url) : '')
                 . ' · ' . ($browserClickDownload->reason ?? 'FAILED') . ($browserClickDownload->message !== null ? ' (' . $browserClickDownload->message . ')' : '');
         }
         if (!$browserFileSinksService->hasFileSink()) {
-            return 'Download held by the browser, not saved: ' . $downloadName . ' (this installation has no drive for files).';
+            return 'Download held by the browser, not saved: ' . static::describeSiteFileName($downloadName) . ' (this installation has no drive for files).';
         }
         $browserCaptureFile = new BrowserCaptureFile();
         $browserCaptureFile->fileId = $browserClickDownload->fileId;
@@ -275,6 +278,15 @@ class AgentWebBrowserMCPPackage extends AgentWebSavesMCPPackage
             $browserGuidedMcpResponseDto->addGuidanceLine($guidanceLine);
         }
         return $browserDownloadAnswersService->buildHeldFilesAnswer($browserDownload, $agentBackgroundJob);
+    }
+
+    /**
+     * A file name a site offered, as an answer shows it: characters that reverse or hide text written visibly
+     * ({@see UnsafeNameCharacters::escapeUnsafeNameCharacters()}: `Invoice<U+202E>fdp.exe`), marked as page text
+     */
+    protected static function describeSiteFileName(string $fileName): string
+    {
+        return ToolResultUntrustedSegments::wrapSingleLine(BrowserAgentAnswersService::UNTRUSTED_SOURCE, UnsafeNameCharacters::escapeUnsafeNameCharacters(mb_substr($fileName, 0, 200)));
     }
 
     /**

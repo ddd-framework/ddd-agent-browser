@@ -28,7 +28,7 @@
     ],
     "require": {
         "php": ">=8.3",
-        "mgamadeus/ddd": "^3.40.0",
+        "mgamadeus/ddd": "^3.64.0",
         "mgamadeus/ddd-argus": "^1.7.0"
     },
     "require-dev": {

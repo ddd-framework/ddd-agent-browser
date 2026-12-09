@@ -85,6 +85,17 @@ class BrowserOriginRulesService extends Service
         return false;
     }
 
+    /** Whether an operator message names the host (as a word or inside a URL; `www.` optional) */
+    public function isHostNamedByOperator(string $host, BrowserOriginTexts $browserOriginTexts): bool
+    {
+        foreach ($browserOriginTexts->operatorTexts as $operatorText) {
+            if ($host !== '' && $this->namesHost($operatorText, $host)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * @param string $text
      * @param BrowserOriginTexts $browserOriginTexts

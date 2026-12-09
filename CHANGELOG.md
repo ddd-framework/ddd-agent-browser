@@ -5,6 +5,19 @@
 Renderer image first: deploy the renderer image of the release before the PHP, as always. PHP alone keeps working
 with an older renderer; a tool is only offered for a feature the renderer names in `/healthz`.
 
+Fixes of the review before the release:
+
+- fix: a foreign SVG reaches the file sink only as Core's clean copy (`SvgSanitizer`; asset saves in the forms
+  `svg` and `source`, the snapshot's `svg/`, logo files, a page's SVG files); an SVG the sanitiser refuses (entities,
+  no SVG root, over 5 MB) is not stored and the answer names why (`BrowserFileSinksService::sanitizeUntrustedSvg()`).
+  The stored file's hash is the clean copy's. Requires `mgamadeus/ddd` ^3.64.0 (was ^3.40.0).
+- fix: an upload without the operator's question needs operator messages that name every file AND the page's host
+  (`BrowserOriginRulesService::isHostNamedByOperator()`); a file named for one site is asked for any other. The consent
+  card and the click's answer no longer say the files leave only with the form: the page's scripts can read a chosen
+  file at once. Upload names drop every character of Core's `UnsafeNameCharacters` rule (tags, U+2028, U+061C too).
+- fix: a refused click download names the site's file name and address inside the untrusted marks, characters that
+  reverse or hide text written visibly (`UnsafeNameCharacters::escapeUnsafeNameCharacters()`).
+
 Limits and switches (configurable limits, file uploads, PDF page text, the access rule):
 
 - **Behaviour change** (feat!): `BrowserAccessService::isInteractiveBrowsingAllowed()` no longer requires an admin

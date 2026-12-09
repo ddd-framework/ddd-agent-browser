@@ -42,7 +42,9 @@ application never renders or executes foreign content itself.
 6. A file sink for exported assets and design token files: a service implementing
    `DDD\Domain\AI\Services\Browser\BrowserFileSink` (autoconfigured, tag `browser.file_sink`). It is the host's upload
    intake: type from the bytes, executable content refused, malware scan; the file lands in the workspace as
-   untrusted with its origin. Without it `browserExportAssets` refuses and design tokens are not saved as a file.
+   untrusted with its origin. A foreign SVG reaches the sink only as Core's clean copy (`SvgSanitizer`, ddd ≥ 3.64;
+   `BrowserFileSinksService::sanitizeUntrustedSvg()`: no scripts, handlers, foreign references or entities; one it
+   refuses is not stored, with the reason); the PNG forms are painted by the renderer's browser, never by the server. Without it `browserExportAssets` refuses and design tokens are not saved as a file.
    Target convention: everything taken from one site goes to the folder `<web root>/<domain>` (`BrowserFileToStore::$targetFolder`;
    the web root is the setting `AI.Browser.downloads.rootFolder`, default `web`, e.g. `.agent/web` for a hidden system
    folder — the sink must then accept a folder segment with a leading dot)
@@ -195,10 +197,11 @@ Session rules:
 - **No credentials:** password and payment fields are refused in the renderer; no logins, no profile.
 - **Uploads** only with `AI.Browser.sessions.allowFileUploads` (default off): `browserClick` `upload` takes files of
   the operator's drive by reference (`drive/812`) or path, read by the drive store under the call's rights (ddd-agents'
-  `AgentDriveFileContentReader`, at most `maxUploadBytes`); the operator confirms the files and the target host unless
-  an operator message names every file (`BrowserAgentSessionsService::uploadDriveFilesIntoSession()`); the bytes go to
-  the renderer in parts (`upload`) and fill only the file chooser that click opens; the form's submission asks again
-  (the file names count as typed text). Off, or a session opened before the switch, the answer says so and nothing is
+  `AgentDriveFileContentReader`, at most `maxUploadBytes`); the operator confirms the files and the page's host unless
+  operator messages name every file and that host (`BrowserAgentSessionsService::uploadDriveFilesIntoSession()`,
+  `BrowserOriginRulesService::isHostNamedByOperator()`); the bytes go to the renderer in parts (`upload`) and fill only
+  the file chooser that click opens. Once chosen, the page's scripts can read a file and send it on without a form,
+  so that yes is the control; a form's submission asks again (the file names count as typed text, best effort). Off, or a session opened before the switch, the answer says so and nothing is
   clicked; the click names the chooser's outcome (`BrowserSessionAnswer::$fileChooserOutcomes`,
   `BrowserFileChooserOutcomes` of `BrowserFileChooserOutcome`); the handed files and the consent are a
   `BrowserSessionUploads`.

@@ -29,6 +29,7 @@ use DDD\Domain\AI\Services\Browser\BrowserOriginRulesService;
 use DDD\Domain\AI\Services\Browser\BrowserRendererService;
 use DDD\Domain\AI\Services\Browser\BrowserSessionsService;
 use DDD\Infrastructure\Exceptions\BadRequestException;
+use DDD\Infrastructure\Untrusted\UnsafeNameCharacters;
 use DDD\Infrastructure\Exceptions\ForbiddenException;
 use DDD\Infrastructure\Services\AuthService;
 use DDD\Infrastructure\Services\DDDService;
@@ -215,8 +216,8 @@ class BrowserAgentSessionsService extends Service
      * has uploads off (`AI.Browser.sessions.allowFileUploads`) or the renderer cannot take them; each file read through
      * its drive store under the call's rights (at most `AI.Browser.sessions.maxUploadBytes`); the operator confirms the
      * files and the target unless an operator message names every file; then the bytes go to the renderer in parts.
-     * The page only gets them when the click opens a file chooser, and they leave the browser only with the form,
-     * whose submission asks the operator again.
+     * The page only gets them when the click opens a file chooser; from then on its scripts can read them and send them
+     * without a form, so the operator's yes before the choice is the control (a form's submission asks again).
      * @param string[] $fileArguments Drive references (`drive/812`) or paths of the own drive
      * @throws BadRequestException
      */
@@ -274,16 +275,21 @@ class BrowserAgentSessionsService extends Service
         return $agentDriveFileContent;
     }
 
-    /** The name the page sees: the file's own name without a path, control or text-direction characters */
+    /**
+     * The name the page sees: the file's own name without a path and without the characters Core refuses in names
+     * people read ({@see UnsafeNameCharacters::UNSAFE_NAME_CHARACTERS_PATTERN}: control, text-direction, invisible, tags)
+     */
     public static function buildUploadFileName(string $fileName): string
     {
         $baseName = basename(str_replace('\\', '/', $fileName));
-        $safeName = trim((string)preg_replace('/[\x00-\x1f\x7f]|[\x{200B}-\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}\x{FEFF}]/u', '', $baseName));
+        $safeName = trim((string)preg_replace(UnsafeNameCharacters::UNSAFE_NAME_CHARACTERS_PATTERN, '', $baseName));
         return $safeName !== '' && $safeName !== '.' && $safeName !== '..' ? mb_substr($safeName, 0, 200) : 'upload';
     }
 
     /**
-     * The operator's yes before files of the drive go to a page; none needed when an operator message names every file.
+     * The operator's yes before files of the drive go to a page, bound to the files and the page's host: once chosen, the
+     * page's scripts can read a file and send it anywhere before any form is sent, so this yes is the control. None
+     * needed only when operator messages name every file AND the page's host.
      * @param string[] $fileArguments
      * @param string[] $fileNames
      * @param AgentDriveFileContent[] $agentDriveFileContents
@@ -292,7 +298,8 @@ class BrowserAgentSessionsService extends Service
     {
         $browserOriginRulesService = $this->getBrowserOriginRulesService();
         $browserOriginTexts = $this->buildOriginTexts($callProvenance);
-        $namedByOperator = true;
+        $pageHost = $pageUrl !== null ? $browserOriginRulesService->extractHost($pageUrl) : null;
+        $namedByOperator = $pageHost !== null && $browserOriginRulesService->isHostNamedByOperator($pageHost, $browserOriginTexts);
         foreach ($fileArguments as $fileArgument) {
             if (!$browserOriginRulesService->isTextFromOperator(trim((string)$fileArgument), $browserOriginTexts)) {
                 $namedByOperator = false;
@@ -310,7 +317,7 @@ class BrowserAgentSessionsService extends Service
             $toolName,
             'hand files of the drive to a website',
             implode(', ', $fileNames) . ' into the file field on ' . $host,
-            'the files go to ' . $host . ' when the page sends its form',
+            'the page on ' . $host . ' can read the files as soon as they are chosen and send them on',
             $toolName . '|upload|' . $host . '|' . hash('sha256', implode(',', $fileHashes))
         ));
     }

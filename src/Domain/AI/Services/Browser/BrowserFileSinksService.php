@@ -14,6 +14,8 @@ use DDD\Infrastructure\Libs\Config;
 use DDD\Infrastructure\Services\DDDService;
 use DDD\Infrastructure\Services\Service;
 use DDD\Infrastructure\Untrusted\RasterImageDecoder;
+use DDD\Infrastructure\Untrusted\SvgSanitizer;
+use DDD\Infrastructure\Untrusted\UntrustedContentException;
 use DDD\Infrastructure\Untrusted\UntrustedContentHeaders;
 use Symfony\Component\DependencyInjection\Attribute\AutowireIterator;
 use Symfony\Contracts\Service\Attribute\Required;
@@ -78,12 +80,40 @@ class BrowserFileSinksService extends Service
         if ($browserFileSink === null) {
             return BrowserStoredFile::refused('no file sink is set up');
         }
+        $svgRefusalReason = $this->sanitizeUntrustedSvg($browserFileToStore);
+        if ($svgRefusalReason !== null) {
+            return BrowserStoredFile::refused($svgRefusalReason);
+        }
         try {
             return $browserFileSink->storeFile($browserFileToStore, $browserFileSinkContext);
         } catch (Throwable $throwable) {
             $this->logFileSinkFailure($throwable);
             return BrowserStoredFile::refused('the file could not be stored');
         }
+    }
+
+    /** @var string The type of an SVG ({@see detectContentType()}) */
+    public const string SVG_CONTENT_TYPE = 'image/svg+xml';
+
+    /**
+     * A foreign SVG goes to the sink only as Core's clean copy ({@see SvgSanitizer::sanitize()}: no scripts, handlers,
+     * foreign references, entities or `@import`), whichever way it came (a page's file, a saved asset in the form `svg`,
+     * an inline SVG of a snapshot, a logo); the hash is then the clean copy's. Null when the file is no foreign SVG or was
+     * cleaned, else why it is refused (too large, not parsable, no SVG root, a DOCTYPE with entities).
+     */
+    public function sanitizeUntrustedSvg(BrowserFileToStore $browserFileToStore): ?string
+    {
+        if (!$browserFileToStore->isUntrusted || UntrustedContentHeaders::normalizeContentType((string)$browserFileToStore->contentType) !== static::SVG_CONTENT_TYPE) {
+            return null;
+        }
+        try {
+            $cleanSvg = SvgSanitizer::sanitize($browserFileToStore->getBytes());
+        } catch (UntrustedContentException $untrustedContentException) {
+            return 'the SVG was refused by the SVG sanitiser: ' . mb_substr($untrustedContentException->getMessage(), 0, 200);
+        }
+        $browserFileToStore->setBytes($cleanSvg);
+        $browserFileToStore->sha256 = null;
+        return null;
     }
 
     /**

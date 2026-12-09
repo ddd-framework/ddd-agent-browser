@@ -53,7 +53,12 @@ it). Classes and tables keep the `Browser` prefix.
 7. Screenshots: only PNG/JPEG via `RasterImageDecoder`, cut by `PhotoUtils::sliceImageVertically()` into 2,000 px
    pictures (a part is 4,000 px).
 8. Asset bytes: type via `BrowserFileSinksService::detectContentType()` (never the claimed type), name via
-   `sanitizeFileName()`, stored only through the host's sink.
+   `sanitizeFileName()`, stored only through the host's sink; a foreign SVG only as Core's `SvgSanitizer` copy
+   (`BrowserFileSinksService::sanitizeUntrustedSvg()`, in `storeFile()` for every path: asset `svg` / `source`,
+   snapshot `svg/`, logo). A name a site offers is shown escaped (`UnsafeNameCharacters`) inside the untrusted marks.
+   Uploads: the operator's yes is bound to the files and the page's host (the page's scripts can read a chosen file
+   at once); no question only when operator messages name every file and that host
+   (`BrowserOriginRulesService::isHostNamedByOperator()`).
 9. A download job's slice runs as the job's operator (`BrowserDownloadsService::runWorkerSlice()`, never as SYSTEM; an
    operator gone ends the job FAILED with `NO_OPERATOR_REASON`) and retries itself (60 s, 5 min, 15 min, then FAILED);
    it never rethrows, so its transport runs with `max_retries: 0`. A tool is offered only for what the renderer names in `features`:

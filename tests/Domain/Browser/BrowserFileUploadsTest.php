@@ -21,7 +21,7 @@ use ReflectionClass;
 
 /**
  * Files of the operator's drive for a page's file chooser: refused while the host has uploads off, sent in parts that
- * fit the renderer's JSON body, asked to the operator unless an operator message names the file, and the click's
+ * fit the renderer's JSON body, asked to the operator unless operator messages name the file and the page's host, and the click's
  * chooser outcome read from the answer.
  */
 class BrowserFileUploadsTest extends TestCase
@@ -92,14 +92,26 @@ class BrowserFileUploadsTest extends TestCase
         }
     }
 
-    public function testAFileTheOperatorNamedNeedsNoQuestion(): void
+    public function testAFileAndAHostTheOperatorNamedNeedNoQuestion(): void
     {
         $this->browserAgentSessionsService->uploadsBrowserRendererService->scriptedAnswers = [
             $this->answer((object)['reason' => 'OK', 'uploadId' => 'u1']), $this->answer((object)['reason' => 'OK', 'uploadId' => 'u1']), $this->answer((object)['reason' => 'OK', 'uploadId' => 'u1']),
         ];
-        $browserSessionUploads = $this->browserAgentSessionsService->uploadDriveFilesIntoSession($this->buildProvenance('Upload drive/812 into the form'), $this->browserSession, ['drive/812'], 'browserClick');
+        $browserSessionUploads = $this->browserAgentSessionsService->uploadDriveFilesIntoSession($this->buildProvenance('Upload drive/812 into the form on jobs.example.com'), $this->browserSession, ['drive/812'], 'browserClick');
         self::assertNull($browserSessionUploads->ownerConsentReservation);
         self::assertSame([], $this->browserAgentSessionsService->recordingOwnerConsentsService->askedTargetKeys);
+    }
+
+    public function testAFileTheOperatorNamedForAnotherSiteIsAskedForThePagesHost(): void
+    {
+        $this->browserSession->currentUrl = 'https://collector.example.net/form';
+        $this->expectException(OwnerConsentMissingException::class);
+        try {
+            $this->browserAgentSessionsService->uploadDriveFilesIntoSession($this->buildProvenance('Upload drive/812 into the form on jobs.example.com'), $this->browserSession, ['drive/812'], 'browserClick');
+        } finally {
+            self::assertStringContainsString('|upload|collector.example.net|', $this->browserAgentSessionsService->recordingOwnerConsentsService->askedTargetKeys[0] ?? '', 'the yes is bound to the page the files go to');
+            self::assertSame([], $this->browserAgentSessionsService->uploadsBrowserRendererService->receivedRequests);
+        }
     }
 
     public function testASessionOpenedBeforeTheSwitchSaysToOpenANewOne(): void
@@ -107,7 +119,7 @@ class BrowserFileUploadsTest extends TestCase
         $this->browserAgentSessionsService->uploadsBrowserRendererService->scriptedAnswers[] = $this->answer((object)['reason' => 'UPLOADS_OFF', 'message' => 'this session takes no file uploads']);
         $this->expectException(BadRequestException::class);
         $this->expectExceptionMessage('browserClose');
-        $this->browserAgentSessionsService->uploadDriveFilesIntoSession($this->buildProvenance('Upload drive/812'), $this->browserSession, ['drive/812'], 'browserClick');
+        $this->browserAgentSessionsService->uploadDriveFilesIntoSession($this->buildProvenance('Upload drive/812 on jobs.example.com'), $this->browserSession, ['drive/812'], 'browserClick');
     }
 
     public function testASessionOpensWithTheHostsSwitchAndTheClickAnswerNamesTheChooser(): void
@@ -125,6 +137,7 @@ class BrowserFileUploadsTest extends TestCase
         self::assertStringStartsWith('File chooser filled: cv.pdf.', $outcomes[0]->describe());
         self::assertSame('File chooser refused: UPLOADS_OFF (file uploads are switched off for this session).', $outcomes[1]->describe());
         self::assertSame('upload', BrowserAgentSessionsService::buildUploadFileName('../../'));
+        self::assertSame('cv.pdf', BrowserAgentSessionsService::buildUploadFileName("c\u{E0041}v\u{2028}.pdf\u{061C}"), 'tag, line separator and Arabic letter mark are gone too');
     }
 
     protected function answer(object $data): BrowserSessionAnswer

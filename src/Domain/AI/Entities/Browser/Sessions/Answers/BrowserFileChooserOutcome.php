@@ -40,7 +40,7 @@ class BrowserFileChooserOutcome extends ValueObject
     {
         if ($this->isFilled()) {
             return 'File chooser filled: ' . implode(', ', $this->fileNames) . ($this->message !== null ? ' (' . $this->message . ')' : '')
-                . '. The files leave the browser only when the page sends the form (a submission asks the operator).';
+                . '. The page can read the chosen files now; sending its form asks the operator.';
         }
         if ($this->state === self::STATE_NONE) {
             return 'The click opened no file chooser: nothing was chosen. Click the page\'s upload button or file field itself.';
