@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.10.8
+
+PHP only (renderer unchanged; the image 0.10.8 equals 0.10.6).
 
 - feat(storage): beside ddd-agents with the storage port, the web download folder states its place for
   `describeStorage` (`BrowserStorageFactsProviderService`: `<web root>/<domain>/` from `AI.Browser.downloads.rootFolder`,
