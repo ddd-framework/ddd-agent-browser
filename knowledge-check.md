@@ -1,70 +1,55 @@
-# Knowledge check 0.10.5
+# Knowledge check 0.10.6
 
-Version: 0.10.5
-Since: v0.10.4
+Version: 0.10.6
+Since: v0.10.5
 
 ## Changelog entries
 
-- fix(renderer): a click download announced over the cap is refused before its body. A click with `download: true` on a link to a 100 MB `application/octet-stream` of another host was refused `TOO_LARGE` correctly, but only after about 43 MB had reached the renderer's downloads directory (the size watch looked at the file every 200 ms). Now, with click downloads on, every document response is paused at its headers (`Fetch` at the response stage): one the browser would download (attachment, or a type it does not show) whose `Content-Length` (or `Content-Range` total) is over the cap is failed there and reported as refused (`TOO_LARGE` or `SESSION_DOWNLOAD_LIMIT`, `via: "headers"`, `size` = the announced size); not a byte reaches the disk. A total Chrome announces later (`Page.downloadProgress`) cancels the download at that event. — renderer/README.md › Click downloads (refused at the headers, document responses only); references/web-downloads.md › Size cap and fetch failures (click downloads paragraph)
-- fix(renderer): a download without an announced size is watched on disk every 20 ms (was 200 ms) and at every progress event of Chrome, and cancelled over the cap; the integration suite measures the on-disk peak of a chunked stream at 50 MB/s against a 5 MiB cap (within 2 MiB over the cap; measured about 1.2 MB) and at loopback speed. — renderer/README.md › Click downloads (watch every 20 ms and at every progress event, measured margin); references/web-downloads.md › Size cap and fetch failures, Troubleshooting (renderer image before 0.10.5)
-- feat(renderer): one renderer log line `click download` per click download: `host` (no path, no query), `totalBytes`, `receivedBytes`, `outcome` (`STORED`, `TOO_LARGE`, `CANCELLED` with its `reason`, `FAILED`, `SIZE_UNWATCHABLE`), `via`, `durationMs` (`clickDownloadLogFields()`). — renderer/README.md › Click downloads (the `click download` line with an example); references/web-downloads.md › Size cap and fetch failures
-- fix(renderer): a paused request whose handler throws is never left paused and never ends the process (an unhandled rejection would take every session of the pod with it): a request at its request stage is then failed (the address guard fails closed), a document response paused at its headers goes on (the size watch of the download still caps it); log line `paused request not handled` with the stage (`settlePausedRequest()`). — renderer/README.md › Click downloads (fail behaviour of the handler)
+- fix(renderer): the guarded fetch verifies TLS certificates. `fetchFile` / `saveWebFile`, the guarded fetch of a click-navigated file (inline PDF), logo pictures and assets connected with `rejectUnauthorized: false` and so accepted any certificate. Every hop now verifies the server's certificate like a browser; a server whose certificate is expired, self-signed, has an incomplete chain or names another host is refused `TLS_INVALID` with its cause (`tls CERT_HAS_EXPIRED …`; renderer `CERTIFICATE_ERROR_CODES`, `isCertificateError()`). No switch and no fallback without the check. PHP: `BrowserRendererContract::REASON_TLS_INVALID` with its tool sentence; a click download names it as refusal reason `TLS_INVALID`. — renderer/README.md › `POST /browser/fetch` (**TLS.** paragraph: every hop verified, `TLS_INVALID` with `cause`, `CERTIFICATE_ERROR_CODES` / `isCertificateError()`, no switch, scope incl. click-navigated files, logo pictures, assets, and what is not covered) and › Click downloads (refusal reason `TLS_INVALID`); references/web-downloads.md › Size cap and fetch failures (`BrowserRendererContract::REASON_TLS_INVALID`, `TLS_INVALID` carries `BrowserFetchedFile::$cause`) and › Troubleshooting (row `TLS_INVALID: tls <code> …`); SKILL.md › Troubleshooting (download row names `TLS_INVALID`); the tool sentence in `BrowserAgentAnswersService::buildRefusalText()`.
 
 ## New symbols
 
-None: no public symbol is new since v0.10.4.
+- `BrowserRendererContract::REASON_TLS_INVALID` — references/web-downloads.md › Size cap and fetch failures.
+- renderer `CERTIFICATE_ERROR_CODES`, `isCertificateError()` (exports of `renderer/lib/fetch.mjs`, the renderer is no
+  npm package) — renderer/README.md › `POST /browser/fetch` › TLS.
 
 ## Knowledge pass (a fresh session, not the one that built the change)
 
-- Status: DONE — `d3ab757`, `2edbaf4` since v0.10.4 reviewed adversarially against the code and the standards
-  (`ddd-standards`, `ddd-untrusted-input-specialist`); one renderer fix of this pass (below). Renderer image rebuilt
-  with `--no-cache`, integration suite green; renderer `npm test` 137 of 137; phpunit 254 tests (PHP unchanged).
-  `ddd-knowledge-check release --since v0.10.4`: no new public PHP symbol.
-- Skills new or updated, their `description` triggers: `ddd-module-agent-browser-specialist` — reference
-  `web-downloads.md` (click downloads under the same cap: refused at the headers, the watch, the log line; a
-  troubleshooting row for a renderer image before 0.10.5). The `description` already names click downloads, the cap
-  and the renderer image: no change needed. No agent skill text changes (the refusal sentence is the same).
-- References and READMEs updated: renderer/README.md › Click downloads (headers stage, scope of the pause, fail
-  behaviour of the handler, 20 ms watch, measured margin, the `click download` log line); CHANGELOG.
-- Stale knowledge removed (renamed or removed symbols, contradictions, packages that link here): "watched while it
-  arrives (every 200 ms)" replaced in renderer/README.md; no other package links the changed sections. No symbol
-  renamed or removed (`POLL_MS` was module-private, now the exported `DOWNLOAD_SIZE_POLL_MS`).
-- Review results:
-  - Scope: the response-stage pattern is `resourceType: 'Document'` and only while `acceptClickDownloads` is on; no
-    subresource, media range request, WebSocket, EventSource, CORS preflight (Fetch never pauses one) or cached
-    answer is paused. Cost: one CDP round trip per document (main frame and frames), none per subresource, so a page
-    with hundreds of subresources pays nothing extra.
-  - Breakage: only a 2xx answer that is an attachment or a type Chrome does not show AND announces a size over the
-    cap is failed; 3xx (the redirect then runs through the request-stage guard per hop as before), 304, 4xx/5xx,
-    shown types and a response without a size go on via `continueRequest` without changing headers. A streamed
-    document without `Content-Length` is never refused here. The request-stage guard (SSRF per hop, hop limit,
-    submission rule, Referer of the request) runs before and is untouched; the response stage only reads headers.
-  - Detection: a lying `Content-Type` (e.g. `text/html` with `attachment`) is caught by the attachment; a missing type
-    or a missing size (Chrome sniffs, or chunked with attachment) passes the headers and is caught by the watch
-    (`receivedBytes > cap`, every 20 ms and per progress event). A false refusal needs a non-shown 2xx document over
-    the cap, which Chrome would have downloaded anyway.
-  - Log line: `host` from `URL.hostname` (no path, query or user info; the parser never yields CR/LF), sizes are
-    numbers, `outcome` / `reason` are renderer constants; the log is one JSON object per line. No site text.
-  - Poll: one `stat` (or a directory read before the file is claimed) per 20 ms per running download, only for its
-    lifetime (≤ the download wait); `setInterval`, the wait timer, the size watch and the progress listeners are all
-    released in `finally`, also on every early refusal.
+- Status: DONE — `9dca370` since v0.10.5 reviewed against the code and the standards (`ddd-standards`,
+  `ddd-untrusted-input-specialist`). Renderer `node --test test/fetch.test.mjs test/downloads.test.mjs` 24 of 24;
+  phpunit 254 tests green. `ddd-knowledge-check release --since v0.10.5` green (below).
+- Skills new or updated, their `description` triggers: `ddd-module-agent-browser-specialist` — the `description` now
+  routes "a file fails TLS_INVALID (certificate)" (1,021 characters, within 1,024; no '#'); its Troubleshooting row for
+  download jobs names `TLS_INVALID`; reference `web-downloads.md` (fetch failures, troubleshooting).
+- References and READMEs updated: renderer/README.md (TLS paragraph, click-download refusal reasons, cause of a
+  failure); references/web-downloads.md; CHANGELOG.
+- Stale knowledge removed (renamed or removed symbols, contradictions, packages that link here):
+  - `renderer/lib/fetch.mjs` comment of `hopRequestOptions` still said "no cert check" → "the server certificate
+    verified".
+  - `renderer/server.mjs` docblock of `handleFetch`: "FETCH_FAILED and TIMEOUT carry `cause`" → with `TLS_INVALID`.
+  - `BrowserFetchedFile::$cause` and the `BrowserFetchFailureCause` class docblock: the outcomes with a cause now name
+    `TLS_INVALID`.
+  - references/web-downloads.md, `FETCH_FAILED` troubleshooting row: phase `tls` is a broken handshake; a certificate
+    that does not verify is `TLS_INVALID`.
+  - Lists checked and left as they are: `BrowserFetchedFile::$reason` and README.md › click downloads /
+    `buildRefusalText()` lists end in "…" (not complete); README.md › session reasons list is the session acts'
+    reasons, which never yield `TLS_INVALID` (page loads run with `ignoreHTTPSErrors`). No symbol renamed or removed;
+    no other package links the changed sections.
+- Standards: no own variant of a concern with a standard. The SSRF guard (public-only lookup, per-hop address check,
+  hop limit, byte cap) is unchanged; the certificate check is fixed — no setting, env variable or host switch to turn
+  it off, no fallback without the check.
 - Trigger questions (1–2 per feature, a fresh session picks the right skill):
-  1. "A click download of a 100 MB file is refused TOO_LARGE, but the renderer pod's disk filled with 40 MB first —
-     how do we stop it before the body?" → `ddd-module-agent-browser-specialist` (click downloads, renderer image) →
-     references/web-downloads.md › Troubleshooting (renderer image before 0.10.5) and renderer/README.md › Click
-     downloads (refused at the headers).
-  2. "Which hosts did the agent's click downloads come from, and how large were they?" →
-     `ddd-module-agent-browser-specialist` → renderer/README.md › Click downloads (the `click download` log line:
-     host, totalBytes, receivedBytes, outcome, durationMs).
+  1. "saveWebFile of a supplier's price list fails with `TLS_INVALID: tls CERT_HAS_EXPIRED` — can we switch the
+     certificate check off for that host?" → `ddd-module-agent-browser-specialist` (description: "a file fails
+     TLS_INVALID (certificate)") → references/web-downloads.md › Troubleshooting (`TLS_INVALID` row: no switch, tell
+     the owner) and renderer/README.md › TLS.
+  2. "A click download of a PDF the click opened answers refused `TLS_INVALID` — what does that mean?" →
+     `ddd-module-agent-browser-specialist` → renderer/README.md › Click downloads (refusal reasons) and › TLS.
 
 ## Findings of this pass
 
-1. Fixed (`fix:` commit `40d12c4`, renderer): `Fetch.requestPaused` ran `onRequestPaused()` as `void` without a catch. A throw
-   (in the new response-stage handler or the request-stage guard) left the request paused for good (the page hangs)
-   and raised an unhandled rejection, which ends the Node process with every session of the pod. Now
-   `settlePausedRequest()` catches it: request stage → `failRequest` (`BlockedByClient`, the guard fails closed),
-   response stage → `continueRequest` (fail-open to the size watch, which still caps the download); log line
-   `paused request not handled` with the stage. Test in `test/limits.test.mjs`.
-2. Note: `Page.downloadWillBegin` / `Page.downloadProgress` are deprecated CDP events in favour of the `Browser.*`
-   ones; while Chrome still sends them the announced total cancels at once, without them the 20 ms disk watch alone
-   caps the download (no fail-open).
+1. Not blocking, for the owner: the certificate check covers the renderer's guarded fetch only. Pages the browser loads
+   (renders, sessions) and a click download Chrome takes itself still run with `ignoreHTTPSErrors: true`
+   (`renderer/lib/renderer.mjs`, `renderer/lib/session/session.mjs`), so a file reached by a click on a site with a
+   broken certificate is downloaded, while the same file by `saveWebFile` is refused `TLS_INVALID`. Documented as the
+   current scope in renderer/README.md › TLS; whether the browser contexts should verify too is a design decision.

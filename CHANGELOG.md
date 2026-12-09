@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.6
 
 Renderer image and PHP: deploy the renderer image of this release first, then the PHP.
 
