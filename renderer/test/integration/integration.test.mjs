@@ -16,6 +16,8 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DOWNLOAD_SITE_FOLDERS, startFixtureServer } from './fixtures.mjs';
+import { NAV_LOGO_SVG } from '../fixtures/logo-pictures.mjs';
+import { PHOTO_LARGE, PRICE_LIST_PDF } from '../fixtures/tooling-pages.mjs';
 
 const IMAGE = process.env.RENDER_IMAGE ?? 'ddd-browser-renderer:test';
 const TOKENS = { prod: 'integration-prod-token', dev: 'integration-dev-token' };
@@ -374,7 +376,9 @@ const takeAllFiles = async (sessionKey, captureId, fileIds) => {
 
 test('healthz names the download features', async () => {
   const health = await fetch(`${endpoint}/healthz`).then(response => response.json());
-  assert.deepEqual(health.features, ['pageCapture', 'fileFetch']);
+  assert.deepEqual(health.features, ['pageCapture', 'pageSnapshot', 'assetList', 'clickDownloads', 'logoCandidates', 'requestCaps', 'fileFetch']);
+  assert.equal(health.limits.maxTypedChars, 200);
+  assert.equal(health.limits.assetMaxFileBytes, 25_000_000);
 });
 
 test('capture: the content pictures of a product page (largest srcset candidate, CSS background, og image), facts, DOM and screenshot parts; held bytes come back intact', async () => {
@@ -469,3 +473,169 @@ test('fetch: a large file streams whole and from an offset; a public page that r
   assert.equal(unknown.status, 401);
 });
 
+
+// ---- web tooling: page snapshot, asset list and saves, click downloads, logo candidates (static fixture pages)
+
+/** Every held file of a capture, by its file id. */
+const takeFiles = async (sessionKey, captureId, fileIds) => {
+  const bytes = {};
+  let asked = fileIds;
+  while (asked.length) {
+    const packet = await session('files', { sessionKey, captureId, fileIds: asked });
+    assert.equal(packet.reason, 'OK', JSON.stringify(packet));
+    for (const file of packet.files) bytes[file.fileId] = Buffer.from(file.content, 'base64');
+    asked = packet.remaining;
+  }
+  return bytes;
+};
+
+test('logo: the empty nav div painted by a stylesheet background wins over the hero icon of the first <header>', async () => {
+  const opened = await session('navigate', { url: `${site}/logo-hero-first` });
+  const logo = await session('logo', { sessionKey: opened.sessionKey });
+  assert.equal(logo.reason, 'OK', JSON.stringify(logo));
+  assert.equal(logo.decision, 'clear');
+  const [best] = logo.candidates;
+  assert.equal(best.source, 'homeLink');
+  assert.equal(best.type, 'background');
+  assert.match(best.selector, /div:nth-child\(1\)$/);
+  assert.match(best.url, /\/brand\/example-logo-nav\.svg$/);
+  assert.ok(!logo.candidates.some(candidate => /icon-ai\.gif/.test(candidate.url ?? '')), JSON.stringify(logo.candidates));
+  assert.ok(logo.candidates.some(candidate => candidate.source === 'footer'), 'the footer logo stays a lower candidate');
+  assert.ok(logo.candidates.length <= 5 && logo.candidates.every(candidate => candidate.confidence >= 0 && candidate.confidence <= 1));
+  const preview = logo.files.find(file => file.name === 'logo-candidates.png');
+  assert.ok(preview, JSON.stringify(logo.skipped));
+  const previewBytes = (await takeFiles(opened.sessionKey, logo.captureId, [preview.fileId]))[preview.fileId];
+  assert.equal(previewBytes.subarray(0, 8).toString('hex'), PNG_SIGNATURE);
+
+  const chosen = await session('logo', { sessionKey: opened.sessionKey, candidate: 1 });
+  assert.equal(chosen.chosen.key, best.key);
+  const names = chosen.files.map(file => file.name).sort();
+  assert.deepEqual(names, ['logo.png', 'logo.svg']);
+  const files = await takeFiles(opened.sessionKey, chosen.captureId, chosen.files.map(file => file.fileId));
+  const svg = files[chosen.files.find(file => file.name === 'logo.svg').fileId].toString('utf8');
+  assert.equal(svg, NAV_LOGO_SVG, 'the served SVG of the background');
+
+  // the export of a download and of browserExportAssets takes the same logo
+  const assets = await session('analyse', { sessionKey: opened.sessionKey, name: 'assets', kinds: ['logo'] });
+  assert.ok(assets.files.some(file => file.name === 'logo.svg' && /example-logo-nav\.svg$/.test(file.sourceUrl)), JSON.stringify(assets.skipped));
+});
+
+test('logo: small SVG icons in the header (one in the home link) never beat the painted logo div in the nav home link', async () => {
+  const opened = await session('navigate', { url: `${site}/logo-icons-header` });
+  const logo = await session('logo', { sessionKey: opened.sessionKey });
+  assert.equal(logo.decision, 'clear', JSON.stringify(logo.candidates));
+  assert.equal(logo.candidates[0].type, 'background');
+  assert.match(logo.candidates[0].url, /example-logo-nav\.svg$/);
+  const assets = await session('analyse', { sessionKey: opened.sessionKey, name: 'assets', kinds: ['logo'] });
+  const svg = assets.files.find(file => file.name === 'logo.svg');
+  assert.ok(svg && /example-logo-nav\.svg$/.test(svg.sourceUrl), JSON.stringify(assets.files.map(file => [file.name, file.sourceUrl])));
+});
+
+test('page snapshot: DOM with local references, every buffered body, inline SVG, screenshot and manifest; the rest skipped as cap', async () => {
+  const opened = await session('navigate', { url: `${site}/tooling` });
+  const snapshot = await session('pageSnapshot', { sessionKey: opened.sessionKey });
+  assert.equal(snapshot.reason, 'OK', JSON.stringify(snapshot));
+  const paths = snapshot.files.map(file => file.path);
+  for (const expected of ['index.html', 'screenshot.png', 'css/site.css', 'img/photo-1600.png', 'img/banner.png', 'fonts/tooling-sans.woff2', 'js/app.js', 'data/menu.json', 'svg/svg-001.svg', 'manifest.json']) {
+    assert.ok(paths.includes(expected), `${expected} in ${paths.join(', ')}`);
+  }
+  const files = await takeFiles(opened.sessionKey, snapshot.captureId, snapshot.files.map(file => file.fileId));
+  const byPath = Object.fromEntries(snapshot.files.map(file => [file.path, files[file.fileId]]));
+  const html = byPath['index.html'].toString('utf8');
+  assert.match(html, /href="css\/site\.css"/);
+  assert.match(html, /srcset="img\/photo-1600\.png 1600w"/);
+  assert.match(html, /Content-Security-Policy/);
+  assert.match(html, /<script src="js\/app\.js" type="text\/plain">/);
+  assert.doesNotMatch(html, /consent fallback/, 'the renderer’s own style is not part of the page');
+  assert.doesNotMatch(html, / onclick=/, 'event attributes are inert');
+  assert.match(byPath['css/site.css'].toString('utf8'), /url\("\.\.\/img\/banner\.png"\)/);
+  assert.ok(byPath['img/photo-1600.png'].equals(PHOTO_LARGE));
+  assert.equal(byPath['screenshot.png'].subarray(0, 8).toString('hex'), PNG_SIGNATURE);
+  const manifest = JSON.parse(byPath['manifest.json'].toString('utf8'));
+  const photo = manifest.files.find(entry => entry.path === 'img/photo-1600.png');
+  assert.equal(photo.status, 200);
+  assert.equal(photo.mime, 'image/png');
+  assert.ok(photo.usedBy.some(use => /picture/.test(use.selector)), JSON.stringify(photo.usedBy));
+
+  // a small cap: DOM, screenshot and CSS first; what is left out is listed, never cut silently
+  const capped = await session('pageSnapshot', { sessionKey: opened.sessionKey, maxBytes: snapshot.files.find(file => file.path === 'screenshot.png').size + 1_300_000 });
+  const cappedPaths = capped.files.map(file => file.path);
+  assert.ok(cappedPaths.includes('index.html') && cappedPaths.includes('screenshot.png') && cappedPaths.includes('manifest.json'), cappedPaths.join(', '));
+  assert.ok(capped.skipped.some(entry => entry.path === 'js/app.js' && entry.reason === 'cap'), JSON.stringify(capped.skipped));
+  assert.ok(cappedPaths.includes('css/site.css') && cappedPaths.includes('img/photo-1600.png'), 'CSS and pictures before scripts');
+  const named = new Set([...cappedPaths, ...capped.skipped.map(entry => entry.path)]);
+  for (const path of snapshot.files.map(file => file.path)) assert.ok(named.has(path), `${path} is stored or listed as skipped`);
+});
+
+test('assets: listed with ids, the same id in the text snapshot; saved as source (largest candidate), svg and png from the buffer', async () => {
+  const opened = await session('navigate', { url: `${site}/tooling` });
+  const before = fixtures.hits.length;
+  const listed = await session('assets', { sessionKey: opened.sessionKey });
+  assert.equal(listed.reason, 'OK');
+  const byKind = kind => listed.assets.filter(asset => asset.kind === kind);
+  const photo = byKind('image').find(asset => /photo-1600/.test(asset.url));
+  assert.ok(photo, JSON.stringify(listed.assets));
+  assert.equal(photo.region, 'main');
+  assert.ok(byKind('background').some(asset => /banner\.png$/.test(asset.url)));
+  assert.equal(byKind('svg').length, 1);
+  assert.equal(byKind('svg')[0].region, 'header');
+  assert.ok(byKind('font').some(asset => /tooling-sans/.test(asset.url)));
+  assert.ok(byKind('data').some(asset => /menu\.json$/.test(asset.url)));
+  assert.ok(byKind('document').some(asset => /preisliste\.pdf$/.test(asset.url) && asset.buffered === false));
+  assert.ok(byKind('stylesheet').some(asset => /site\.css$/.test(asset.url)));
+  assert.ok(listed.assets.every(asset => /^a\d+$/.test(asset.id)));
+
+  const text = await session('snapshot', { sessionKey: opened.sessionKey, mode: 'text' });
+  assert.match(text.text, new RegExp(`!\\[Foto\\] \\[asset=${photo.id}\\]`), text.text);
+
+  const source = await session('saveAssets', { sessionKey: opened.sessionKey, ids: [photo.id], form: 'source' });
+  assert.equal(source.files.length, 1, JSON.stringify(source.skipped));
+  assert.match(source.files[0].name, /photo-1600\.png$/);
+  assert.deepEqual([source.files[0].width, source.files[0].height], [1600, 800]);
+  const sourceBytes = await takeFiles(opened.sessionKey, source.captureId, [source.files[0].fileId]);
+  assert.ok(sourceBytes[source.files[0].fileId].equals(PHOTO_LARGE));
+
+  const svg = await session('saveAssets', { sessionKey: opened.sessionKey, ids: [byKind('svg')[0].id], form: 'svg' });
+  const svgText = (await takeFiles(opened.sessionKey, svg.captureId, [svg.files[0].fileId]))[svg.files[0].fileId].toString('utf8');
+  assert.match(svgText, /fill="#0a7d5c"/, 'the class style written in: self-contained');
+
+  const png = await session('saveAssets', { sessionKey: opened.sessionKey, ids: [byKind('background').find(asset => /banner/.test(asset.url)).id], form: 'png' });
+  assert.equal(png.files[0].width, 600);
+  assert.ok(Math.abs(png.files[0].height - 100) <= 1, String(png.files[0].height));
+  const noSvg = await session('saveAssets', { sessionKey: opened.sessionKey, ids: [photo.id], form: 'svg' });
+  assert.equal(noSvg.skipped[0].reason, 'NO_SVG');
+  const document = await session('saveAssets', { sessionKey: opened.sessionKey, ids: [byKind('document')[0].id], form: 'source' });
+  assert.equal(document.skipped[0].reason, 'NOT_BUFFERED', 'a linked file the page never loaded is not fetched');
+  assert.equal(fixtures.hits.slice(before).filter(hit => /preisliste|photo|banner/.test(hit.path)).length, 0, 'no new request for the saves');
+});
+
+test('click downloads: off by default and said so; on, the file is stored with its cap and the click names it', async () => {
+  const clickDownload = async (openFields, buttonName) => {
+    const opened = await session('navigate', { url: `${site}/tooling`, ...openFields });
+    const interactive = await session('snapshot', { sessionKey: opened.sessionKey, mode: 'interactive' });
+    const clicked = await session('act', { sessionKey: opened.sessionKey, action: 'click', ref: refOf(interactive.text, buttonName) });
+    return { sessionKey: opened.sessionKey, clicked };
+  };
+  const off = await clickDownload({}, 'Preisliste herunterladen');
+  assert.equal(off.clicked.reason, 'OK');
+  assert.deepEqual(off.clicked.downloads.map(entry => [entry.state, entry.reason]), [['refused', 'CLICK_DOWNLOADS_OFF']]);
+  assert.match(off.clicked.downloads[0].message, /off/);
+  await session('close', { sessionKey: off.sessionKey });
+
+  const on = await clickDownload({ acceptClickDownloads: true, maxDownloadBytes: 4096 }, 'Preisliste herunterladen');
+  const [stored] = on.clicked.downloads;
+  assert.equal(stored.state, 'stored', JSON.stringify(on.clicked.downloads));
+  assert.equal(stored.suggestedFilename, 'preisliste.pdf');
+  assert.equal(stored.size, PRICE_LIST_PDF.length);
+  const bytes = await takeFiles(on.sessionKey, stored.captureId, [stored.fileId]);
+  assert.ok(bytes[stored.fileId].equals(PRICE_LIST_PDF));
+  assert.equal((await session('files', { sessionKey: on.sessionKey, captureId: stored.captureId, fileIds: [stored.fileId] })).reason, 'CAPTURE_GONE', 'released once taken');
+  const limits = await session('open', { acceptClickDownloads: true, maxDownloadBytes: 4096 });
+  assert.equal(limits.limits.acceptClickDownloads, true);
+  assert.equal(limits.limits.maxDownloadBytes, 4096);
+  await session('close', { sessionKey: limits.sessionKey });
+  await session('close', { sessionKey: on.sessionKey });
+
+  const large = await clickDownload({ acceptClickDownloads: true, maxDownloadBytes: 4096 }, 'Große Datei');
+  assert.deepEqual(large.clicked.downloads.map(entry => [entry.state, entry.reason]), [['refused', 'TOO_LARGE']]);
+});

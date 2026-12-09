@@ -10,11 +10,8 @@ import {
   SCREENSHOT_PART_HEIGHT, decodeDataUrl, expandParts, fileNameOfUrl, isContentImage, mergeCandidates,
   pickLargestCandidate, screenshotPartClips,
 } from './capture-select.mjs';
+import { integerFromEnv } from '../settings.mjs';
 
-const integerFromEnv = (name, fallback) => {
-  const value = Number.parseInt(process.env[name] ?? '', 10);
-  return Number.isFinite(value) && value > 0 ? value : fallback;
-};
 
 /** Height of the page the screenshot parts cover (a technical bound against endless pages, not a product limit). */
 export const MAX_SCREENSHOT_HEIGHT = integerFromEnv('RENDER_CAPTURE_MAX_SCREENSHOT_HEIGHT', 200_000);
@@ -172,10 +169,10 @@ const ROLE_OF_RESOURCE_TYPE = { Image: 'image', Stylesheet: 'stylesheet', Font: 
  * @param {{page: import('playwright-core').Page, cdp: import('playwright-core').CDPSession, mainFrameId: string,
  *   responses: Map<string, {requestId: string, mimeType: string, type: string, status?: number}>,
  *   responseBody: (url: string) => Promise<{body: Buffer, mimeType: string}|null>, store: import('../session/capture-store.mjs').CaptureStore,
- *   parts: string[], images: string, userAgent: string}} target
+ *   parts: string[], images: string, userAgent: string, maxFileBytes?: number}} target
  * @returns {Promise<object>} {reason, captureId, page, files, skipped}
  */
-export const capturePage = async ({ page, cdp, mainFrameId, responses, responseBody, store, parts, images, userAgent }) => {
+export const capturePage = async ({ page, cdp, mainFrameId, responses, responseBody, store, parts, images, userAgent, maxFileBytes = undefined }) => {
   const wants = expandParts(parts);
   const captureId = store.begin();
   const files = [];
@@ -241,7 +238,7 @@ export const capturePage = async ({ page, cdp, mainFrameId, responses, responseB
     }
   }
   if (wants.logo) {
-    const exported = await exportAssets({ page, cdp, mainFrameId, responseBody, kinds: ['logo'], userAgent });
+    const exported = await exportAssets({ page, cdp, mainFrameId, responseBody, kinds: ['logo'], userAgent, ...(maxFileBytes ? { maxFileBytes } : {}) });
     for (const file of exported.files) {
       const { content, kind, size, ...facts } = file;
       addHeld({ ...facts, role: 'logo', usedAs: ['logo'], generated: true }, Buffer.from(content, 'base64'));

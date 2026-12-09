@@ -2,12 +2,11 @@
 // (type from the bytes, nothing executable). Most bytes come from what the page already loaded (the network buffer of
 // the page's CDP session, stylesheet texts from CSS), so the export adds no requests; anything else goes through the
 // guarded fetch.
-import { collectDesignInPage } from './design-page.mjs';
-import { exportLogoInPage } from './logo-page.mjs';
 import { CssInspector, parseFontFaces } from './css.mjs';
-import { guardedFetch } from '../fetch.mjs';
-import { MAX_DECLARED_LOGO_BYTES, decideLogoOriginal, findDeclaredLogoCandidates, isUsableDeclaredLogo, readImageFacts } from './logo-select.mjs';
+import { MAX_FETCH_BYTES, guardedFetch } from '../fetch.mjs';
+import { exportBestLogo } from './logo.mjs';
 import { CONSENT_STYLE_MARKER } from '../consent.mjs';
+import { sanitizeSvg } from './svg.mjs';
 
 export const ASSET_KINDS = ['stylesheets', 'logo', 'screenshots', 'fonts'];
 const MAX_STYLESHEETS = 30;
@@ -15,29 +14,7 @@ const MAX_FONT_FILES = 12;
 const MAX_TOTAL_BYTES = 60_000_000;
 const FONT_NOTE = 'Web fonts are licensed to their website. Keep them for analysis; use the free alternative in anything you make.';
 
-/**
- * Removes everything executable or loading from an SVG: scripts, event handlers, foreignObject, external references,
- * javascript: URLs and @import. What remains is drawing markup.
- *
- * @param {string} svg
- * @returns {string}
- */
-export const sanitizeSvg = svg => {
-  let clean = svg
-    .replace(/<\?xml[^>]*>/gi, '')
-    .replace(/<!DOCTYPE[^>]*>/gi, '')
-    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, '')
-    .replace(/<script\b[^>]*\/>/gi, '')
-    .replace(/<foreignObject\b[\s\S]*?<\/foreignObject\s*>/gi, '')
-    .replace(/<(iframe|embed|object|audio|video|animate|set|handler|listener)\b[\s\S]*?(<\/\1\s*>|\/>)/gi, '')
-    .replace(/\s+on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/\s+(xlink:)?href\s*=\s*("|')\s*(?!#|data:image\/(png|jpeg|gif|webp);)[^"']*\2/gi, '')
-    .replace(/@import[^;]*;?/gi, '')
-    .replace(/url\(\s*["']?(?!#|data:image\/(png|jpeg|gif|webp);)[^)"']*["']?\s*\)/gi, 'none')
-    .replace(/javascript:/gi, '');
-  if (!/xmlns=/.test(clean)) clean = clean.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
-  return clean.trim();
-};
+export { sanitizeSvg };
 
 const fileName = (prefix, url, fallbackExtension) => {
   let base = '';
@@ -56,10 +33,11 @@ const file = (kind, name, mimeType, sourceUrl, bytes, extra = {}) => ({ kind, na
 
 /**
  * @param {{page: import('playwright-core').Page, cdp: import('playwright-core').CDPSession, mainFrameId: string,
- *   responseBody: (url: string) => Promise<{body: Buffer, mimeType: string}|null>, kinds: string[], userAgent: string}} target
+ *   responseBody: (url: string) => Promise<{body: Buffer, mimeType: string}|null>, kinds: string[], userAgent: string,
+ *   maxFileBytes?: number}} target maxFileBytes: one file at most (RENDER_ASSET_MAX_FILE_BYTES, a request may ask for less)
  * @returns {Promise<{reason: string, files: object[], skipped: object[], note?: string}>}
  */
-export const exportAssets = async ({ page, cdp, mainFrameId, responseBody, kinds, userAgent }) => {
+export const exportAssets = async ({ page, cdp, mainFrameId, responseBody, kinds, userAgent, maxFileBytes = MAX_FETCH_BYTES }) => {
   const files = [];
   const skipped = [];
   let totalBytes = 0;
@@ -71,18 +49,18 @@ export const exportAssets = async ({ page, cdp, mainFrameId, responseBody, kinds
     totalBytes += entry.size;
     files.push(entry);
   };
-  // maxBytes: a fetch of its own stops at this size (the guarded fetch's default otherwise)
+  // maxBytes: a fetch of its own stops at this size (timeout 10 s); every file is capped by maxFileBytes
   const fetchBytes = async (url, maxBytes = undefined) => {
+    const cap = Math.min(maxBytes ?? maxFileBytes, maxFileBytes);
     const buffered = await responseBody(url);
-    if (buffered) return buffered;
-    const fetched = await guardedFetch(url, { headers: { 'User-Agent': userAgent, 'Referer': page.url() }, ...(maxBytes ? { maxBytes, timeoutMs: 10_000 } : {}) });
+    if (buffered) return buffered.body.length > cap ? { reason: 'TOO_LARGE' } : buffered;
+    const fetched = await guardedFetch(url, { headers: { 'User-Agent': userAgent, 'Referer': page.url() }, maxBytes: cap, ...(maxBytes ? { timeoutMs: 10_000 } : {}) });
     if (fetched.reason !== 'OK') return { reason: fetched.reason };
     return { body: fetched.body, mimeType: (fetched.contentType ?? 'application/octet-stream').split(';')[0] };
   };
   const pageUrl = page.url();
   const css = new CssInspector(cdp);
   const needsCss = kinds.includes('stylesheets') || kinds.includes('fonts');
-  let raw = null;
   try {
     if (needsCss) await css.enable();
     const sheets = needsCss ? css.pageSheets(mainFrameId).slice(0, MAX_STYLESHEETS) : [];
@@ -104,73 +82,10 @@ export const exportAssets = async ({ page, cdp, mainFrameId, responseBody, kinds
     }
 
     if (kinds.includes('logo')) {
-      raw = await page.evaluate(collectDesignInPage, { scopePath: null, viewports: 1 });
-      const logo = raw.logoCandidates?.[0] ?? null;
-      if (!logo) {
-        // no visible element qualifies: the picture the site declares as its logo, if it is a usable logo file
-        let declaredLogo = null;
-        for (const candidate of findDeclaredLogoCandidates(raw)) {
-          const fetched = await fetchBytes(candidate.url, MAX_DECLARED_LOGO_BYTES);
-          if (!fetched.body) continue;
-          const imageFacts = readImageFacts(fetched.body);
-          if (!isUsableDeclaredLogo(imageFacts, fetched.body.length)) continue;
-          declaredLogo = { ...candidate, bytes: fetched.body, imageFacts };
-          break;
-        }
-        if (declaredLogo) {
-          const isSvg = declaredLogo.imageFacts.format === 'svg';
-          const bytes = isSvg ? Buffer.from(sanitizeSvg(declaredLogo.bytes.toString('utf8')), 'utf8') : declaredLogo.bytes;
-          const extension = declaredLogo.imageFacts.format === 'jpeg' ? 'jpg' : declaredLogo.imageFacts.format;
-          add(file('logo', `logo.${extension}`, isSvg ? 'image/svg+xml' : `image/${declaredLogo.imageFacts.format}`, declaredLogo.url, bytes, {
-            declared: declaredLogo.source, note: `declared by the site (${declaredLogo.source}); no logo element found on the page`,
-            ...(isSvg ? { sanitized: true } : { width: declaredLogo.imageFacts.width, height: declaredLogo.imageFacts.height }),
-          }));
-        } else {
-          skipped.push({ kind: 'logo', reason: 'NOT_FOUND' });
-        }
-      } else {
-        // the logo as seen: drawing plus its surface (a wrapper's background and radius), PNG on a transparent canvas
-        let rasterDataUrl = null;
-        let served = null;
-        if (logo.type !== 'svg' && logo.url) {
-          const fetched = await fetchBytes(logo.url);
-          if (fetched.body) {
-            const imageFacts = readImageFacts(fetched.body);
-            const isSvg = imageFacts.format === 'svg' || (imageFacts.format === null && (/svg/.test(fetched.mimeType ?? '') || /\.svg(\?|$)/i.test(logo.url)));
-            const bytes = isSvg ? Buffer.from(sanitizeSvg(fetched.body.toString('utf8')), 'utf8') : fetched.body;
-            // an SVG file is the same logo as a vector: kept as logo.svg; a raster file is decided after the drawing
-            if (isSvg) add(file('logo', 'logo.svg', 'image/svg+xml', logo.url, bytes, { sanitized: true }));
-            else served = { bytes, imageFacts, mimeType: fetched.mimeType };
-            if (bytes.length <= 5_000_000) rasterDataUrl = `data:${isSvg ? 'image/svg+xml' : (fetched.mimeType || 'image/png')};base64,${bytes.toString('base64')}`;
-          } else {
-            skipped.push({ kind: 'logo', sourceUrl: logo.url, reason: fetched.reason ?? 'FETCH_FAILED' });
-          }
-        }
-        const exported = await page.evaluate(exportLogoInPage, { path: logo.path, rasterDataUrl, scale: 2 }).catch(error => ({ error: String(error.message ?? error) }));
-        const surface = exported.background ? { background: exported.background, radius: exported.radius } : {};
-        if (exported.svg) add(file('logo', 'logo.svg', 'image/svg+xml', pageUrl, Buffer.from(sanitizeSvg(exported.svg), 'utf8'), { sanitized: true, selfContained: true, ...surface }));
-        if (exported.svgOnDark) add(file('logo', 'logo-on-dark.svg', 'image/svg+xml', pageUrl, Buffer.from(sanitizeSvg(exported.svgOnDark), 'utf8'), { sanitized: true, selfContained: true, note: 'the light drawing without its surface, for dark backgrounds' }));
-        if (exported.png) {
-          add(file('logo', 'logo.png', 'image/png', pageUrl, Buffer.from(exported.png.split(',')[1], 'base64'), { transparent: true, scale: 2, ...surface }));
-        } else {
-          // the canvas could not draw it: the element as rendered, without the page background
-          const picture = await page.locator(`css=${logo.path}`).first().screenshot({ type: 'png', omitBackground: true, timeout: 8000, animations: 'disabled' }).catch(() => null);
-          if (picture) add(file('logo', 'logo.png', 'image/png', pageUrl, picture, { rendered: true, transparent: false, note: exported.pngError ?? exported.error ?? null }));
-        }
-        // the served file that logo.png was rendered from, kept unchanged beside it only when it adds resolution:
-        // logo.png was drawn from it (not the screenshot fallback), it is a still picture, wider than its drawing in
-        // logo.png (2 × the logo's width on the page) and of the same aspect ratio
-        if (served) {
-          const decision = decideLogoOriginal({
-            imageFacts: served.imageFacts, byteLength: served.bytes.length, drawnFromBytes: Boolean(exported.png) && !exported.svg,
-            renderedWidth: exported.logoWidth ?? null, renderedHeight: exported.logoHeight ?? null, scale: 2,
-          });
-          if (decision.keep) {
-            const extension = served.imageFacts.format === 'jpeg' ? 'jpg' : served.imageFacts.format;
-            add(file('logo', `logo-original.${extension}`, `image/${served.imageFacts.format}`, logo.url, served.bytes, { width: served.imageFacts.width, height: served.imageFacts.height, note: 'the logo as served, larger than logo.png' }));
-          }
-        }
-      }
+      // the best candidate when it is clearly ahead (lib/analysis/logo.mjs); otherwise `skipped` names the candidates
+      const best = await exportBestLogo({ page, fetchBytes });
+      for (const entry of best.files) add(entry);
+      skipped.push(...best.skipped);
     }
 
     if (kinds.includes('screenshots')) {

@@ -4,6 +4,7 @@
 // components and the logo. designSummary() is the compact markdown (about 5,000 characters) for the model.
 import { collectDesignInPage } from './design-page.mjs';
 import { exportLogoInPage } from './logo-page.mjs';
+import { findLogoCandidates } from './logo.mjs';
 import { CssInspector, countVariableUses, parseFontFaces } from './css.mjs';
 import { colourDistance, contrastGrade, contrastRatio, isBrandLike, mergeSimilar, saturation } from './colour.mjs';
 import { CONSENT_STYLE_MARKER } from '../consent.mjs';
@@ -250,16 +251,22 @@ export const buildDesignTokens = (raw, { fontFaces = [], variableUses = new Map(
   const navigation = raw.navigation ? { ...raw.navigation, hover: Object.fromEntries(Object.entries(hover.navigation ?? {}).map(([name, value]) => [name, rgbToHex(value)])) } : null;
   if (navigation) { delete navigation.path; delete navigation.linkPath; }
 
-  const logoCandidate = (raw.logoCandidates ?? [])[0] ?? null;
-  // file names are the ones exportAssets(kinds: logo) writes next to the token file
+  // the best candidate when it is an element on the page and clearly ahead (a declared picture or an icon is no element
+  // to describe; rankLogoCandidates); file names are the ones exportAssets(kinds: logo) writes next to the token file
+  const bestCandidate = (raw.logoCandidates ?? [])[0] ?? null;
+  const logoCandidate = bestCandidate && bestCandidate.path !== null && (raw.logoDecision ?? 'clear') === 'clear' ? bestCandidate : null;
   const isSvgLogo = logoCandidate && (logoCandidate.type === 'svg' || /\.svg(\?|#|$)/i.test(logoCandidate.url ?? ''));
   const logo = logoCandidate ? {
     file: 'logo.png', svgFile: isSvgLogo ? 'logo.svg' : null, onDarkFile: logoCandidate.hasOnDark ? 'logo-on-dark.svg' : null,
     logoBackground: logoCandidate.background ?? null, backgroundRadius: logoCandidate.radius ?? null, lightDrawing: logoCandidate.lightDrawing ?? null,
-    type: logoCandidate.type, url: logoCandidate.url ?? null, svgChars: logoCandidate.svg ? logoCandidate.svg.length : null,
+    type: logoCandidate.type, url: logoCandidate.url ?? null, svgChars: logoCandidate.svgChars ?? (logoCandidate.svg ? logoCandidate.svg.length : null),
     width: logoCandidate.width, height: logoCandidate.height, alt: logoCandidate.alt, linksToStartPage: logoCandidate.linksToStart, score: logoCandidate.score,
-    declaredAs: logoCandidate.declared ?? null,
+    declaredAs: logoCandidate.declaredAs ?? logoCandidate.declared ?? null, source: logoCandidate.source ?? null,
   } : null;
+  const logoCandidates = (raw.logoCandidates ?? []).map(candidate => ({
+    candidate: candidate.candidate ?? null, source: candidate.source ?? null, type: candidate.type, url: candidate.url ?? null,
+    width: candidate.width ?? null, height: candidate.height ?? null, score: candidate.score, confidence: candidate.confidence ?? null,
+  }));
 
   return {
     source: { url: raw.url, title: raw.title, fetchedAt: capturedAt, viewport: raw.viewport, analysedHeight: Math.min(raw.pageHeight ?? 0, (raw.viewport?.height ?? 0) * 2) },
@@ -278,6 +285,8 @@ export const buildDesignTokens = (raw, { fontFaces = [], variableUses = new Map(
       navigation,
     },
     logo,
+    logoCandidates,
+    logoDecision: raw.logoDecision ?? (logoCandidates.length ? 'clear' : 'none'),
     icons: raw.icons ?? [],
     ogImage: raw.ogImage ?? null,
     jsonLdLogo: raw.jsonLdLogo ?? null,
@@ -337,7 +346,10 @@ export const designSummary = (tokens, maxChars = 5000) => {
   if (navigation) parts.push(`- navigation: ${navigation.links} links on ${navigation.background}, ${navigation.linkColour} ${navigation.linkFontSize} ${navigation.linkFontWeight}, height ${navigation.height}px${navigation.position === 'sticky' || navigation.position === 'fixed' ? `, ${navigation.position}` : ''}`);
   parts.push('', '### Logo');
   if (tokens.logo) parts.push(`- ${tokens.logo.type === 'svg' ? `inline SVG (${tokens.logo.svgChars} characters)` : tokens.logo.url}, ${tokens.logo.width}×${tokens.logo.height}${tokens.logo.logoBackground ? ` on its own ${tokens.logo.logoBackground} surface${tokens.logo.lightDrawing ? ' (light drawing; logo-on-dark.svg without the surface)' : ''}` : ''}${tokens.logo.alt ? `, "${tokens.logo.alt}"` : ''}${tokens.logo.linksToStartPage ? ', links to the start page' : ''}`);
-  else parts.push('- no logo found in the header');
+  else parts.push(tokens.logoDecision === 'unsure' ? '- no candidate is clearly the logo: see logoCandidates' : '- no logo element found');
+  if (tokens.logoCandidates?.length > 1 || (!tokens.logo && tokens.logoCandidates?.length)) {
+    parts.push(`- candidates: ${tokens.logoCandidates.map(candidate => `${candidate.candidate} ${candidate.source} ${candidate.url ? candidate.url.split('/').pop().slice(0, 40) : candidate.type} (${Math.round((candidate.confidence ?? 0) * 100)} %)`).join('; ')}`);
+  }
   parts.push(...[line('og:image', tokens.ogImage), line('JSON-LD logo', tokens.jsonLdLogo), line('og:logo', tokens.ogLogo), line('icons', tokens.icons.slice(0, 3).map(icon => icon.url).join(', '))].filter(Boolean));
   parts.push('- A third-party logo is fine in an internal draft, never in something published.');
   const variables = tokens.customProperties.top.filter(entry => entry.uses > 0).slice(0, 25);
@@ -359,8 +371,11 @@ export const designSummary = (tokens, maxChars = 5000) => {
 export const extractDesign = async ({ page, cdp, mainFrameId, scopePath = null }) => {
   const raw = await page.evaluate(collectDesignInPage, { scopePath, viewports: 2 });
   if (raw?.error) return { reason: raw.error };
+  const ranking = await findLogoCandidates(page, scopePath);
+  raw.logoCandidates = ranking.candidates;
+  raw.logoDecision = ranking.decision;
   const logoCandidate = raw.logoCandidates?.[0];
-  if (logoCandidate) {
+  if (logoCandidate?.path) {
     const surface = await page.evaluate(exportLogoInPage, { path: logoCandidate.path, withPng: false }).catch(() => null);
     if (surface && !surface.error) Object.assign(logoCandidate, { background: surface.background, radius: surface.radius, lightDrawing: surface.lightDrawing, hasOnDark: Boolean(surface.svgOnDark) });
   }

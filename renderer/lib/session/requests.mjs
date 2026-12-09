@@ -2,12 +2,16 @@
 // sends reaches the page as code: actions are enums, elements are refs from the last snapshot.
 import { ASSET_KINDS } from '../analysis/assets.mjs';
 import { CAPTURE_PARTS, DEFAULT_CAPTURE_PARTS, IMAGE_SELECTIONS } from '../analysis/capture-select.mjs';
+import { ASSET_LIST_KINDS, ASSET_SAVE_FORMS, DEFAULT_ASSET_PAGE_SIZE, MAX_ASSET_PAGE_SIZE } from '../analysis/asset-list.mjs';
+import { MAX_LOGO_CANDIDATES } from '../analysis/logo-select.mjs';
 import { MAX_SESSION_KEY_CHARS, SESSION_KEY_PATTERN } from '../peer/session-key.mjs';
+import { SETTINGS } from '../settings.mjs';
 
-export const SESSION_ACTIONS = ['open', 'navigate', 'snapshot', 'act', 'screenshot', 'tabs', 'analyse', 'files', 'log', 'close'];
+export const SESSION_ACTIONS = ['open', 'navigate', 'snapshot', 'act', 'screenshot', 'tabs', 'analyse', 'files', 'log', 'close', 'pageSnapshot', 'assets', 'saveAssets', 'logo'];
 export const ACT_KINDS = ['click', 'type', 'select', 'press', 'scroll'];
 export const KEYS = ['Enter', 'Tab', 'Shift+Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End', 'Backspace', 'Delete', 'Space'];
-export const MAX_TYPED_CHARS = 200;
+/** One typed text: RENDER_MAX_TYPED_CHARS (200), named in the session's `limits`. */
+export const MAX_TYPED_CHARS = SETTINGS.maxTypedChars;
 
 const badRequest = message => Object.assign(new Error(message), { statusCode: 400 });
 
@@ -39,6 +43,10 @@ const REF = /^(f\d{1,4})?e\d{1,6}$/;
 const TAB = /^t\d{1,4}$/;
 const CAPTURE_ID = /^c\d{1,9}$/;
 const FILE_ID = /^f\d{1,7}$/;
+const ASSET_ID = /^a\d{1,7}$/;
+
+/** A byte cap a request may ask for: a whole number of at least 1, or absent (the renderer's cap). */
+const byteCap = (body, field) => integer(body, field, null, 1, Number.MAX_SAFE_INTEGER);
 
 const url = (body, field, required) => {
   const value = body[field];
@@ -62,6 +70,8 @@ const openOptions = body => ({
   viewportWidth: integer(body, 'viewportWidth', body.device === 'mobile' ? 390 : 1280, 320, 1920),
   viewportHeight: integer(body, 'viewportHeight', body.device === 'mobile' ? 844 : 800, 320, 2000),
   cookieBanners: choice(body, 'cookieBanners', 'reject', ['reject', 'hide', 'off']),
+  acceptClickDownloads: bool(body, 'acceptClickDownloads', false),
+  maxDownloadBytes: byteCap(body, 'maxDownloadBytes'),
 });
 
 /**
@@ -134,7 +144,7 @@ export const validateSessionRequest = (action, body) => {
     }
     case 'analyse': {
       const name = choice(body, 'name', null, ['design', 'inspect', 'assets', 'capture']);
-      const request = { ...base, name, ref: optionalString(body, 'ref', 12, REF) };
+      const request = { ...base, name, ref: optionalString(body, 'ref', 12, REF), maxFileBytes: byteCap(body, 'maxFileBytes') };
       if (name === 'inspect' && !request.ref) throw badRequest('ref is required for inspect');
       if (name === 'inspect') {
         const properties = body.properties ?? [];
@@ -161,6 +171,22 @@ export const validateSessionRequest = (action, body) => {
       if (!Array.isArray(fileIds) || fileIds.length === 0 || fileIds.length > 5000 || fileIds.some(fileId => typeof fileId !== 'string' || !FILE_ID.test(fileId))) throw badRequest('fileIds must be a list of file ids of the capture');
       return { ...base, captureId, fileIds: [...new Set(fileIds)] };
     }
+    case 'pageSnapshot':
+      return { ...base, maxBytes: byteCap(body, 'maxBytes') };
+    case 'assets': {
+      const kinds = body.kinds ?? null;
+      if (kinds !== null && (!Array.isArray(kinds) || kinds.some(kind => !ASSET_LIST_KINDS.includes(kind)))) throw badRequest(`kinds must be a list of ${ASSET_LIST_KINDS.join(', ')}`);
+      return { ...base, kinds: kinds ? [...new Set(kinds)] : null, cursor: integer(body, 'cursor', 0, 0, 1_000_000), limit: integer(body, 'limit', DEFAULT_ASSET_PAGE_SIZE, 1, MAX_ASSET_PAGE_SIZE) };
+    }
+    case 'saveAssets': {
+      const ids = body.ids ?? null;
+      if (ids !== null && (!Array.isArray(ids) || ids.length === 0 || ids.length > 20 || ids.some(id => typeof id !== 'string' || !ASSET_ID.test(id)))) throw badRequest('ids must be 1–20 asset ids (a12)');
+      const request = { ...base, ids: ids ? [...new Set(ids)] : null, ref: optionalString(body, 'ref', 12, REF), form: choice(body, 'form', 'source', ASSET_SAVE_FORMS), maxFileBytes: byteCap(body, 'maxFileBytes') };
+      if (!request.ids && !request.ref) throw badRequest('ids or ref is required');
+      return request;
+    }
+    case 'logo':
+      return { ...base, ref: optionalString(body, 'ref', 12, REF), candidate: integer(body, 'candidate', null, 1, MAX_LOGO_CANDIDATES), maxFileBytes: byteCap(body, 'maxFileBytes') };
     case 'log':
       return { ...base, since: integer(body, 'since', 0, 0, 1_000_000_000) };
     case 'close':

@@ -89,6 +89,9 @@ export const LARGE_LOGO_PNG = solidPng(640, 160, [0x0a, 0x7d, 0x5c]);
 /** The logo a site only declares (schema.org / og:logo), square. */
 export const DECLARED_LOGO_PNG = solidPng(180, 180, [0xe4, 0x57, 0x2e]);
 
+/** The logo of `/logo-hero-first`, painted by a stylesheet background (210 × 35, the brand green). */
+export const NAV_LOGO_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="210" height="35" viewBox="0 0 210 35"><rect width="210" height="35" fill="#0a7d5c"/></svg>';
+
 const page = (title, head, body) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title>${head}</head><body style="margin:0">${body}<main><h1>${title}</h1><p>A page for the logo tests.</p></main></body></html>`;
 const organization = logo => `<script type="application/ld+json">{"@context":"https://schema.org","@type":"Organization","name":"Example","logo":"${logo}"}</script>`;
 const HEADER_STYLE = 'display:flex;align-items:center;gap:16px;padding:16px 32px';
@@ -100,6 +103,11 @@ const HEADER_STYLE = 'display:flex;align-items:center;gap:16px;padding:16px 32px
  *   next to it in the same link; the logo is the only one exported, logo.png only.
  * - `/logo-large-original`: the logo served at 4× its shown size: logo.png and logo-original.png.
  * - `/logo-declared-only`: only the icon in the header; the site declares its logo in JSON-LD and og:logo.
+ * - `/logo-hero-first`: the first `<header>` is a hero with an animated `icon-ai.gif`; the logo is an empty
+ *   `<div class="nav-blank-logo-container">` in the nav's home link, painted by a stylesheet background (an SVG); a
+ *   second logo in the footer. The div must win.
+ * - `/logo-icons-header`: small SVG icons in the header (`icon-binoculars.svg` in the home link, `icon-search.svg`
+ *   linked), the logo again a stylesheet background on an empty div in the nav's home link. The div must win.
  */
 export const LOGO_PAGES = {
   '/logo-icon-beside': () => page('Logo beside an icon', organization('/brand/example-logo.png'),
@@ -112,6 +120,21 @@ export const LOGO_PAGES = {
     + '<a href="/ai"><img src="/img/icon-ai.gif" alt="AI" width="48" height="48"></a></header>'),
   '/logo-declared-only': () => page('Logo only declared', organization('/brand/example-declared-logo.png') + '<meta property="og:logo" content="/brand/example-declared-logo.png">',
     `<header style="${HEADER_STYLE}"><a href="/"><img src="/img/icon-ai.gif" alt="AI" width="48" height="48"></a><nav><a href="/a">Products</a></nav></header>`),
+  '/logo-hero-first': () => page('Logo painted by a stylesheet', '<link rel="stylesheet" href="/css/hero-first.css"><link rel="icon" href="/favicon-32.png" sizes="32x32">',
+    '<nav class="navbar"><a class="mx-auto align-self-center" href="/de-de" aria-label="Example"><div class="nav-blank-logo-container" alt="Logo"></div></a>'
+    + '<a href="/de-de/preise">Preise</a><a href="/de-de/marketing">Marketing</a></nav>'
+    + '<header class="hero"><h2>Marketing made simple</h2><img src="/img/icon-ai.gif" class="hero-badge" alt="AI" width="96" height="96"></header>'
+    + '<div style="height:1600px"></div><footer><img src="/brand/inv-logo.svg" class="nav-blank-rc-logo" alt="Example Logo" width="160" height="30"></footer>'),
+  '/logo-icons-header': () => page('Icons beside a painted logo', '<link rel="stylesheet" href="/css/hero-first.css">',
+    '<header class="topbar"><a href="/"><img src="/img/icon-binoculars.svg" class="icon" alt="" width="24" height="24"></a>'
+    + '<a href="/suche"><img src="/img/icon-search.svg" class="icon" alt="Suche" width="24" height="24"></a></header>'
+    + '<nav class="navbar"><a href="/" aria-label="Example"><div class="nav-blank-logo-container"></div></a><a href="/a">Produkte</a></nav>'),
+  '/img/icon-binoculars.svg': () => ({ type: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><circle cx="7" cy="12" r="5" fill="#333"/><circle cx="17" cy="12" r="5" fill="#333"/></svg>' }),
+  '/img/icon-search.svg': () => ({ type: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6" fill="none" stroke="#333"/></svg>' }),
+  '/css/hero-first.css': () => ({ type: 'text/css', body: '.navbar{display:flex;gap:24px;align-items:center;padding:12px 32px}.nav-blank-logo-container{background-image:url(/brand/example-logo-nav.svg);background-size:contain;background-repeat:no-repeat;width:210px;height:35px}.hero{padding:40px 32px}' }),
+  '/brand/example-logo-nav.svg': () => ({ type: 'image/svg+xml', body: NAV_LOGO_SVG }),
+  '/brand/inv-logo.svg': () => ({ type: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="30" viewBox="0 0 160 30"><rect width="160" height="30" fill="#ffffff"/></svg>' }),
+  '/favicon-32.png': () => ({ type: 'image/png', body: solidPng(32, 32, [0x0a, 0x7d, 0x5c]) }),
   '/img/icon-ai.gif': () => ({ type: 'image/gif', body: ANIMATED_ICON_GIF }),
   '/brand/example-logo.png': () => ({ type: 'image/png', body: LOGO_PNG }),
   '/brand/example-logo-large.png': () => ({ type: 'image/png', body: LARGE_LOGO_PNG }),

@@ -220,7 +220,7 @@ export const interactiveView = (tree, { url, viewportHeight, cursor = 0, maxChar
  * @param {string} pageUrl
  * @param {string[]} out
  */
-const toMarkdown = (node, pageUrl, out) => {
+const toMarkdown = (node, pageUrl, out, assetIds = null) => {
   if (typeof node === 'string') {
     if (node.trim()) out.push(node.trim());
     return;
@@ -240,7 +240,9 @@ const toMarkdown = (node, pageUrl, out) => {
     return;
   }
   if (role === 'img') {
-    if (node.name) out.push(`![${clip(node.name, 120)}]`);
+    // a picture the asset list knows carries its id: saveAssets saves it by that id
+    const assetId = node.ref ? assetIds?.get(node.ref) ?? null : null;
+    if (node.name || assetId) out.push(`![${clip(node.name ?? '', 120)}]${assetId ? ` [asset=${assetId}]` : ''}`);
     return;
   }
   if (FIELD_ROLES.has(role)) {
@@ -250,33 +252,45 @@ const toMarkdown = (node, pageUrl, out) => {
   if (role === 'listitem') {
     const inner = [];
     if (node.text) inner.push(node.text);
-    for (const child of node.children ?? []) toMarkdown(child, pageUrl, inner);
+    for (const child of node.children ?? []) toMarkdown(child, pageUrl, inner, assetIds);
     out.push(`- ${inner.join(' ').replace(/\s+/g, ' ').trim()}`);
     return;
   }
   if (role === 'paragraph' || role === 'cell' || role === 'blockquote') {
     const inner = [];
     if (node.text) inner.push(node.text);
-    for (const child of node.children ?? []) toMarkdown(child, pageUrl, inner);
+    for (const child of node.children ?? []) toMarkdown(child, pageUrl, inner, assetIds);
     const text = inner.join(' ').replace(/\s+/g, ' ').trim();
     if (text) out.push(text);
     return;
   }
   if (node.text && !(node.children ?? []).length) out.push(String(node.text).trim());
-  for (const child of node.children ?? []) toMarkdown(child, pageUrl, out);
+  for (const child of node.children ?? []) toMarkdown(child, pageUrl, out, assetIds);
 };
 
 /**
  * @param {object[]|object} root The region (a node) or the whole tree
- * @param {{url: string, cursor?: number, maxChars?: number, find?: string}} page
+ * @param {{url: string, cursor?: number, maxChars?: number, find?: string, assetIds?: Map<string, string>|null}} page
+ *   assetIds: ref of a picture → its asset id (`![alt] [asset=a3]`)
  */
-export const textView = (root, { url, cursor = 0, maxChars = DEFAULT_MAX_CHARS, find = '' }) => {
+export const textView = (root, { url, cursor = 0, maxChars = DEFAULT_MAX_CHARS, find = '', assetIds = null }) => {
   const lines = [];
-  for (const node of Array.isArray(root) ? root : [root]) toMarkdown(node, url, lines);
+  for (const node of Array.isArray(root) ? root : [root]) toMarkdown(node, url, lines, assetIds);
   const lowerFind = find.toLowerCase();
   const filtered = lowerFind ? lines.filter(line => line.toLowerCase().includes(lowerFind)) : lines;
   if (filtered.length === 0) filtered.push(lowerFind ? `(no text matches "${find}")` : '(no text)');
   return { mode: 'text', ...pageLines([], filtered, cursor, maxChars) };
+};
+
+/**
+ * @param {object[]|object} root
+ * @param {number} limit
+ * @returns {string[]} The refs of the pictures (role img) in the tree, at most `limit`
+ */
+export const pictureRefs = (root, limit = 300) => {
+  const refs = [];
+  walk(root, node => { if (node.role === 'img' && node.ref && refs.length < limit) refs.push(node.ref); });
+  return refs;
 };
 
 /**

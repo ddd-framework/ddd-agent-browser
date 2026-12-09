@@ -6,8 +6,10 @@ import http from 'node:http';
 import https from 'node:https';
 import { Transform } from 'node:stream';
 import { AddressGuard, publicOnlyLookup } from './guard.mjs';
+import { SETTINGS } from './settings.mjs';
 
-export const MAX_FETCH_BYTES = 25_000_000;
+/** One file of the plain fetch: RENDER_ASSET_MAX_FILE_BYTES (25,000,000); a request may ask for less. */
+export const MAX_FETCH_BYTES = SETTINGS.assetMaxFileBytes;
 
 /**
  * @param {string} url

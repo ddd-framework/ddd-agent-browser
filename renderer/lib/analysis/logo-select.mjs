@@ -170,3 +170,143 @@ export const isUsableDeclaredLogo = (imageFacts, byteLength) => {
   if (imageFacts.format === 'svg') return true;
   return RASTER_FORMATS.includes(imageFacts.format) && !imageFacts.animated;
 };
+
+// ---- the logo ranking (rankLogoCandidates): the facts of lib/analysis/logo-candidates-page.mjs, scored in Node.
+//
+// Order of the places, strongest first (the base score of each tier):
+//   1. homeLink       an img / svg / background (also ::before / ::after) inside a link to the start page that sits in a
+//                     nav, [role=navigation] or the top 200 px of the page (not "the first <header>": a hero can be one)
+//      topLogo        an element in a nav or the top 200 px whose own words name a logo or brand, without the home link
+//   2. declared       the schema.org Organization logo and og:logo, each a candidate of its own
+//      footer         a logo in the footer (its own logo word or a home link): kept, below the declared logo
+//   3. appleTouchIcon the largest apple-touch-icon
+//   4. favicon        the largest icon link
+// Words match whole words only (`logo`, `brand`: "marketing" or "brandname" do not). Penalties always apply, a logo word
+// never waives them: a generic icon (`icon`, `icons` as a word, e.g. `icon-ai.gif`) and a GIF lose.
+
+export const LOGO_WORD = /(?:^|[^a-z0-9])(logo|brand)(?:[^a-z0-9]|$)/;
+export const GENERIC_ICON_WORD = /(?:^|[^a-z0-9])icons?(?:[^a-z0-9]|$)/;
+export const LOGO_TIER_SCORES = { homeLink: 100, topLogo: 80, declared: 60, footer: 45, appleTouchIcon: 30, favicon: 20 };
+/** How many candidates an answer names. */
+export const MAX_LOGO_CANDIDATES = 5;
+/** The best candidate is clearly ahead when it reaches this score and leads the next one by at least LOGO_CLEAR_MARGIN. */
+export const LOGO_CLEAR_MINIMUM_SCORE = 50;
+export const LOGO_CLEAR_MARGIN = 15;
+
+const urlKey = url => {
+  try {
+    const parsed = new URL(url);
+    return parsed.host + parsed.pathname;
+  } catch {
+    return null;
+  }
+};
+
+const isGifUrl = url => /\.gif$/i.test((() => {
+  try { return new URL(url).pathname; } catch { return ''; }
+})());
+
+/**
+ * Ranks the logo candidates of a page.
+ *
+ * @param {{elements?: object[], icons?: {rel: string, url: string, sizes?: string|null}[], jsonLdLogo?: string|null,
+ *   ogLogo?: string|null, viewportWidth?: number}} facts What collectLogoFactsInPage() returned
+ * @returns {{candidates: object[], decision: 'clear'|'unsure'|'none', margin: number|null}} candidates: at most
+ *   MAX_LOGO_CANDIDATES, best first, each `{candidate (1…5), key, source, type, url, path, pseudo, width, height, score,
+ *   confidence, declaredAs, reasons[]}`; `key` is the element's CSS path or the URL (it names the candidate again)
+ */
+export const rankLogoCandidates = facts => {
+  const viewportWidth = facts.viewportWidth ?? 1280;
+  const declared = [[facts.jsonLdLogo, 'schema.org'], [facts.ogLogo, 'og:logo']].filter(([url]) => url && /^https?:\/\//i.test(url));
+  const declaredByKey = new Map(declared.map(([url, source]) => [urlKey(url), source]));
+  const ranked = [];
+  for (const element of facts.elements ?? []) {
+    const ownWord = LOGO_WORD.test(element.ownWords ?? '');
+    const nearWord = LOGO_WORD.test(element.nearWords ?? '');
+    const atTop = element.top < 200 || (element.anchorTop !== null && element.anchorTop !== undefined && element.anchorTop < 200);
+    let source = null;
+    if (element.inHomeLink && (element.inNav || atTop) && !element.inFooter) source = 'homeLink';
+    else if (ownWord && (element.inNav || element.top < 200) && !element.inFooter) source = 'topLogo';
+    else if (element.inFooter && (ownWord || nearWord || element.inHomeLink)) source = 'footer';
+    if (!source) continue;
+    let score = LOGO_TIER_SCORES[source];
+    const reasons = [source];
+    if (ownWord) {
+      score += 10;
+      reasons.push('own logo word');
+    } else if (nearWord) {
+      score += 4;
+      reasons.push('logo word of its link or wrapper');
+    }
+    const declaredAs = element.url ? declaredByKey.get(urlKey(element.url)) ?? null : null;
+    if (declaredAs) {
+      score += 8;
+      reasons.push(`declared (${declaredAs})`);
+    }
+    if (element.left < viewportWidth / 2) score += 2;
+    if (element.width >= 40 && element.width <= 420 && element.height <= 160) {
+      score += 4;
+      reasons.push('logo size');
+    }
+    if (GENERIC_ICON_WORD.test(element.ownWords ?? '')) {
+      score -= 50;
+      reasons.push('generic icon');
+    }
+    if (element.url && isGifUrl(element.url)) {
+      score -= 20;
+      reasons.push('GIF');
+    }
+    ranked.push({
+      key: element.path, source, type: element.type, url: element.url ?? null, path: element.path, pseudo: element.pseudo ?? null,
+      width: element.width, height: element.height, alt: element.alt ?? null, linksToStart: Boolean(element.inHomeLink),
+      svgChars: element.svgChars ?? null, score, declaredAs, reasons,
+    });
+  }
+  const hasElementWith = url => ranked.some(entry => entry.url && urlKey(entry.url) === urlKey(url));
+  for (const [url, source] of declared) {
+    if (hasElementWith(url) || ranked.some(entry => entry.source === 'declared' && urlKey(entry.url) === urlKey(url))) continue;
+    ranked.push({ key: url, source: 'declared', type: 'declared', url, path: null, pseudo: null, width: null, height: null, alt: null, linksToStart: false, svgChars: null, score: LOGO_TIER_SCORES.declared + (isGifUrl(url) ? -20 : 0), declaredAs: source, reasons: [`declared (${source})`] });
+  }
+  const largestFirst = icons => [...icons].sort((first, second) => largestIconSize(second.sizes) - largestIconSize(first.sizes));
+  const icons = (facts.icons ?? []).filter(icon => icon.url && /^https?:\/\//i.test(icon.url));
+  const touchIcon = largestFirst(icons.filter(icon => /apple-touch-icon/.test(icon.rel ?? '')))[0] ?? null;
+  const favicon = largestFirst(icons.filter(icon => /(^|\s)icon(\s|$)/.test(icon.rel ?? '')))[0] ?? null;
+  for (const [icon, source] of [[touchIcon, 'appleTouchIcon'], [favicon, 'favicon']]) {
+    if (!icon || hasElementWith(icon.url) || ranked.some(entry => entry.url && urlKey(entry.url) === urlKey(icon.url))) continue;
+    ranked.push({ key: icon.url, source, type: 'icon', url: icon.url, path: null, pseudo: null, width: largestIconSize(icon.sizes) || null, height: largestIconSize(icon.sizes) || null, alt: null, linksToStart: false, svgChars: null, score: LOGO_TIER_SCORES[source] + (isGifUrl(icon.url) ? -20 : 0), declaredAs: null, reasons: [source] });
+  }
+  // stable: equal scores keep page order
+  const sorted = ranked.map((entry, index) => ({ entry, index })).sort((first, second) => second.entry.score - first.entry.score || first.index - second.index).map(({ entry }) => entry);
+  // one candidate per picture: the same URL or the same element twice keeps its best entry
+  const seen = new Set();
+  const unique = sorted.filter(entry => {
+    const identity = entry.url ? `url:${urlKey(entry.url)}` : `path:${entry.path}`;
+    if (seen.has(identity)) return false;
+    seen.add(identity);
+    return true;
+  });
+  const top = unique.slice(0, MAX_LOGO_CANDIDATES);
+  const weights = top.map(entry => Math.exp(entry.score / 12));
+  const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
+  // a penalised candidate (a generic icon, a GIF) keeps a low confidence even when it is the only one
+  const candidates = top.map((entry, index) => ({
+    candidate: index + 1, ...entry,
+    confidence: Math.round((weights[index] / totalWeight) * Math.min(1, Math.max(0, entry.score) / 60) * (isPenalised(entry) ? 0.3 : 1) * 100) / 100,
+  }));
+  return { candidates, ...decideLogo(candidates) };
+};
+
+const isPenalised = candidate => (candidate.reasons ?? []).some(reason => reason === 'generic icon' || reason === 'GIF');
+
+/**
+ * @param {{score: number, reasons?: string[]}[]} candidates Ranked, best first; a penalised best (a generic icon, a
+ *   GIF) is never clear
+ * @returns {{decision: 'clear'|'unsure'|'none', margin: number|null}} clear: the best is far enough ahead to be stored
+ *   without asking; unsure: list the candidates and let someone choose
+ */
+export const decideLogo = candidates => {
+  if (candidates.length === 0) return { decision: 'none', margin: null };
+  const margin = candidates.length > 1 ? candidates[0].score - candidates[1].score : null;
+  const clear = candidates[0].score >= LOGO_CLEAR_MINIMUM_SCORE && (margin === null || margin >= LOGO_CLEAR_MARGIN) && !isPenalised(candidates[0]);
+  return { decision: clear ? 'clear' : 'unsure', margin };
+};

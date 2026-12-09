@@ -10,12 +10,19 @@ import { ConsentHandler } from '../consent.mjs';
 import { detectBotChallenge } from '../challenge.mjs';
 import { buildMobileUserAgent, reasonForNavigationError } from '../renderer.mjs';
 import { judgeRequest, submissionSignature, targetOf } from './submission.mjs';
-import { changedLines, collectRefs, findByRef, flattenLines, interactiveView, outlineView, textView } from './snapshot.mjs';
+import { changedLines, collectRefs, findByRef, flattenLines, interactiveView, outlineView, pictureRefs, textView } from './snapshot.mjs';
 import { extractDesign } from '../analysis/design.mjs';
 import { inspectElement } from '../analysis/inspect.mjs';
 import { exportAssets } from '../analysis/assets.mjs';
 import { capturePage, loadLazyContent } from '../analysis/capture.mjs';
-import { CaptureStore } from './capture-store.mjs';
+import { CaptureStore, CAPTURE_STORE_BYTES } from './capture-store.mjs';
+import { takeDownload } from './downloads.mjs';
+import { snapshotPage } from '../analysis/page-snapshot.mjs';
+import { AssetRegistry, assetKeyOf, buildAssetList, collectAssetsInPage, pageAssetList } from '../analysis/asset-list.mjs';
+import { saveAssets } from '../analysis/asset-save.mjs';
+import { buildLogoContactSheet, describeLogoCandidate, exportLogoCandidate, findLogoCandidates } from '../analysis/logo.mjs';
+import { guardedFetch } from '../fetch.mjs';
+import { SETTINGS, capRequested } from '../settings.mjs';
 
 export const SESSION_LIMITS = {
   maxTabs: 3,
@@ -108,6 +115,14 @@ export class BrowserSession {
     this.queued = 0;
     this.context = null;
     this.captureStore = new CaptureStore();
+    this.downloadBytes = 0;
+    this.downloadsDuringAction = null;
+    this.downloadsOutsideAction = [];
+  }
+
+  /** @returns {number} The cap of one click download in this session */
+  get maxDownloadBytes() {
+    return capRequested(this.options.maxDownloadBytes, SETTINGS.downloadMaxBytes);
   }
 
   // ---- lifecycle
@@ -120,7 +135,8 @@ export class BrowserSession {
       locale: LOCALE,
       timezoneId: TIMEZONE,
       ignoreHTTPSErrors: true,
-      acceptDownloads: false,
+      // downloads only when the caller switched click downloads on; otherwise the browser denies them
+      acceptDownloads: Boolean(this.options.acceptClickDownloads),
       serviceWorkers: 'block',
       permissions: [],
     };
@@ -229,14 +245,26 @@ export class BrowserSession {
     if (this.options.device === 'mobile') await cdp.send('Network.setUserAgentOverride', buildMobileUserAgent(this.browser.version()));
     const tab = {
       id, page, cdp, mainFrameId: null, guarded: false, navigationId: 0, snapshot: null, dialogs: [], responses: new Map(),
+      responseByRequestId: new Map(), assets: new AssetRegistry(),
       nav: { blocked: false, unresolvable: false, hops: 0, tooManyRedirects: false },
     };
     // a network buffer, so exported assets come from what the page loaded instead of new requests
     await cdp.send('Network.enable', { maxTotalBufferSize: 30_000_000, maxResourceBufferSize: 10_000_000 });
-    cdp.on('Network.dataReceived', event => this.countTransfer(event.encodedDataLength ?? 0));
+    cdp.on('Network.dataReceived', event => {
+      this.countTransfer(event.encodedDataLength ?? 0);
+      // the decoded size of a body, for the asset list and the snapshot's manifest
+      const entry = tab.responseByRequestId.get(event.requestId);
+      if (entry) entry.size = (entry.size ?? 0) + (event.dataLength ?? 0);
+    });
     cdp.on('Network.responseReceived', event => {
-      tab.responses.set(event.response.url, { requestId: event.requestId, mimeType: event.response.mimeType, type: event.type, status: event.response.status });
-      if (tab.responses.size > 1500) tab.responses.delete(tab.responses.keys().next().value);
+      const entry = { requestId: event.requestId, mimeType: event.response.mimeType, type: event.type, status: event.response.status, size: null };
+      tab.responses.set(event.response.url, entry);
+      tab.responseByRequestId.set(event.requestId, entry);
+      if (tab.responses.size > 1500) {
+        const [oldestUrl, oldest] = tab.responses.entries().next().value;
+        tab.responses.delete(oldestUrl);
+        tab.responseByRequestId.delete(oldest.requestId);
+      }
     });
     tab.mainFrameId = (await cdp.send('Page.getFrameTree')).frameTree.frame.id;
     await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
@@ -251,10 +279,7 @@ export class BrowserSession {
       this.event('dialog', { tab: id, type: dialog.type(), message: clip(dialog.message(), 200) });
       dialog.dismiss().catch(() => {});
     });
-    page.on('download', download => {
-      this.event('downloadRefused', { tab: id, url: clip(download.url()) });
-      download.cancel().catch(() => {});
-    });
+    page.on('download', download => { this.onDownload(tab, download); });
     // a listener means no native file dialog opens; nothing is ever chosen
     page.on('filechooser', () => this.event('fileUploadRefused', { tab: id }));
     page.on('close', () => {
@@ -265,6 +290,24 @@ export class BrowserSession {
     this.tabs.set(id, tab);
     this.activeTab ??= id;
     return tab;
+  }
+
+  /**
+   * A download a page started: taken (click downloads on) or refused, and reported in the answer of the action that
+   * caused it (a download outside an action in the next one).
+   */
+  onDownload(tab, download) {
+    const taking = takeDownload({
+      download, accept: Boolean(this.options.acceptClickDownloads), maxDownloadBytes: this.maxDownloadBytes,
+      sessionMaxBytes: SETTINGS.downloadSessionBytes, sessionUsedBytes: () => this.downloadBytes,
+      classifyUrl: url => this.guard.classifyUrl(url), store: this.captureStore,
+    }).catch(error => ({ state: 'refused', reason: 'FAILED', message: String(error?.message ?? error).split('\n')[0], url: download.url(), suggestedFilename: null }))
+      .then(result => {
+        if (result.state === 'stored') this.downloadBytes += result.size;
+        this.event(result.state === 'stored' ? 'downloadStored' : 'downloadRefused', { tab: tab.id, url: clip(result.url), reason: result.reason ?? null, size: result.size ?? null });
+        return { tab: tab.id, ...result, url: clip(result.url, 2048) };
+      });
+    (this.downloadsDuringAction ?? this.downloadsOutsideAction).push(taking);
   }
 
   /**
@@ -467,7 +510,8 @@ export class BrowserSession {
       if (!node) return outcome('STALE_REF');
       root = [node];
     }
-    const options = { ...facts, find, cursor, maxChars };
+    const assetIds = mode === 'text' ? await this.pictureAssetIds(tab, pictureRefs(root)) : null;
+    const options = { ...facts, find, cursor, maxChars, assetIds };
     const result = mode === 'interactive' ? interactiveView(root, options) : mode === 'text' ? textView(ref ? root[0] : (findMain(root) ?? root), options) : outlineView(root, options);
     return outcome('OK', { tab: tab.id, url: facts.url, title: facts.title, ...result });
   }
@@ -487,7 +531,20 @@ export class BrowserSession {
     return this.navigateTab(tab, url);
   }
 
+  /** navigateTabOnce, with the downloads the navigation started in its answer (`downloads[]`, only when there are any) */
   async navigateTab(tab, url) {
+    this.downloadsDuringAction = [...this.downloadsOutsideAction];
+    this.downloadsOutsideAction = [];
+    try {
+      const result = await this.navigateTabOnce(tab, url);
+      const downloads = await Promise.all(this.downloadsDuringAction);
+      return downloads.length ? { ...result, downloads } : result;
+    } finally {
+      this.downloadsDuringAction = null;
+    }
+  }
+
+  async navigateTabOnce(tab, url) {
     if (this.navigationCount >= this.limits.maxNavigations) return outcome('LIMIT_REACHED', { message: `at most ${this.limits.maxNavigations} navigations per session` });
     const waitMs = this.lastNavigationAt + this.limits.navigationGapMs - Date.now();
     if (waitMs > 0) await sleep(waitMs);
@@ -564,6 +621,8 @@ export class BrowserSession {
     const dialogsBefore = tab.dialogs.length;
     this.popupsDuringAction = [];
     this.releasedDuringAction = [];
+    this.downloadsDuringAction = [...this.downloadsOutsideAction];
+    this.downloadsOutsideAction = [];
     try {
       switch (request.action) {
         case 'click':
@@ -616,11 +675,16 @@ export class BrowserSession {
       const message = String(error.message ?? error).split('\n')[0];
       if (this.submissionSeq === submissionsBefore) {
         this.disarmReleases();
+        this.downloadsOutsideAction.push(...this.downloadsDuringAction);
+        this.downloadsDuringAction = null;
         return outcome(/Timeout/i.test(message) ? 'ACTION_TIMEOUT' : 'ACTION_FAILED', { tab: tab.id, ref: request.ref, message: clip(message, 200) });
       }
     }
     await this.settleAfterAction(tab, urlBefore, navigationBefore);
     this.disarmReleases();
+    // a download the action started: stored or refused, never silently (each waits for its file, DOWNLOAD_WAIT_MS)
+    const downloads = await Promise.all(this.downloadsDuringAction ?? []);
+    this.downloadsDuringAction = null;
     const navigated = tab.navigationId !== navigationBefore;
     const submissions = this.submissionsSince(submissionsBefore);
     const facts = await this.pageFacts(tab);
@@ -634,7 +698,7 @@ export class BrowserSession {
     }
     const result = {
       tab: tab.id, url: facts.url, title: facts.title, navigated, changed,
-      newTabs: this.popupsDuringAction, dialogs: tab.dialogs.slice(dialogsBefore), released: this.releasedDuringAction,
+      newTabs: this.popupsDuringAction, dialogs: tab.dialogs.slice(dialogsBefore), released: this.releasedDuringAction, downloads,
       ...(request.releaseToken ? { releaseUsed: this.releasedDuringAction.length > 0 } : {}),
     };
     this.popupsDuringAction = null;
@@ -722,7 +786,7 @@ export class BrowserSession {
     return list;
   }
 
-  async analyseAction({ tab: tabId, name, ref, properties, kinds, parts, images }) {
+  async analyseAction({ tab: tabId, name, ref, properties, kinds, parts, images, maxFileBytes }) {
     const tab = this.tab(tabId);
     if (!tab) return outcome('NO_SUCH_TAB');
     if (tab.page.url() === 'about:blank') return outcome('NO_PAGE', { message: 'navigate first' });
@@ -760,13 +824,182 @@ export class BrowserSession {
       return { body: Buffer.from(body.body, body.base64Encoded ? 'base64' : 'utf8'), mimeType: entry.mimeType };
     };
     if (name === 'capture') {
-      const captured = await capturePage({ page: tab.page, cdp: tab.cdp, mainFrameId: tab.mainFrameId, responses: tab.responses, responseBody, store: this.captureStore, parts, images, userAgent });
+      const captured = await capturePage({ page: tab.page, cdp: tab.cdp, mainFrameId: tab.mainFrameId, responses: tab.responses, responseBody, store: this.captureStore, parts, images, userAgent, maxFileBytes: capRequested(maxFileBytes, SETTINGS.assetMaxFileBytes) });
       this.event('pageCaptured', { tab: tab.id, url: clip(tab.page.url(), 200), captureId: captured.captureId, files: captured.files.length, held: captured.files.filter(file => file.held).length, skipped: captured.skipped.length });
       return { tab: tab.id, url: tab.page.url(), ...captured };
     }
-    const result = await exportAssets({ page: tab.page, cdp: tab.cdp, mainFrameId: tab.mainFrameId, kinds, userAgent, responseBody });
+    const result = await exportAssets({ page: tab.page, cdp: tab.cdp, mainFrameId: tab.mainFrameId, kinds, userAgent, responseBody, maxFileBytes: capRequested(maxFileBytes, SETTINGS.assetMaxFileBytes) });
     this.event('assetsExported', { tab: tab.id, files: result.files.map(file => ({ kind: file.kind, name: file.name, size: file.size, sourceUrl: clip(file.sourceUrl, 200) })) });
     return { tab: tab.id, url: tab.page.url(), ...result };
+  }
+
+  /** The CSS path of a ref's element (a scope for the design and logo analyses). */
+  async pathOfRef(tab, ref) {
+    const resolved = await this.resolveRef(tab, ref);
+    if (resolved.reason) return { reason: resolved.reason };
+    const path = await resolved.locator.evaluate(element => {
+      const parts = [];
+      for (let current = element; current && current !== document.documentElement; current = current.parentElement) {
+        const parent = current.parentElement;
+        if (!parent) break;
+        parts.unshift(`${current.localName}:nth-child(${Array.prototype.indexOf.call(parent.children, current) + 1})`);
+      }
+      return ['html', ...parts].join(' > ');
+    });
+    return { path };
+  }
+
+  /** Bytes of a URL from the tab's network buffer, or null. */
+  bufferedBody(tab, url) {
+    const entry = tab.responses.get(url);
+    if (!entry) return Promise.resolve(null);
+    return tab.cdp.send('Network.getResponseBody', { requestId: entry.requestId })
+      .then(body => ({ body: Buffer.from(body.body, body.base64Encoded ? 'base64' : 'utf8'), mimeType: entry.mimeType }))
+      .catch(() => null);
+  }
+
+  /**
+   * The asset ids of the pictures of a text snapshot, by ref: each picture's element is asked what it shows, and that
+   * key gets its id from the tab's registry (the same id the asset list names).
+   *
+   * @returns {Promise<Map<string, string>>}
+   */
+  async pictureAssetIds(tab, refs) {
+    const registry = tab.assets.forNavigation(tab.navigationId);
+    const ids = new Map();
+    await Promise.all(refs.map(async ref => {
+      const facts = await tab.page.locator(`aria-ref=${ref}`).first().evaluate(element => {
+        const cssPath = node => {
+          const parts = [];
+          for (let current = node; current && current.nodeType === 1 && current !== document.documentElement; current = current.parentElement) {
+            const parent = current.parentElement;
+            if (!parent) break;
+            parts.unshift(`${current.localName}:nth-child(${Array.prototype.indexOf.call(parent.children, current) + 1})`);
+          }
+          return ['html', ...parts].join(' > ');
+        };
+        const absolute = value => {
+          try { return value ? new URL(value, document.baseURI).href.split('#')[0] : null; } catch { return null; }
+        };
+        if (element.localName === 'img') return { kind: 'image', url: absolute(element.currentSrc || element.getAttribute('src')), selector: cssPath(element) };
+        const svg = element.localName === 'svg' ? element : null;
+        if (svg) return { kind: 'svg', url: null, selector: cssPath(svg) };
+        const match = getComputedStyle(element).backgroundImage.match(/url\(\s*(['"]?)(.*?)\1\s*\)/);
+        return match ? { kind: 'background', url: absolute(match[2]), selector: cssPath(element) } : null;
+      }, undefined, { timeout: 2000 }).catch(() => null);
+      if (!facts || (facts.kind !== 'svg' && !facts.url)) return;
+      const key = assetKeyOf(facts);
+      ids.set(ref, registry.idFor(key, { kind: facts.kind, url: facts.url, selector: facts.selector }));
+      registry.noteRef(key, ref);
+    }));
+    return ids;
+  }
+
+  /** The whole rendered page as the files of one folder (lib/analysis/page-snapshot.mjs); bytes via `files`. */
+  async pageSnapshotAction({ tab: tabId, maxBytes }) {
+    const tab = this.tab(tabId);
+    if (!tab) return outcome('NO_SUCH_TAB');
+    if (tab.page.url() === 'about:blank') return outcome('NO_PAGE', { message: 'navigate first' });
+    const registry = tab.assets.forNavigation(tab.navigationId);
+    const result = await snapshotPage({
+      page: tab.page, store: this.captureStore, responses: tab.responses, responseBody: url => this.bufferedBody(tab, url),
+      maxBytes: capRequested(maxBytes, CAPTURE_STORE_BYTES),
+      referencesOf: url => {
+        const key = `url:${url}`;
+        return { ref: registry.refByKey.get(key) ?? null, assetId: registry.idByKey.get(key) ?? null };
+      },
+    });
+    this.event('pageSnapshot', { tab: tab.id, url: clip(tab.page.url(), 200), captureId: result.captureId, files: result.files.length, skipped: result.skipped.length, heldBytes: result.heldBytes });
+    return outcome('OK', { tab: tab.id, url: tab.page.url(), ...result });
+  }
+
+  /** The page's assets, one by one with ids, paged. */
+  async assetsAction({ tab: tabId, kinds, cursor, limit }) {
+    const tab = this.tab(tabId);
+    if (!tab) return outcome('NO_SUCH_TAB');
+    if (tab.page.url() === 'about:blank') return outcome('NO_PAGE', { message: 'navigate first' });
+    const registry = tab.assets.forNavigation(tab.navigationId);
+    const pageAssets = await tab.page.evaluate(collectAssetsInPage, { maxElements: 20_000 });
+    const all = buildAssetList(pageAssets, tab.responses, registry);
+    return outcome('OK', { tab: tab.id, url: tab.page.url(), ...pageAssetList(all, { kinds, cursor, limit }) });
+  }
+
+  /** Single assets by id or ref, as source, svg or png (lib/analysis/asset-save.mjs); bytes via `files`. */
+  async saveAssetsAction({ tab: tabId, ids, ref, form, maxFileBytes }) {
+    const tab = this.tab(tabId);
+    if (!tab) return outcome('NO_SUCH_TAB');
+    if (tab.page.url() === 'about:blank') return outcome('NO_PAGE', { message: 'navigate first' });
+    const registry = tab.assets.forNavigation(tab.navigationId);
+    const targets = [];
+    if (ref) {
+      const resolved = await this.resolveRef(tab, ref);
+      targets.push(resolved.reason ? { label: ref, ref, reason: resolved.reason } : { label: ref, ref, locator: resolved.locator.first() });
+    }
+    for (const id of ids ?? []) {
+      const entry = registry.entry(id);
+      targets.push(entry ? { label: id, assetId: id, entry } : { label: id, assetId: id, reason: 'NOT_FOUND' });
+    }
+    const result = await saveAssets({ page: tab.page, targets, form, responseBody: url => this.bufferedBody(tab, url), store: this.captureStore, maxFileBytes: capRequested(maxFileBytes, SETTINGS.assetMaxFileBytes) });
+    this.event('assetsSaved', { tab: tab.id, form, files: result.files.length, skipped: result.skipped.length });
+    return outcome('OK', { tab: tab.id, url: tab.page.url(), ...result });
+  }
+
+  /**
+   * The logo: up to 5 candidates with confidence and a contact sheet (`logo-candidates.png`), or the files of one
+   * candidate (`candidate`: its number in the list). `ref` narrows the search to that element. Bytes via `files`.
+   */
+  async logoAction({ tab: tabId, ref, candidate, maxFileBytes }) {
+    const tab = this.tab(tabId);
+    if (!tab) return outcome('NO_SUCH_TAB');
+    if (tab.page.url() === 'about:blank') return outcome('NO_PAGE', { message: 'navigate first' });
+    let scopePath = null;
+    if (ref) {
+      const scope = await this.pathOfRef(tab, ref);
+      if (scope.reason) return outcome(scope.reason, { tab: tab.id, ref });
+      scopePath = scope.path;
+    }
+    const ranking = await findLogoCandidates(tab.page, scopePath);
+    if (ranking.reason !== 'OK') return outcome(ranking.reason, { tab: tab.id });
+    const cap = capRequested(maxFileBytes, SETTINGS.assetMaxFileBytes);
+    const userAgent = await tab.page.evaluate(() => navigator.userAgent).catch(() => '');
+    // a declared picture or icon the page did not load: the guarded fetch, capped
+    const fetchBytes = async (url, maxBytes = cap) => {
+      const limit = Math.min(maxBytes, cap);
+      const buffered = await this.bufferedBody(tab, url);
+      if (buffered) return buffered.body.length > limit ? { reason: 'TOO_LARGE' } : buffered;
+      const fetched = await guardedFetch(url, { headers: { 'User-Agent': userAgent, 'Referer': tab.page.url() }, maxBytes: limit, timeoutMs: 10_000 });
+      if (fetched.reason !== 'OK') return { reason: fetched.reason };
+      return { body: fetched.body, mimeType: (fetched.contentType ?? 'application/octet-stream').split(';')[0] };
+    };
+    const captureId = this.captureStore.begin('save');
+    const files = [];
+    const skipped = [];
+    let fileSequence = 0;
+    const hold = (name, bytes, facts) => {
+      const fileId = `f${++fileSequence}`;
+      const held = this.captureStore.hold(fileId, bytes, captureId);
+      if (held.held) files.push({ fileId, name, size: held.size, sha256: held.sha256, held: true, ...facts });
+      else skipped.push({ name, reason: 'CAPTURE_STORE_FULL' });
+    };
+    const candidates = ranking.candidates.map(describeLogoCandidate);
+    let chosen = null;
+    if (candidate) {
+      const picked = ranking.candidates[candidate - 1];
+      if (!picked) return outcome('NOT_FOUND', { tab: tab.id, message: `there are ${ranking.candidates.length} candidates`, candidates, decision: ranking.decision });
+      chosen = describeLogoCandidate(picked);
+      const exported = await exportLogoCandidate({ page: tab.page, candidate: picked, fetchBytes });
+      for (const file of exported.files) {
+        const { content, kind, size, name, ...facts } = file;
+        hold(name, Buffer.from(content, 'base64'), { ...facts, candidate });
+      }
+      skipped.push(...exported.skipped);
+    } else {
+      const sheet = await buildLogoContactSheet({ page: tab.page, candidates: ranking.candidates, fetchBytes });
+      if (sheet) hold('logo-candidates.png', sheet, { mimeType: 'image/png', sourceUrl: tab.page.url(), preview: true });
+      else if (ranking.candidates.length) skipped.push({ name: 'logo-candidates.png', reason: 'PREVIEW_FAILED' });
+    }
+    this.event('logo', { tab: tab.id, candidates: candidates.length, decision: ranking.decision, candidate: candidate ?? null });
+    return outcome('OK', { tab: tab.id, url: tab.page.url(), candidates, decision: ranking.decision, margin: ranking.margin, chosen, captureId, files, skipped });
   }
 
   /** The held bytes of the last capture, one packet per call (`remaining` names what the next call gets). */
@@ -785,7 +1018,10 @@ export class BrowserSession {
     return {
       maxTabs: this.limits.maxTabs, idleSeconds: this.limits.idleMs / 1000, idleWithConsentSeconds: this.limits.idleWithConsentMs / 1000,
       maxSeconds: this.limits.maxAgeMs / 1000, maxNavigations: this.limits.maxNavigations, maxTransferBytes: this.limits.maxTransferBytes,
-      maxTypedChars: 200,
+      maxTypedChars: SETTINGS.maxTypedChars,
+      captureStoreBytes: this.captureStore.maxBytes, assetMaxFileBytes: SETTINGS.assetMaxFileBytes,
+      acceptClickDownloads: Boolean(this.options.acceptClickDownloads), maxDownloadBytes: this.maxDownloadBytes,
+      downloadSessionBytes: SETTINGS.downloadSessionBytes,
     };
   }
 }

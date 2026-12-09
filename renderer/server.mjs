@@ -4,7 +4,8 @@
 //
 // RENDER_ROLE decides what the process serves, so one image runs as two deployments:
 //   stateless (default)   POST /webPageRenderer/screenshot
-//   session               POST /browser/session/<action>   (open, navigate, snapshot, act, screenshot, tabs, analyse, files, log, close)
+//   session               POST /browser/session/<action>   (open, navigate, snapshot, act, screenshot, tabs, analyse, files, log, close,
+//                                                            pageSnapshot, assets, saveAssets, logo)
 //   all                   both (local runs and tests)
 // Both roles: POST /browser/fetch   one public URL as a byte stream (downloads), continued at an offset
 // GET /healthz                 {status, contractVersion, chromeVersion, role, features, …}: 200 once Chrome runs (and,
@@ -39,6 +40,16 @@ import { decideRoute, isCreate, placeOnPeers, TRY_NEXT_STATUSES } from './lib/pe
 import { callerGoneSignal, CLOSING_HEADER, isAnswerOfAClosingPod, relayResponse, sendToPeer } from './lib/peer/forward.mjs';
 import { createDrain } from './lib/peer/drain.mjs';
 import { createMetrics, METRICS_CONTENT_TYPE } from './lib/metrics.mjs';
+import { SETTINGS } from './lib/settings.mjs';
+import { CAPTURE_STORE_BYTES } from './lib/session/capture-store.mjs';
+
+/**
+ * The session features /healthz names (a caller offers a tool only for a named feature): pageCapture (the capture
+ * analysis, files), pageSnapshot, assetList (assets, saveAssets, asset ids in text snapshots), clickDownloads
+ * (acceptClickDownloads of open, downloads[] of act and navigate), logoCandidates (logo), requestCaps (maxFileBytes,
+ * maxBytes, maxDownloadBytes per request; the session's limits).
+ */
+const SESSION_FEATURES = ['pageCapture', 'pageSnapshot', 'assetList', 'clickDownloads', 'logoCandidates', 'requestCaps'];
 
 const log = (level, message, fields = {}) =>
   process.stdout.write(JSON.stringify({ time: new Date().toISOString(), level, message, ...fields }) + '\n');
@@ -88,7 +99,7 @@ const REQUEST_TIMEOUT_MS = integerFromEnv('RENDER_REQUEST_TIMEOUT_MS', 60_000);
 const FALLBACK_EXTRA_MS = 30_000;
 const SCREENSHOT_ROUTE = '/webPageRenderer/screenshot';
 const SESSION_PREFIX = '/browser/session/';
-const SESSION_ACTION_TIMEOUT_MS = { navigate: 45_000, analyse: 60_000, tabs: 45_000, screenshot: 40_000, files: 60_000 };
+const SESSION_ACTION_TIMEOUT_MS = { navigate: 45_000, analyse: 60_000, tabs: 45_000, screenshot: 40_000, files: 60_000, act: 45_000, pageSnapshot: 180_000, assets: 60_000, saveAssets: 60_000, logo: 60_000 };
 /** A page capture scrolls the whole page and takes its screenshot parts. */
 const CAPTURE_TIMEOUT_MS = 180_000;
 const FETCH_ROUTE = '/browser/fetch';
@@ -337,6 +348,10 @@ const runSessionLocally = async (response, action, callerClass, body, logFields 
       tabs: () => session.tabsAction(request),
       analyse: () => session.analyseAction(request),
       files: async () => session.filesAction(request),
+      pageSnapshot: () => session.pageSnapshotAction(request),
+      assets: () => session.assetsAction(request),
+      saveAssets: () => session.saveAssetsAction(request),
+      logo: () => session.logoAction(request),
       log: async () => session.logAction(request),
       close: async () => {
         await sessions.closeSession(session, 'closed');
@@ -628,7 +643,8 @@ const health = () => ({
   contractVersion: CONTRACT_VERSION,
   chromeVersion: FAKE_SESSIONS ? null : (renderer.isReady() ? renderer.chrome.version() : null),
   role: ROLE,
-  features: [...(SERVES_SESSIONS ? ['pageCapture'] : []), 'fileFetch'],
+  features: [...(SERVES_SESSIONS ? SESSION_FEATURES : []), 'fileFetch'],
+  limits: { assetMaxFileBytes: SETTINGS.assetMaxFileBytes, captureStoreBytes: CAPTURE_STORE_BYTES, maxTypedChars: SETTINGS.maxTypedChars, downloadMaxBytes: SETTINGS.downloadMaxBytes, downloadSessionBytes: SETTINGS.downloadSessionBytes },
   ...(sessions ? {
     sessions: sessions.openByClass(),
     pod: { incarnation: INCARNATION },
