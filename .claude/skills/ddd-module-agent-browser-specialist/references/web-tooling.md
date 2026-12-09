@@ -1,0 +1,121 @@
+# Web tooling of a session: saves, logo, click downloads, uploads, limits, PDF text
+
+The tools on the renderer's web tooling routes and the switches around them. Wire JSON: README › "Renderer contract"
+› "Web tooling routes" and renderer/README.md ("Page snapshot", "Assets", "Logo", "Click downloads", "File uploads",
+"Environment" › "Limits"). Deploy the renderer image of the release first: a tool is offered only for a feature
+`/healthz` names.
+
+## Fixed rules (no host switch)
+
+The address guard on every hop (navigations, redirects, asset fetches, logo fetches, click downloads, the PHP side's
+HTTP reads through `GuardedHttpFetchService`), http(s) only, no typing into password, PIN, TAN, IBAN or card fields
+or payment frames, cookie banners declined, foreign bytes stored and never executed, decoder limits, service workers
+blocked (`serviceWorkers: 'block'`: their requests would pass neither guard layer), the 64 KB JSON body. A foreign
+SVG is stored only as Core's `SvgSanitizer` copy (`BrowserFileSinksService::sanitizeUntrustedSvg()`, type
+`BrowserFileSinksService::SVG_CONTENT_TYPE`); the PNG forms are painted by the renderer's browser, never by the
+server.
+
+## Saving what the page shows
+
+| Task | Tool (package) | Feature |
+|---|---|---|
+| the whole page as a folder | `browserSavePageSnapshot` (`AgentWebPageSnapshotMCPPackage`) | `BrowserRendererContract::FEATURE_PAGE_SNAPSHOT`, route `BrowserRendererContract::SESSION_ACTION_PAGE_SNAPSHOT` |
+| list and save single assets | `browserListAssets`, `browserSaveAssets` (`AgentWebAssetsMCPPackage`) | `BrowserRendererContract::FEATURE_ASSET_LIST`, routes `BrowserRendererContract::SESSION_ACTION_ASSETS`, `BrowserRendererContract::SESSION_ACTION_SAVE_ASSETS` |
+| the logo of a website | `browserFindLogo` (`AgentWebLogoMCPPackage`) | `BrowserRendererContract::FEATURE_LOGO_CANDIDATES`, route `BrowserRendererContract::SESSION_ACTION_LOGO` |
+| a file behind a button | `browserClick` with `download: true` | `BrowserRendererContract::FEATURE_CLICK_DOWNLOADS` |
+
+- Assets: ids match `BrowserRendererContract::ASSET_ID_PATTERN` (`a3`), kinds `BrowserRendererContract::ASSET_KINDS`,
+  forms `BrowserRendererContract::SAVE_ASSET_FORMS` (`source`, `svg`, `png`). The old export is the analysis
+  `BrowserRendererContract::ANALYSIS_ASSETS`. Request fields `BrowserSessionRequest::$ids`, `BrowserSessionRequest::$form`, `BrowserSessionRequest::$limit`; the
+  answer `BrowserSessionAnswer::$pageAssets` (`BrowserPageAssets`). A saved file: `BrowserCaptureFile::$assetId`,
+  `BrowserCaptureFile::$form`; a refused one `BrowserCaptureSkippedFile::$assetId`, `BrowserCaptureSkippedFile::$message`, `BrowserCaptureSkippedFile::$size`.
+- Snapshot: `BrowserSessionRequest::$maxBytes` asks for less than the capture store; the answer carries
+  `BrowserCapture::$capBytes`, per file `BrowserCaptureFile::$path`, `BrowserCaptureFile::$status`, the roles
+  `BrowserCaptureFile::ROLE_DOM` (`index.html`) and `BrowserCaptureFile::ROLE_MANIFEST`; left out
+  `BrowserCaptureSkippedFile::$path` with reason `cap` / `notBuffered`. Folder paths of the snapshot's files:
+  `BrowserDownloadWorkService::buildSnapshotFolderOfPath()`. The answer names at most
+  `BrowserDownloadAnswersService::LISTED_SNAPSHOT_FILES` files one by one (all in `manifest.json`), a left-out one
+  with `BrowserDownloadAnswersService::LEFT_OUT_PREFIX`.
+- Logo: without `candidate` the top 5 (`BrowserSessionAnswer::$logoCandidates`, decision
+  `BrowserSessionAnswer::$logoDecision`: `BrowserRendererContract::LOGO_DECISION_CLEAR`,
+  `BrowserRendererContract::LOGO_DECISION_UNSURE`, `BrowserRendererContract::LOGO_DECISION_NONE`) and a contact sheet
+  (`BrowserCaptureFile::$isPreview`) shown to the operator as a gallery; `BrowserSessionRequest::$candidate` saves one
+  (`BrowserSessionAnswer::$chosenLogoCandidate`, compare its key). A logo the export or a capture skipped because no
+  candidate is clearly ahead: reason `BrowserRendererContract::SKIP_REASON_UNSURE`,
+  `BrowserCaptureSkippedFile::isUnsureLogo()`, `BrowserDownloadAnswersService::hasUnsureLogo()`, guidance
+  `BrowserDownloadAnswersService::LOGO_UNSURE_GUIDANCE` (list the candidates, never repeat the same save) and
+  `BrowserDownloadAnswersService::LOOK_BEFORE_NAMING_GUIDANCE` (look with `viewImages` before calling a picture the
+  logo). The contact sheet's drive reference: `BrowserDownloadAnswersService::findStoredFileReference()`.
+- Jobs of files the renderer holds already: kinds `BrowserDownload::KIND_SNAPSHOT`, `BrowserDownload::KIND_ASSETS`
+  (`BrowserDownload::HELD_FILE_KINDS`, `BrowserDownload::isOfHeldFiles()`: stored as named, never deduplicated). Every
+  save answer starts with `BrowserDownloadAnswersService::buildFinishedLine()` (`Download dl-<n>: done.`); held files
+  are answered by `BrowserDownloadAnswersService::buildHeldFilesAnswer()`; a file line names
+  `BrowserDownloadFile::getDriveReference()` before the path and the pixel size of a picture
+  (`BrowserDownloadFile::isPicture()`).
+- Links to files: a snapshot names links of the page's own site whose extension matches
+  `BrowserAgentAnswersService::FILE_LINK_EXTENSIONS_PATTERN` as full addresses; `saveWebFile` with a `ref` reads the
+  link's target (`BrowserAgentSessionsService::findLinkTargetOfRef()`, `BrowserAgentSessionsService::resolveUrlAgainstPage()`).
+  An address of a host the operator named that the session's page linked counts as known
+  (`BrowserOriginTexts::$sessionPageUrl`).
+
+## Click downloads
+
+Off by default: `AI.Browser.downloads.acceptClickDownloads` (`BrowserRendererService::acceptsClickDownloads()`),
+`AI.Browser.downloads.maxDownloadBytes` (`BrowserRendererService::getMaxDownloadBytes()`, default
+`BrowserRendererService::DEFAULT_MAX_DOWNLOAD_BYTES`), sent on the call that opens a session
+(`BrowserSessionRequest::$acceptClickDownloads`, `BrowserSessionRequest::$maxDownloadBytes`,
+`BrowserSessionRequest::opensSession()`). The renderer watches the file while it arrives and cancels it over the cap,
+checks its URL with the address guard and holds it; `act` answers `BrowserSessionAnswer::$clickDownloads`. A stored
+one goes into the drive as a job (`<web root>/<domain>/files`); the type is read from the bytes, the name is
+`sanitizeFileName()`'s (letters, digits, `.`, `-`, `_`). A refused one is named with its reason; the site's offered
+name is shown escaped (`UnsafeNameCharacters`) inside the untrusted marks. Off: the answer carries
+`AgentWebBrowserMCPPackage::CLICK_DOWNLOADS_OFF_GUIDANCE` (save by address with `saveWebFile`).
+
+## Uploads into a web form
+
+Off by default: `AI.Browser.sessions.allowFileUploads` (`BrowserRendererService::allowsFileUploads()`, sent when a
+session opens as `BrowserSessionRequest::$allowFileUploads`), `AI.Browser.sessions.maxUploadBytes`
+(`BrowserAccessService::getMaxUploadBytes()`), feature `BrowserRendererContract::FEATURE_FILE_UPLOADS`.
+`browserClick` `upload` takes 1–`BrowserAgentSessionsService::MAX_UPLOAD_FILES_PER_CLICK` files of the own drive:
+read by the drive store under the call's rights, the operator's yes bound to the files and the page's host (no
+question only when operator messages name every file and that host:
+`BrowserOriginRulesService::isHostNamedByOperator()`), because the page's scripts can read a chosen file at once. The
+name the page sees is `BrowserAgentSessionsService::buildUploadFileName()` (Core's unsafe name characters removed).
+The bytes go in `upload` calls (`BrowserRendererContract::SESSION_ACTION_UPLOAD`) of
+`BrowserRendererContract::UPLOAD_CHUNK_BYTES` (45,000 bytes, base64 inside the 64 KB body): `BrowserSessionRequest::$fileName`,
+`BrowserSessionRequest::$mimeType`, `BrowserSessionRequest::$uploadId`, `BrowserSessionRequest::$offset`,
+`BrowserSessionRequest::$content`, `BrowserSessionRequest::$final`; answers `BrowserSessionAnswer::$uploadId`,
+`BrowserSessionAnswer::$uploadComplete`, a refusal's `BrowserSessionAnswer::$reasonMessage`. The click passes
+`BrowserSessionRequest::$uploadIds` and answers `fileChoosers[]` (`BrowserFileChooserOutcome`). A form's submission
+asks again; a session opened before the switch answers `UPLOADS_OFF` (open a new one).
+
+## Limits
+
+The renderer reads every limit from its environment (`RENDER_*`, renderer/README.md › "Environment" › "Limits", feature
+`BrowserRendererContract::FEATURE_CONFIGURABLE_LIMITS`; per-request caps `BrowserRendererContract::FEATURE_REQUEST_CAPS`).
+Raise the tab limit with `RENDER_SESSION_MAX_TABS` (default 6) on the session deployment, then measure the pod's
+memory. PHP keeps what the renderer names (`BrowserRendererService::rememberSessionLimits()`,
+`BrowserSessionAnswer::$sessionLimits`, `BrowserRendererService::findRendererLimit()` with
+`BrowserRendererService::RENDERER_LIMIT_MAX_TYPED_CHARS` / `BrowserRendererService::RENDERER_LIMIT_SNAPSHOT_MAX_CHARS`):
+`browserType` refuses over `BrowserRendererService::findRendererMaxTypedCharacters()`
+(`BrowserAgentSessionsService::findMaxTypedTextCharacters()`), a snapshot page is cut at
+`BrowserRendererService::findRendererSnapshotMaxCharacters()` (`BrowserRendererContract::LEGACY_SNAPSHOT_MAX_CHARS`
+for an older renderer). `AI.Browser.files.maxFileBytes` (`BrowserRendererService::getMaxFileBytes()`, default
+`BrowserRendererService::DEFAULT_MAX_FILE_BYTES`) goes as `BrowserSessionRequest::$maxFileBytes` on every call that
+stores files (`BrowserSessionRequest::storesFilesUnderFileCap()`).
+
+## PDF over HTTP (page reader)
+
+`AI.Browser.pageText.httpContentTypes` (`BrowserWebPageTextSourceService::getHttpContentTypes()`, allowed
+`BrowserWebPageTextSourceService::SUPPORTED_HTTP_CONTENT_TYPES`) with `BrowserWebPageTextSourceService::PDF_CONTENT_TYPE`:
+the bytes through `GuardedHttpFetchService` (every hop guarded) up to `httpMaxDocumentBytes`
+(`BrowserWebPageTextSourceService::DEFAULT_HTTP_MAX_DOCUMENT_BYTES`; a cut PDF answers `TOO_LARGE`), the text by
+ddd-agents' document extraction (poppler as an `IsolatedProcess`), pages as markdown
+(`BrowserWebPageTextSourceService::buildPdfMarkdown()`). poppler-utils in the image that runs the agent.
+
+## Trigger questions
+
+- "Save the logo of a website" → `browserFindLogo`, section "Saving what the page shows".
+- "Download a file behind a button" → `browserClick` `download: true`, section "Click downloads".
+- "The agent should upload a file into a web form" → section "Uploads into a web form".
+- "Raise the browser tab limit" → `RENDER_SESSION_MAX_TABS`, section "Limits".
