@@ -42,10 +42,45 @@ class BrowserFetchedFile extends ValueObject
     /** @var string|null Why the transfer stopped early (a time limit, a lost connection) */
     public ?string $interruption = null;
 
+    /** @var int|null The cap of the whole file in force (the renderer's `X-Fetch-Max-Bytes` or `maxBytes`, else the one asked for) */
+    public ?int $maxBytes = null;
+
+    /** @var BrowserFetchFailureCause|null Why a `FETCH_FAILED` or `TIMEOUT` failed (phase, code, family, address) */
+    public ?BrowserFetchFailureCause $cause = null;
+
     public const string REASON_TRANSPORT_FAILED = 'TRANSPORT_FAILED';
+
+    /** @var string The file is larger than the cap (announced before its body, or cut at the cap while it streamed) */
+    public const string REASON_TOO_LARGE = 'TOO_LARGE';
+
+    /** @var string The sentence of a file over the cap: the one a click download over its cap answers */
+    public const string TOO_LARGE_MESSAGE = 'the file is larger than the cap per download';
 
     public function isOk(): bool
     {
         return $this->reason === BrowserRendererContract::REASON_OK;
+    }
+
+    /**
+     * Why the file was not fetched, as the job's file row and the answers state it: `TOO_LARGE (the file is larger than
+     * the cap per download)` as for a click download over its cap, `FETCH_FAILED: connect ENETUNREACH IPv6
+     * [2001:db8::1]` with the cause, `HTTP_ERROR: the server answered HTTP 404`, or the interruption.
+     */
+    public function describeFailure(): string
+    {
+        $reason = (string)$this->reason;
+        if ($reason === static::REASON_TOO_LARGE) {
+            return $reason . ' (' . static::TOO_LARGE_MESSAGE . ')';
+        }
+        if ($this->statusCode !== null) {
+            return $reason . ': the server answered HTTP ' . $this->statusCode;
+        }
+        if ($this->cause !== null) {
+            return $reason . ': ' . $this->cause->describe();
+        }
+        if ($this->interruption !== null) {
+            return $reason . ': ' . $this->interruption;
+        }
+        return $reason;
     }
 }

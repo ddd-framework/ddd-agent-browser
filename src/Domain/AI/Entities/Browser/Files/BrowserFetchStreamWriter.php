@@ -23,8 +23,15 @@ class BrowserFetchStreamWriter
 
     public int $bytesWritten = 0;
 
-    /** @param resource $fileHandle */
-    public function __construct(protected mixed $fileHandle)
+    /** @var bool Whether the stream brought more than `maxBytesToWrite` (the transfer was stopped there) */
+    public bool $isOverCap = false;
+
+    /**
+     * @param resource $fileHandle
+     * @param int|null $maxBytesToWrite the most bytes this stream may append (the cap less the offset); a chunk beyond it
+     *     stops the transfer (a renderer that does not cap, or caps higher, never fills the disk past the cap)
+     */
+    public function __construct(protected mixed $fileHandle, protected ?int $maxBytesToWrite = null)
     {
     }
 
@@ -40,6 +47,10 @@ class BrowserFetchStreamWriter
     public function writeChunk(mixed $curlHandle, string $chunk): int
     {
         if (($this->headers['x-fetch-reason'] ?? null) === 'OK') {
+            if ($this->maxBytesToWrite !== null && $this->bytesWritten + strlen($chunk) > $this->maxBytesToWrite) {
+                $this->isOverCap = true;
+                return 0;
+            }
             $written = fwrite($this->fileHandle, $chunk);
             if ($written === false) {
                 return 0;

@@ -7,7 +7,7 @@ description: >-
   HTML, pictures, screenshots, logo, everything), browserSavePageSnapshot (the session's page as one folder: HTML with
   local links, every loaded file), browserListAssets and browserSaveAssets (single pictures, SVGs, icons, files of the
   session's page by id), browserFindLogo (logo candidates, the operator picks), saveWebSite (a whole site as a
-  background job), saveWebFile (files by address or a link's ref, any size), getWebDownload (progress, stop, resume).
+  background job), saveWebFile (files by address or a link's ref, each up to the download cap), getWebDownload (progress, stop, resume).
   Use when asked to download, save or keep a page, one picture or the logo, analyse a whole website, or store a PDF
   or video from the web.
 isSubSkill: true

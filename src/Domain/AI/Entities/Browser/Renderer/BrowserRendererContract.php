@@ -123,6 +123,12 @@ class BrowserRendererContract
     public const string FETCH_HEADER_OFFSET = 'X-Fetch-Offset';
     public const string FETCH_HEADER_TOTAL_SIZE = 'X-Fetch-Total-Size';
 
+    /**
+     * @var string Response header of a stream: the cap of the whole file in force (the request's `maxBytes`, at most the
+     * renderer's `RENDER_FETCH_MAX_BYTES`); a stream cut at this many bytes is over the cap (`TOO_LARGE`)
+     */
+    public const string FETCH_HEADER_MAX_BYTES = 'X-Fetch-Max-Bytes';
+
     /** Header that carries the caller token (the renderer derives the caller class from it) */
     public const string TOKEN_HEADER = 'X-Render-Token';
 

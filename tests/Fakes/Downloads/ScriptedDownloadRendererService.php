@@ -31,7 +31,7 @@ class ScriptedDownloadRendererService extends ScriptedSessionBrowserRendererServ
         $this->scriptedFetches[$url][] = $scriptedFetch;
     }
 
-    public function fetchToFile(string $url, int $offset, string $targetPath, int $maxSeconds, int $idleSeconds, ?string $referer = null): BrowserFetchedFile
+    public function fetchToFile(string $url, int $offset, string $targetPath, int $maxSeconds, int $idleSeconds, ?string $referer = null, ?int $maxBytes = null): BrowserFetchedFile
     {
         $this->receivedFetches[] = $url . '@' . $offset;
         if ($referer !== null) {

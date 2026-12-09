@@ -993,15 +993,10 @@ class BrowserDownloadWorkService extends Service
         };
     }
 
+    /** The reason a file row keeps: {@see BrowserFetchedFile::describeFailure()} */
     protected function describeFetchFailure(BrowserFetchedFile $browserFetchedFile): string
     {
-        $reason = (string)$browserFetchedFile->reason;
-        if ($browserFetchedFile->statusCode !== null) {
-            $reason .= ': the server answered HTTP ' . $browserFetchedFile->statusCode;
-        } elseif ($browserFetchedFile->interruption !== null) {
-            $reason .= ': ' . $browserFetchedFile->interruption;
-        }
-        return $reason;
+        return $browserFetchedFile->describeFailure();
     }
 
     protected function findFileByCaptureFileId(BrowserDownloadFiles $browserDownloadFiles, string $captureFileId): ?BrowserDownloadFile

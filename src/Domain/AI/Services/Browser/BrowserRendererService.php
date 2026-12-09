@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DDD\Domain\AI\Services\Browser;
 
 use DDD\Domain\AI\Entities\Browser\Files\BrowserFetchedFile;
+use DDD\Domain\AI\Entities\Browser\Files\BrowserFetchFailureCause;
 use DDD\Domain\AI\Entities\Browser\Files\BrowserFetchStreamWriter;
 use DDD\Domain\AI\Entities\Browser\Renderer\BrowserRendererContract;
 use DDD\Domain\AI\Entities\Browser\Renderer\BrowserRendererDeploymentCheck;
@@ -180,7 +181,7 @@ class BrowserRendererService extends Service
         return (bool)(Config::get('AI.Browser.downloads.acceptClickDownloads') ?? false);
     }
 
-    /** `AI.Browser.downloads.maxDownloadBytes` (default 50 MiB): bytes of one click download */
+    /** `AI.Browser.downloads.maxDownloadBytes` (default 50 MiB): bytes of one click download and of one streamed file */
     public function getMaxDownloadBytes(): int
     {
         return max(1, (int)(Config::get('AI.Browser.downloads.maxDownloadBytes') ?? static::DEFAULT_MAX_DOWNLOAD_BYTES));
@@ -360,13 +361,18 @@ class BrowserRendererService extends Service
      * @param string|null $referer the page that showed or linked the file (http(s); the fragment is dropped); the renderer
      *      sends it as Referer under Chrome's default policy strict-origin-when-cross-origin (the origin only for another
      *      host, none from https to http), never cookies
+     * @param int|null $maxBytes the cap of the whole file (default `AI.Browser.downloads.maxDownloadBytes`, the cap of a
+     *      click download), sent as `maxBytes`; the renderer caps it at its own `RENDER_FETCH_MAX_BYTES`. A file announced
+     *      over it, or a stream cut at it, is `TOO_LARGE`; this side never writes more than the cap either
      * @return BrowserFetchedFile
      */
-    public function fetchToFile(string $url, int $offset, string $targetPath, int $maxSeconds, int $idleSeconds, ?string $referer = null): BrowserFetchedFile
+    public function fetchToFile(string $url, int $offset, string $targetPath, int $maxSeconds, int $idleSeconds, ?string $referer = null, ?int $maxBytes = null): BrowserFetchedFile
     {
+        $maxBytes = max(1, $maxBytes ?? $this->getMaxDownloadBytes());
         $browserFetchedFile = new BrowserFetchedFile();
         $browserFetchedFile->url = $url;
         $browserFetchedFile->offset = $offset;
+        $browserFetchedFile->maxBytes = $maxBytes;
         $baseUrl = $this->getSessionBaseUrl() ?? $this->getBaseUrl();
         if ($baseUrl === null) {
             $browserFetchedFile->reason = BrowserFetchedFile::REASON_TRANSPORT_FAILED;
@@ -375,6 +381,10 @@ class BrowserRendererService extends Service
         }
         if (!$this->isPublicHttpUrl($url)) {
             $browserFetchedFile->reason = BrowserRendererContract::REASON_BLOCKED;
+            return $browserFetchedFile;
+        }
+        if ($offset > $maxBytes) {
+            $browserFetchedFile->reason = BrowserFetchedFile::REASON_TOO_LARGE;
             return $browserFetchedFile;
         }
         $fileHandle = fopen($targetPath, $offset > 0 ? 'ab' : 'wb');
@@ -394,13 +404,13 @@ class BrowserRendererService extends Service
                 $requestHeaders[] = $headerName . ': ' . $headerValue;
             }
         }
-        $requestBody = ['url' => $url, 'offset' => $offset];
+        $requestBody = ['url' => $url, 'offset' => $offset, 'maxBytes' => $maxBytes];
         if ($referer !== null && preg_match('~^https?://~i', $referer) === 1) {
             // never the fragment; the renderer sends it as Chrome would (the origin only for another host)
             $fragmentPosition = strpos($referer, '#');
             $requestBody['referer'] = mb_substr($fragmentPosition === false ? $referer : substr($referer, 0, $fragmentPosition), 0, 2048);
         }
-        $streamHeaderCollector = new BrowserFetchStreamWriter($fileHandle);
+        $streamHeaderCollector = new BrowserFetchStreamWriter($fileHandle, $maxBytes - $offset);
         curl_setopt_array($curlHandle, [
             CURLOPT_POST => true,
             CURLOPT_POSTFIELDS => json_encode($requestBody, JSON_UNESCAPED_SLASHES),
@@ -429,6 +439,14 @@ class BrowserRendererService extends Service
             $totalSize = $responseHeaders[strtolower(BrowserRendererContract::FETCH_HEADER_TOTAL_SIZE)] ?? null;
             $browserFetchedFile->totalSize = is_numeric($totalSize) ? (int)$totalSize : null;
             $receivedTo = $offset + $browserFetchedFile->bytesWritten;
+            $rendererMaxBytes = $responseHeaders[strtolower(BrowserRendererContract::FETCH_HEADER_MAX_BYTES)] ?? null;
+            $browserFetchedFile->maxBytes = is_numeric($rendererMaxBytes) && (int)$rendererMaxBytes > 0 ? min($maxBytes, (int)$rendererMaxBytes) : $maxBytes;
+            // over the cap: this side stopped the stream, or the renderer cut it at its cap (never a complete answer)
+            if ($streamHeaderCollector->isOverCap || (!$curlSucceeded && $receivedTo >= $browserFetchedFile->maxBytes)) {
+                $browserFetchedFile->reason = BrowserFetchedFile::REASON_TOO_LARGE;
+                $browserFetchedFile->isComplete = false;
+                return $browserFetchedFile;
+            }
             $browserFetchedFile->isComplete = $curlSucceeded && ($browserFetchedFile->totalSize === null || $receivedTo >= $browserFetchedFile->totalSize);
             if (!$browserFetchedFile->isComplete) {
                 $browserFetchedFile->interruption = $curlError !== '' ? $curlError : 'the stream ended before the announced size';
@@ -441,6 +459,13 @@ class BrowserRendererService extends Service
             $browserFetchedFile->reason = $decodedBody->data->reason;
             $browserFetchedFile->finalUrl = is_string($decodedBody->data->finalUrl ?? null) ? $decodedBody->data->finalUrl : null;
             $browserFetchedFile->statusCode = is_numeric($decodedBody->data->statusCode ?? null) ? (int)$decodedBody->data->statusCode : null;
+            if (is_int($decodedBody->data->maxBytes ?? null) && $decodedBody->data->maxBytes > 0) {
+                $browserFetchedFile->maxBytes = $decodedBody->data->maxBytes;
+            }
+            if (is_int($decodedBody->data->totalSize ?? null) && $decodedBody->data->totalSize >= 0) {
+                $browserFetchedFile->totalSize = $decodedBody->data->totalSize;
+            }
+            $browserFetchedFile->cause = BrowserFetchFailureCause::fromRendererData($decodedBody->data->cause ?? null);
             return $browserFetchedFile;
         }
         $browserFetchedFile->reason = BrowserFetchedFile::REASON_TRANSPORT_FAILED;

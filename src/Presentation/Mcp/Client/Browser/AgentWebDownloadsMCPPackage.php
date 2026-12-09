@@ -37,8 +37,9 @@ use DDD\Presentation\Mcp\Client\Browser\Dtos\WebSiteSaveRequestDto;
  * becomes a background job of the conversation (`browser.download`), the answer names the job and its progress, the
  * worker goes on and ddd-agents notifies the conversation once at the end (also when it stalls). Where ddd-agents
  * refuses the background job (a sub-agent, a synchronous drive, no stored conversation, too many jobs) the download
- * stays STOPPED and the answer says so (resumable). No robots or policy gate and no product limit: what the drive limits stands
- * as the reason at the file. Two rules stay: only public http(s) addresses (PHP and the renderer, every hop), and an
+ * stays STOPPED and the answer says so (resumable). No robots or policy gate; one file is capped at
+ * `AI.Browser.downloads.maxDownloadBytes` (TOO_LARGE, as a click download), otherwise what the drive limits stands as
+ * the reason at the file. Two rules stay: only public http(s) addresses (PHP and the renderer, every hop), and an
  * address the model wrote without an origin asks the operator first. Offered with the renderer's `pageCapture` and a
  * file sink.
  */
@@ -192,8 +193,8 @@ class AgentWebDownloadsMCPPackage extends AgentWebSavesMCPPackage
     }
 
     /**
-     * Save files by their address (a PDF, a video, an archive, a data file) into the own drive, any size: streamed,
-     * continued after an interruption. The type is read from the bytes; nothing is run. `ref`: the file a link of the
+     * Save files by their address (a PDF, a video, an archive, a data file) into the own drive, each up to the download
+     * cap (a larger one is refused TOO_LARGE before it is fetched whole): streamed, continued after an interruption. The type is read from the bytes; nothing is run. `ref`: the file a link of the
      * browser session's newest snapshot points to (`e12`; runs like following the link). Default folder
      * <web root>/<domain>/files; `folder` puts them into a folder of the own drive the operator named.
      *
@@ -207,7 +208,7 @@ class AgentWebDownloadsMCPPackage extends AgentWebSavesMCPPackage
     #[MCPToolFetchesModelChosenUrl('url', 'urls')]
     #[MCPToolRefreshesState('a download reads the files as they are now')]
     #[MCPToolExecutionTimeout(120, 'the detach window of the job (30 s); a larger file goes on in the worker')]
-    #[MCPToolSummary('Save files by address (PDF, video, archive, any size) into the own drive; default <web root>/<domain>/files, or a named folder.')]
+    #[MCPToolSummary('Save files by address (PDF, video, archive; up to the download cap) into the own drive; default <web root>/<domain>/files, or a named folder.')]
     public function saveWebFile(
         WebFileSaveRequestDto $requestDto,
         BrowserAgentSessionsService $browserAgentSessionsService,

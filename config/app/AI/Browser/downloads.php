@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 /**
  * Browser module: download jobs (pages, sites and files into the own drive of the agent space). Technical settings
- * only: there is no limit on pages, files, bytes or days. What the drive limits (its quota, its largest file) stands as
- * the reason at the file; the job goes on.
+ * only: there is no limit on pages, files or days; one file is capped at `maxDownloadBytes` (below). What the drive
+ * limits (its quota, its largest file) stands as the reason at the file; the job goes on.
  *
  * A config file replaces the module's default file as a whole: keep every key.
  *
@@ -40,6 +40,8 @@ return [
     // Off: the click's answer names the refused download (CLICK_DOWNLOADS_OFF). The renderer checks the final address
     // like every request; the file is stored, never opened (renderer feature `clickDownloads`)
     'acceptClickDownloads' => false,
-    // bytes one click download may have (sent when a session opens; the renderer caps it at its own limit, 50 MiB)
+    // bytes one downloaded file may have: a click download (sent when a session opens) and every file a download job
+    // streams (`maxBytes` of `POST /browser/fetch`). The renderer caps both at its own limits (RENDER_DOWNLOAD_MAX_BYTES,
+    // RENDER_FETCH_MAX_BYTES, 50 MiB each): a larger value needs those raised too. A file over it is TOO_LARGE
     'maxDownloadBytes' => 52428800,
 ];
