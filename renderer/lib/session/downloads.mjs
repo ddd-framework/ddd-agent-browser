@@ -86,18 +86,41 @@ export const looksLikeFileUrl = url => {
 };
 
 /**
+ * The types a frame loads as part of a page, never as the file of a download: pictures (a tracking pixel), plain text,
+ * scripts, styles, JSON and XML. An ad-laden waiting page loads such frames while the real download is still to come.
+ */
+export const FRAME_PAGE_PART_TYPE_PATTERN = /^(image\/|text\/(plain|css|javascript|xml)$|application\/(json|javascript|x-javascript|ecmascript|xml)$|[a-z0-9.+-]+\/[a-z0-9.+-]*\+(json|xml)$)/;
+
+/**
  * Whether the response of a navigation (main frame or a frame) is a file and no page: `Content-Disposition:
  * attachment`, or a successful answer whose type is no HTML (a PDF Chrome shows in its viewer instead of downloading).
+ * In a frame other than the main frame a type of FRAME_PAGE_PART_TYPE_PATTERN (a picture, text, a script, JSON, XML)
+ * counts only as an attachment.
  *
- * @param {{status: number, contentType?: string|null, disposition?: string|null}} response
+ * @param {{status: number, contentType?: string|null, disposition?: string|null, mainFrame?: boolean}} response
  * @returns {boolean}
  */
-export const isFileResponse = ({ status, contentType, disposition }) => {
+export const isFileResponse = ({ status, contentType, disposition, mainFrame = true }) => {
   if (!(status >= 200 && status < 300)) return false;
   if (isAttachmentResponse({ disposition })) return true;
   const type = String(contentType ?? '').split(';')[0].trim().toLowerCase();
-  return type !== '' && type !== 'text/html' && type !== 'application/xhtml+xml';
+  if (type === '' || type === 'text/html' || type === 'application/xhtml+xml') return false;
+  return mainFrame !== false || !FRAME_PAGE_PART_TYPE_PATTERN.test(type);
 };
+
+/** What the fetch of a navigation's file leaves of the act deadline for the snapshot and the answer */
+export const NAVIGATED_FILE_RESERVE_MS = 5000;
+
+/**
+ * How long the guarded fetch of a navigation's file may take: DOWNLOAD_WAIT_MS, capped by what is left of the act
+ * deadline less the reserve for the answer (a fetch that outlives the deadline loses the whole answer to a TIMEOUT).
+ * At least 1 s; a fetch that cannot finish in it ends as TIMEOUT, fail closed.
+ *
+ * @param {{actionStartedAt: number, actionDeadlineMs: number, now: number, downloadWaitMs?: number, reserveMs?: number}} input
+ * @returns {number}
+ */
+export const navigatedFileFetchTimeoutMs = ({ actionStartedAt, actionDeadlineMs, now, downloadWaitMs = DOWNLOAD_WAIT_MS, reserveMs = NAVIGATED_FILE_RESERVE_MS }) =>
+  Math.max(1000, Math.min(downloadWaitMs, actionStartedAt + actionDeadlineMs - reserveMs - now));
 
 /** Whether a response asks to be saved (`Content-Disposition: attachment`) */
 export const isAttachmentResponse = ({ disposition }) => /^\s*attachment\b/i.test(String(disposition ?? ''));

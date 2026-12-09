@@ -16,7 +16,7 @@ import { inspectElement } from '../analysis/inspect.mjs';
 import { exportAssets } from '../analysis/assets.mjs';
 import { capturePage, loadLazyContent } from '../analysis/capture.mjs';
 import { CaptureStore, CAPTURE_STORE_BYTES } from './capture-store.mjs';
-import { CLICK_DOWNLOAD_POLL_MS, CLICK_DOWNLOAD_WAIT_MS, DOWNLOAD_WAIT_MS, clickDownloadWaitMs, isAttachmentResponse, isFileResponse, looksLikeFileUrl, takeDownload, takeNavigatedFile } from './downloads.mjs';
+import { CLICK_DOWNLOAD_POLL_MS, CLICK_DOWNLOAD_WAIT_MS, clickDownloadWaitMs, isAttachmentResponse, isFileResponse, looksLikeFileUrl, navigatedFileFetchTimeoutMs, takeDownload, takeNavigatedFile } from './downloads.mjs';
 import { findNewOverlay, readCoveringLayer } from './overlay.mjs';
 import { snapshotPage } from '../analysis/page-snapshot.mjs';
 import { AssetRegistry, assetKeyOf, buildAssetList, collectAssetsInPage, pageAssetList } from '../analysis/asset-list.mjs';
@@ -362,7 +362,8 @@ export class BrowserSession {
           url: fileResponse.url, disposition: fileResponse.disposition, accept: Boolean(this.options.acceptClickDownloads),
           maxDownloadBytes: this.maxDownloadBytes, sessionMaxBytes: SETTINGS.downloadSessionBytes, sessionUsedBytes: () => this.downloadBytes,
           store: this.captureStore,
-          fetchFile: (url, maxBytes) => guardedFetch(url, { headers: { 'User-Agent': userAgent, 'Referer': fileResponse.referer ?? '' }, maxBytes, timeoutMs: DOWNLOAD_WAIT_MS }),
+          fetchFile: (url, maxBytes) => guardedFetch(url, { headers: { 'User-Agent': userAgent, 'Referer': fileResponse.referer ?? '' }, maxBytes,
+            timeoutMs: navigatedFileFetchTimeoutMs({ actionStartedAt: this.actionStartedAt, actionDeadlineMs: SETTINGS.actionDeadlinesMs.act, now: Date.now() }) }),
         });
         this.downloadsDuringAction?.push(this.recordDownload(owner, taking, fileResponse.url));
         return { state: 'fileResponse', waitedMs: Date.now() - startedAt };

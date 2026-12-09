@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { CaptureStore } from '../lib/session/capture-store.mjs';
-import { clickDownloadWaitMs, fileNameOfResponse, isAttachmentResponse, isFileResponse, looksLikeFileUrl, prepareDownloadsDirectory, takeDownload, takeNavigatedFile } from '../lib/session/downloads.mjs';
+import { clickDownloadWaitMs, fileNameOfResponse, isAttachmentResponse, isFileResponse, looksLikeFileUrl, navigatedFileFetchTimeoutMs, prepareDownloadsDirectory, takeDownload, takeNavigatedFile } from '../lib/session/downloads.mjs';
 import { validateSessionRequest } from '../lib/session/requests.mjs';
 
 const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
@@ -189,4 +189,22 @@ test('act requests: expectDownload only with a click', () => {
   assert.equal(validateSessionRequest('act', { sessionKey: SESSION_KEY, action: 'click', ref: 'e3', expectDownload: true }).expectDownload, true);
   assert.equal(validateSessionRequest('act', { sessionKey: SESSION_KEY, action: 'click', ref: 'e3' }).expectDownload, false);
   assert.throws(() => validateSessionRequest('act', { sessionKey: SESSION_KEY, action: 'press', key: 'Enter', expectDownload: true }), /expectDownload only goes with a click/);
+});
+
+test('file responses in a frame: a picture, text, a script, JSON or XML is a part of the page, not the download', () => {
+  assert.equal(isFileResponse({ status: 200, contentType: 'image/gif', mainFrame: false }), false, 'a tracking pixel in a frame');
+  assert.equal(isFileResponse({ status: 200, contentType: 'text/plain; charset=utf-8', mainFrame: false }), false);
+  assert.equal(isFileResponse({ status: 200, contentType: 'application/json', mainFrame: false }), false);
+  assert.equal(isFileResponse({ status: 200, contentType: 'image/svg+xml', mainFrame: false }), false);
+  assert.equal(isFileResponse({ status: 200, contentType: 'application/ld+json', mainFrame: false }), false);
+  assert.equal(isFileResponse({ status: 200, contentType: 'application/pdf', mainFrame: false }), true, 'a PDF in a frame is the file');
+  assert.equal(isFileResponse({ status: 200, contentType: 'application/zip', mainFrame: false }), true);
+  assert.equal(isFileResponse({ status: 200, contentType: 'image/png', disposition: 'attachment; filename="a.png"', mainFrame: false }), true, 'an attachment always');
+  assert.equal(isFileResponse({ status: 200, contentType: 'image/png', mainFrame: true }), true, 'the main frame: any non-HTML answer');
+});
+
+test('the fetch of a navigation\'s file ends before the act deadline', () => {
+  assert.equal(navigatedFileFetchTimeoutMs({ actionStartedAt: 0, actionDeadlineMs: 45_000, now: 5000, downloadWaitMs: 30_000 }), 30_000);
+  assert.equal(navigatedFileFetchTimeoutMs({ actionStartedAt: 0, actionDeadlineMs: 45_000, now: 25_000, downloadWaitMs: 30_000 }), 15_000);
+  assert.equal(navigatedFileFetchTimeoutMs({ actionStartedAt: 0, actionDeadlineMs: 45_000, now: 44_000, downloadWaitMs: 30_000 }), 1000);
 });

@@ -100,7 +100,9 @@ A click with `download: true` sends `BrowserSessionRequest::$expectDownload` (re
 up to `RENDER_CLICK_DOWNLOAD_WAIT_MS` (15 s, capped by the act deadline) for a download that starts late — a waiting
 page ("Downloading…, please wait", often in an iframe) whose script starts it seconds later, from a frame or a popup —
 and takes a file the click's navigation answered (attachment, or no HTML: a PDF Chrome shows in its viewer, since it
-runs headed) as the download, by the guarded fetch (no cookies) under the same caps
+runs headed) as the download, by the guarded fetch (no cookies, ending before the act deadline) under the same caps; in a frame
+other than the main frame a picture, text, a script, JSON or XML counts only as an attachment (an ad frame's pixel is no
+download)
 (renderer/README.md › Click downloads › A click that should download). The answer's
 `BrowserSessionAnswer::$clickDownloadWait` (`BrowserClickDownloadWait`: `state` download / fileResponse / none,
 `waitedMs`, `waitingPage`, `fileUrl`): with `BrowserClickDownloadWait::startedNoDownload()` and no overlay, the line is

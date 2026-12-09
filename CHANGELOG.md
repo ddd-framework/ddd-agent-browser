@@ -19,7 +19,10 @@ the renderer image of this release; an older renderer ignores `expectDownload` a
   network buffer holds the viewer's document, not the file), under the download caps, fail closed
   (`via: "navigation"`). No Chrome preference
   (`plugins.always_open_pdf_externally`): it needs a persistent profile per session and would turn every PDF a session
-  only reads into a download.
+  only reads into a download. In a frame other than the main frame a picture, plain text, a script, a style, JSON or
+  XML counts only as an attachment (an ad frame's tracking pixel ended the wait as a bogus download), and the fetch
+  ends before the `act` deadline (at most `RENDER_DOWNLOAD_WAIT_MS`, never past the deadline less 5 s; `TIMEOUT`
+  instead of an `act` answer lost to the deadline).
 - feat: when nothing came within the wait, the answer says "No download started yet: the page shows a waiting page;
   the download may start later." and, when the page names the file (an address of the click's navigations, a meta
   refresh or a file link in the frames it loaded), "The file's address appears to be <address> — save it with

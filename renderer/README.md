@@ -376,9 +376,12 @@ the rest of the answer), polling every 250 ms, for either
 - a download event: from the tab, any of its frames or a popup it opened (taken as above), or
 - a navigation of the click (main frame or a frame, every tab) whose response is a file and no page:
   `Content-Disposition: attachment` (taken only when the browser did not download it itself within 2 s) or a
-  successful answer whose type is no HTML (a PDF the viewer shows). That file becomes the download by the guarded
+  successful answer whose type is no HTML (a PDF the viewer shows); in a frame other than the main frame a picture,
+  plain text, a script, a style, JSON or XML counts only as an attachment (an ad frame's tracking pixel is no
+  download). That file becomes the download by the guarded
   fetch (the address guard on every hop, at most 5 redirects, no cookies; not from the tab's network buffer, which
-  holds the viewer's own document for a PDF) under the same caps (`maxDownloadBytes`, what the session may still
+  holds the viewer's own document for a PDF; at most `RENDER_DOWNLOAD_WAIT_MS` and never past the `act` deadline less
+  5 s, else `TIMEOUT`) under the same caps (`maxDownloadBytes`, what the session may still
   download, the capture store), fail closed; refused with `CLICK_DOWNLOADS_OFF` when the session has click downloads
   off, `FAILED` when the site answers the fetch with an error (a file only a signed-in browser gets). The stored
   entry carries `via: "navigation"`.
