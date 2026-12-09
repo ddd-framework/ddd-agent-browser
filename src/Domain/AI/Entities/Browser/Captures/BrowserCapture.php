@@ -22,4 +22,7 @@ class BrowserCapture extends ValueObject
 
     /** @var int|null Bytes the renderer holds for this capture */
     public ?int $heldBytes = null;
+
+    /** @var int|null `pageSnapshot`: the bytes the snapshot could store (what did not fit is skipped `cap`) */
+    public ?int $capBytes = null;
 }

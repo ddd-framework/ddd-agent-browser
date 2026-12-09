@@ -254,7 +254,8 @@ class BrowserDownloadBackgroundJobsService extends Service
         $host = (string)(parse_url((string)$browserDownload->startUrl, PHP_URL_HOST) ?? '');
         $kindName = match ($browserDownload->kind) {
             BrowserDownload::KIND_SITE => 'site',
-            BrowserDownload::KIND_FILES => 'file',
+            BrowserDownload::KIND_FILES, BrowserDownload::KIND_ASSETS => 'file',
+            BrowserDownload::KIND_SNAPSHOT => 'page snapshot',
             default => 'page',
         };
         return mb_substr($kindName . ' download ' . $browserDownload->getPublicKey() . ($host !== '' ? ' of ' . $host : ''), 0, 255);

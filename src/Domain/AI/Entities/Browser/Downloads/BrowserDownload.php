@@ -43,6 +43,13 @@ class BrowserDownload extends Entity
     public const string KIND_PAGE = 'PAGE';
     public const string KIND_SITE = 'SITE';
     public const string KIND_FILES = 'FILES';
+    /** The whole rendered page of the session as one folder (`browserSavePageSnapshot`): the renderer's files and manifest */
+    public const string KIND_SNAPSHOT = 'SNAPSHOT';
+    /** Single files the session's renderer holds: saved assets, logo candidates or files, click downloads */
+    public const string KIND_ASSETS = 'ASSETS';
+
+    /** @var string[] The kinds whose files the renderer holds already: stored as named, never deduplicated, no PHP manifest */
+    public const array HELD_FILE_KINDS = [self::KIND_SNAPSHOT, self::KIND_ASSETS];
 
     /** Queued or running (a worker run or the tool call itself) */
     public const string STATE_RUNNING = 'RUNNING';
@@ -67,7 +74,7 @@ class BrowserDownload extends Entity
 
     #[NotNull]
     #[Length(max: 8)]
-    #[Choice(choices: [self::KIND_PAGE, self::KIND_SITE, self::KIND_FILES])]
+    #[Choice(choices: [self::KIND_PAGE, self::KIND_SITE, self::KIND_FILES, self::KIND_SNAPSHOT, self::KIND_ASSETS])]
     #[DatabaseIndex(indexType: DatabaseIndex::TYPE_NONE)]
     public ?string $kind = self::KIND_PAGE;
 
@@ -163,6 +170,12 @@ class BrowserDownload extends Entity
     public function isRunning(): bool
     {
         return $this->state === self::STATE_RUNNING;
+    }
+
+    /** Whether the job stores files the session's renderer holds already ({@see self::HELD_FILE_KINDS}) */
+    public function isOfHeldFiles(): bool
+    {
+        return in_array($this->kind, self::HELD_FILE_KINDS, true);
     }
 
     public function isFinished(): bool

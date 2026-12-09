@@ -14,6 +14,21 @@ class InMemoryBrowserSessionsService extends BrowserSessionsService
     /** @var string[] Recorded log entries as `TYPE url` */
     public array $recordedEvents = [];
 
+    /** @var BrowserSession|null The open session of every conversation (null: none is open) */
+    public ?BrowserSession $openSession = null;
+
+    public function findOpenSessionOfConversation(int $conversationId): ?BrowserSession
+    {
+        return $this->openSession;
+    }
+
+    public function findOrStartSessionOfConversation(int $conversationId, ?int $agentSpaceId, ?int $accountId): BrowserSession
+    {
+        $this->openSession ??= BrowserSession::newInstance();
+        $this->openSession->conversationId = $conversationId;
+        return $this->openSession;
+    }
+
     public function applyAnswerToSession(BrowserSession $browserSession, BrowserSessionAnswer $browserSessionAnswer): BrowserSession
     {
         if ($browserSessionAnswer->sessionKey !== null) {

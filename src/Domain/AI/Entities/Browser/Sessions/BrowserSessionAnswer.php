@@ -22,6 +22,13 @@ use DDD\Domain\AI\Entities\Browser\Captures\BrowserCaptureSkippedFiles;
 use DDD\Domain\AI\Entities\Browser\Renderer\BrowserRendererContract;
 use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserAssetFile;
 use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserAssetFiles;
+use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserClickDownload;
+use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserClickDownloads;
+use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserLogoCandidate;
+use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserLogoCandidates;
+use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserPageAsset;
+use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserPageAssets;
+use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserSessionLimits;
 use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserSubmission;
 use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserSubmissionField;
 use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserSubmissionFields;
@@ -143,6 +150,24 @@ class BrowserSessionAnswer extends ValueObject
     /** @var string[] `files`: asked files the renderer does not hold */
     public array $missingFileIds = [];
 
+    /** @var BrowserSessionLimits|null `open` and a `navigate` that opened: the session's limits */
+    public ?BrowserSessionLimits $sessionLimits = null;
+
+    /** @var BrowserClickDownloads|null `act` and `navigate`: the downloads the action started, stored or refused */
+    public ?BrowserClickDownloads $clickDownloads = null;
+
+    /** @var BrowserPageAssets|null `assets`: one page of the asset list */
+    public ?BrowserPageAssets $pageAssets = null;
+
+    /** @var BrowserLogoCandidates|null `logo`: the candidates of the ranking, best first */
+    public ?BrowserLogoCandidates $logoCandidates = null;
+
+    /** @var string|null `logo`: `clear`, `unsure` or `none` */
+    public ?string $logoDecision = null;
+
+    /** @var BrowserLogoCandidate|null `logo` with `candidate`: that candidate as listed (compare its key) */
+    public ?BrowserLogoCandidate $chosenLogoCandidate = null;
+
     public function isRendererFault(): bool
     {
         return $this->httpStatusCode !== 200;
@@ -240,6 +265,17 @@ class BrowserSessionAnswer extends ValueObject
             $this->missingFileIds = static::readStringList($data, 'missing');
             return;
         }
+        $this->sessionLimits = BrowserSessionLimits::fromRendererData($data->limits ?? null);
+        $this->clickDownloads = static::readClickDownloads($data);
+        if ($this->action === BrowserRendererContract::SESSION_ACTION_ASSETS) {
+            $this->pageAssets = static::readPageAssets($data);
+            return;
+        }
+        if ($this->action === BrowserRendererContract::SESSION_ACTION_LOGO) {
+            $this->logoCandidates = BrowserLogoCandidates::fromRendererData($data->candidates ?? null);
+            $this->logoDecision = static::readString($data, 'decision');
+            $this->chosenLogoCandidate = is_object($data->chosen ?? null) ? BrowserLogoCandidate::fromRendererData($data->chosen) : null;
+        }
         $this->skippedFiles = static::readSkippedFiles($data);
         $this->analysisNote = static::readString($data, 'note');
         if (static::readString($data, 'captureId') !== null) {
@@ -264,9 +300,16 @@ class BrowserSessionAnswer extends ValueObject
             }
             $browserCaptureSkippedFile = new BrowserCaptureSkippedFile();
             $browserCaptureSkippedFile->role = static::readString($skippedData, 'role') ?? static::readString($skippedData, 'kind');
-            $browserCaptureSkippedFile->name = static::readString($skippedData, 'name');
+            $browserCaptureSkippedFile->path = static::readString($skippedData, 'path');
+            $browserCaptureSkippedFile->name = static::readString($skippedData, 'name') ?? $browserCaptureSkippedFile->path;
             $browserCaptureSkippedFile->sourceUrl = static::readString($skippedData, 'sourceUrl');
             $browserCaptureSkippedFile->reason = static::readString($skippedData, 'reason');
+            $browserCaptureSkippedFile->assetId = static::readString($skippedData, 'assetId') ?? static::readString($skippedData, 'ref');
+            $browserCaptureSkippedFile->size = static::readInteger($skippedData, 'size');
+            $browserCaptureSkippedFile->message = static::readString($skippedData, 'message');
+            if (is_array($skippedData->candidates ?? null)) {
+                $browserCaptureSkippedFile->logoCandidates = BrowserLogoCandidates::fromRendererData($skippedData->candidates);
+            }
             $browserCaptureSkippedFiles->add($browserCaptureSkippedFile);
         }
         return $browserCaptureSkippedFiles;
@@ -277,6 +320,7 @@ class BrowserSessionAnswer extends ValueObject
         $browserCapture = new BrowserCapture();
         $browserCapture->captureId = static::readString($data, 'captureId');
         $browserCapture->heldBytes = static::readInteger($data, 'heldBytes');
+        $browserCapture->capBytes = static::readInteger($data, 'capBytes');
         $browserCapture->skippedFiles = $browserCaptureSkippedFiles;
         $pageData = is_object($data->page ?? null) ? $data->page : new \stdClass();
         $browserCapturePage = new BrowserCapturePage();
@@ -332,7 +376,12 @@ class BrowserSessionAnswer extends ValueObject
             $browserCaptureFile = new BrowserCaptureFile();
             $browserCaptureFile->fileId = static::readString($fileData, 'fileId');
             $browserCaptureFile->role = static::readString($fileData, 'role');
-            $browserCaptureFile->name = static::readString($fileData, 'name');
+            $browserCaptureFile->path = static::readString($fileData, 'path');
+            $browserCaptureFile->name = static::readString($fileData, 'name') ?? $browserCaptureFile->path;
+            $browserCaptureFile->assetId = static::readString($fileData, 'assetId');
+            $browserCaptureFile->form = static::readString($fileData, 'form');
+            $browserCaptureFile->status = static::readInteger($fileData, 'status');
+            $browserCaptureFile->isPreview = (bool)($fileData->preview ?? false);
             $browserCaptureFile->mimeType = static::readString($fileData, 'mimeType');
             $browserCaptureFile->sourceUrl = static::readString($fileData, 'sourceUrl');
             $browserCaptureFile->size = static::readInteger($fileData, 'size');
@@ -420,6 +469,68 @@ class BrowserSessionAnswer extends ValueObject
             $browserSubmissions->add($browserSubmission);
         }
         return $browserSubmissions;
+    }
+
+    protected static function readClickDownloads(object $data): ?BrowserClickDownloads
+    {
+        if (!is_array($data->downloads ?? null)) {
+            return null;
+        }
+        $browserClickDownloads = new BrowserClickDownloads();
+        foreach ($data->downloads as $downloadData) {
+            if (!is_object($downloadData)) {
+                continue;
+            }
+            $browserClickDownload = new BrowserClickDownload();
+            $browserClickDownload->tab = static::readString($downloadData, 'tab');
+            $browserClickDownload->state = static::readString($downloadData, 'state');
+            $browserClickDownload->captureId = static::readString($downloadData, 'captureId');
+            $browserClickDownload->fileId = static::readString($downloadData, 'fileId');
+            $browserClickDownload->name = static::readString($downloadData, 'name');
+            $browserClickDownload->size = static::readInteger($downloadData, 'size');
+            $browserClickDownload->sha256 = static::readString($downloadData, 'sha256');
+            $browserClickDownload->url = static::readString($downloadData, 'url');
+            $browserClickDownload->suggestedFilename = static::readString($downloadData, 'suggestedFilename');
+            $browserClickDownload->reason = static::readString($downloadData, 'reason');
+            $browserClickDownload->message = static::readString($downloadData, 'message');
+            $browserClickDownloads->add($browserClickDownload);
+        }
+        return $browserClickDownloads;
+    }
+
+    protected static function readPageAssets(object $data): BrowserPageAssets
+    {
+        $browserPageAssets = new BrowserPageAssets();
+        $browserPageAssets->total = static::readInteger($data, 'total');
+        $browserPageAssets->nextCursor = static::readInteger($data, 'nextCursor');
+        foreach (is_object($data->counts ?? null) ? get_object_vars($data->counts) : [] as $kind => $count) {
+            if (is_numeric($count)) {
+                $browserPageAssets->countsByKind[(string)$kind] = (int)$count;
+            }
+        }
+        foreach (is_array($data->assets ?? null) ? $data->assets : [] as $assetData) {
+            if (!is_object($assetData) || static::readString($assetData, 'id') === null) {
+                continue;
+            }
+            $browserPageAsset = new BrowserPageAsset();
+            $browserPageAsset->id = static::readString($assetData, 'id');
+            $browserPageAsset->kind = static::readString($assetData, 'kind');
+            $browserPageAsset->region = static::readString($assetData, 'region');
+            $browserPageAsset->url = static::readString($assetData, 'url');
+            $browserPageAsset->mimeType = static::readString($assetData, 'mime');
+            $browserPageAsset->size = static::readInteger($assetData, 'size');
+            $browserPageAsset->status = static::readInteger($assetData, 'status');
+            $browserPageAsset->width = static::readInteger($assetData, 'width');
+            $browserPageAsset->height = static::readInteger($assetData, 'height');
+            $browserPageAsset->naturalWidth = static::readInteger($assetData, 'naturalWidth');
+            $browserPageAsset->naturalHeight = static::readInteger($assetData, 'naturalHeight');
+            $browserPageAsset->alt = is_string($assetData->alt ?? null) ? $assetData->alt : null;
+            $browserPageAsset->ref = static::readString($assetData, 'ref');
+            $browserPageAsset->isBuffered = (bool)($assetData->buffered ?? false);
+            $browserPageAsset->largestUrl = static::readString($assetData, 'largestUrl');
+            $browserPageAssets->add($browserPageAsset);
+        }
+        return $browserPageAssets;
     }
 
     protected static function readTabs(object $data): ?BrowserTabs

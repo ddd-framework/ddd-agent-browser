@@ -11,6 +11,7 @@ use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadFiles;
 use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadPage;
 use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadSavedPage;
 use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadSavedPages;
+use DDD\Domain\AI\Entities\Browser\Renderer\BrowserRendererContract;
 use DDD\Domain\AI\Entities\Conversations\BackgroundJobs\AgentBackgroundJob;
 use DDD\Domain\AI\Entities\MCPPackages\ToolResultUntrustedSegments;
 use DDD\Domain\AI\Services\Browser\Agents\BackgroundJobs\BrowserDownloadBackgroundJobsService;
@@ -48,6 +49,18 @@ class BrowserDownloadAnswersService extends Service
      *      address misses (a page under /de-de/funktionen is saved in pages/de-de-funktionen/)
      */
     public const string EXACT_PATHS_SENTENCE = 'Use the folder and file paths exactly as this result names them: a page folder is a slug of the whole address path (for /de-de/funktionen it is pages/de-de-funktionen/), so a path built from the address is not found. getWebDownload with the download names them again.';
+
+    /** @var int The stored files a snapshot answer names one by one (manifest.json lists them all) */
+    public const int LISTED_SNAPSHOT_FILES = 15;
+
+    /** @var string The start of the reason of a file the renderer left out (the renderer's reason follows) */
+    public const string LEFT_OUT_PREFIX = 'left out by the renderer: ';
+
+    /** @var string Guidance beside a result whose logo the renderer left out because no candidate is clearly ahead */
+    public const string LOGO_UNSURE_GUIDANCE = 'The logo was not saved: no candidate is clearly ahead (the candidates are in the result). Call browserFindLogo: it lists the candidates and shows the operator a contact sheet; then save the chosen one with browserFindLogo and its candidate number. Never repeat the same save.';
+
+    /** @var string Guidance beside a result that holds pictures: look before naming one the logo, and how the operator sees one */
+    public const string LOOK_BEFORE_NAMING_GUIDANCE = 'Before you call a picture the logo, look at it with viewImages. viewImages shows it to you only, never to the operator: to show the operator a picture, use showImages (or the gallery a tool writes).';
 
     /** @var int The failure lines one answer names */
     public const int LISTED_FAILURES = 12;
@@ -103,7 +116,7 @@ class BrowserDownloadAnswersService extends Service
         if (!$browserDownload->isFinished()) {
             return $this->buildProgressAnswer($browserDownload, $agentBackgroundJob);
         }
-        $lines = [];
+        $lines = [$this->buildFinishedLine($browserDownload)];
         $browserDownloadFilesService = $this->getBrowserDownloadFilesService();
         foreach ($this->getBrowserDownloadPagesService()->findPagesOfDownload((int)$browserDownload->id, 20)->getElements() as $browserDownloadPage) {
             $lines[] = $this->buildPageLines($browserDownloadPage, $browserDownloadFilesService->findFiles((int)$browserDownload->id, (int)$browserDownloadPage->id));
@@ -142,7 +155,7 @@ class BrowserDownloadAnswersService extends Service
         if (!$browserDownload->isFinished()) {
             return $this->buildProgressAnswer($browserDownload, $agentBackgroundJob);
         }
-        $lines = [static::SAVED_FILES_HEADING];
+        $lines = [$this->buildFinishedLine($browserDownload), static::SAVED_FILES_HEADING];
         foreach ($this->getBrowserDownloadFilesService()->findFiles((int)$browserDownload->id, null, 40)->getElements() as $browserDownloadFile) {
             $lines[] = $this->buildFileLine($browserDownloadFile);
         }
@@ -151,6 +164,89 @@ class BrowserDownloadAnswersService extends Service
             $lines[] = $scanPendingLine;
         }
         return $this->capAnswer(implode("\n", $lines));
+    }
+
+    /**
+     * The first line of the answer of a finished job: its id and outcome (`Download dl-42: done.`), so the model can
+     * name the job to getWebDownload and the operator.
+     */
+    public function buildFinishedLine(BrowserDownload $browserDownload): string
+    {
+        return 'Download ' . $browserDownload->getPublicKey() . ': ' . strtolower((string)$browserDownload->state) . '.'
+            . ($browserDownload->state === BrowserDownload::STATE_FAILED && $browserDownload->reason !== null
+                ? ' ' . BrowserDownloadBackgroundJobsService::buildFactualReason($browserDownload->reason)
+                : '');
+    }
+
+    /**
+     * The answer of a job of held files (a page snapshot, saved assets, logo files, a click download): its id and
+     * outcome, the folder, each stored file with its drive reference (and the pixel size of a picture), what the renderer
+     * left out with its reason (`cap`: the snapshot's byte cap); the progress while it runs.
+     * @param AgentBackgroundJob|string|null $agentBackgroundJob see {@see buildPagesAnswer()}
+     */
+    public function buildHeldFilesAnswer(BrowserDownload $browserDownload, AgentBackgroundJob|string|null $agentBackgroundJob = null): string
+    {
+        if (!$browserDownload->isFinished()) {
+            return $this->buildProgressAnswer($browserDownload, $agentBackgroundJob);
+        }
+        $lines = [$this->buildFinishedLine($browserDownload)];
+        $storedLines = [];
+        $leftOutLines = [];
+        $leftOutCountsByReason = [];
+        $indexLine = null;
+        $manifestLine = null;
+        $browserDownloadFiles = $this->getBrowserDownloadFilesService()->findFiles((int)$browserDownload->id);
+        foreach ($browserDownloadFiles->getElements() as $browserDownloadFile) {
+            if (static::isRefusedFile($browserDownloadFile)) {
+                $leftOutReason = str_starts_with((string)$browserDownloadFile->reason, static::LEFT_OUT_PREFIX)
+                    ? strtok(substr((string)$browserDownloadFile->reason, strlen(static::LEFT_OUT_PREFIX)), ' ')
+                    : 'failed';
+                $leftOutCountsByReason[$leftOutReason] = ($leftOutCountsByReason[$leftOutReason] ?? 0) + 1;
+                $leftOutLines[] = $this->buildFileLine($browserDownloadFile);
+                continue;
+            }
+            if ($browserDownload->kind === BrowserDownload::KIND_SNAPSHOT && $browserDownloadFile->role === BrowserCaptureFile::ROLE_DOM) {
+                $indexLine = 'Page: ' . $this->buildStoredFileReferenceText($browserDownloadFile);
+            } elseif ($browserDownload->kind === BrowserDownload::KIND_SNAPSHOT && $browserDownloadFile->role === BrowserCaptureFile::ROLE_MANIFEST) {
+                $manifestLine = 'Manifest: ' . $this->buildStoredFileReferenceText($browserDownloadFile);
+            }
+            $storedLines[] = $this->buildFileLine($browserDownloadFile);
+        }
+        if ($browserDownload->kind === BrowserDownload::KIND_SNAPSHOT) {
+            $lines[] = 'Snapshot folder: ' . $browserDownload->folderPath . '/ (the rendered page as index.html with local links, screenshot, css/, img/, fonts/, js/, data/, svg/; every file in manifest.json)';
+            array_push($lines, ...array_values(array_filter([$indexLine, $manifestLine])));
+            $lines[] = 'Stored: ' . count($storedLines) . ' files, ' . BrowserDownloadReportsService::formatBytes((int)$browserDownload->bytesStored) . '.';
+        } else {
+            $lines[] = 'Folder: ' . $browserDownload->folderPath . '/';
+        }
+        if ($storedLines !== []) {
+            $lines[] = static::SAVED_FILES_HEADING;
+            array_push($lines, ...array_slice($storedLines, 0, $browserDownload->kind === BrowserDownload::KIND_SNAPSHOT ? static::LISTED_SNAPSHOT_FILES : 40));
+            if ($browserDownload->kind === BrowserDownload::KIND_SNAPSHOT && count($storedLines) > static::LISTED_SNAPSHOT_FILES) {
+                $lines[] = '… ' . (count($storedLines) - static::LISTED_SNAPSHOT_FILES) . ' more in manifest.json';
+            }
+        }
+        if ($leftOutLines !== []) {
+            $countTexts = [];
+            foreach ($leftOutCountsByReason as $leftOutReason => $leftOutCount) {
+                $countTexts[] = $leftOutCount . ' ' . $leftOutReason;
+            }
+            $lines[] = 'Not saved (' . implode(', ', $countTexts) . '; `cap`: over the byte cap of the snapshot, `notBuffered`: the page no longer held the bytes):';
+            array_push($lines, ...array_slice($leftOutLines, 0, static::LISTED_FAILURES));
+        }
+        $scanPendingLine = $this->buildScanPendingLine($browserDownload);
+        if ($scanPendingLine !== null) {
+            $lines[] = $scanPendingLine;
+        }
+        return $this->capAnswer(implode("\n", $lines));
+    }
+
+    /** The stored file as the answer names it: its drive reference and path (`drive/812 (web/example.com/logo.png)`), else the path */
+    public function buildStoredFileReferenceText(BrowserDownloadFile $browserDownloadFile): string
+    {
+        $driveReference = $browserDownloadFile->getDriveReference();
+        $drivePath = (string)$browserDownloadFile->drivePath;
+        return $driveReference !== null ? $driveReference . ($drivePath !== '' ? ' (' . $drivePath . ')' : '') : $drivePath;
     }
 
     /**
@@ -214,7 +310,7 @@ class BrowserDownloadAnswersService extends Service
     public function buildGuidanceLines(BrowserDownload $browserDownload, ?AgentBackgroundJob $agentBackgroundJob = null): array
     {
         $guidanceLines = [static::PATHS_SENTENCE];
-        if ($browserDownload->kind !== BrowserDownload::KIND_FILES) {
+        if (!in_array($browserDownload->kind, [BrowserDownload::KIND_FILES, BrowserDownload::KIND_ASSETS], true)) {
             $guidanceLines[] = static::EXACT_PATHS_SENTENCE;
             $guidanceLines[] = static::FOREIGN_NOTE;
         } else {
@@ -238,7 +334,39 @@ class BrowserDownloadAnswersService extends Service
         if ($browserDownload->id !== null && $this->countPendingScanFiles($browserDownload) > 0) {
             $guidanceLines[] = static::SCAN_PENDING_GUIDANCE;
         }
+        if ($browserDownload->id !== null && $this->hasUnsureLogo($browserDownload)) {
+            $guidanceLines[] = static::LOGO_UNSURE_GUIDANCE;
+        }
+        if ($browserDownload->kind !== BrowserDownload::KIND_FILES) {
+            $guidanceLines[] = static::LOOK_BEFORE_NAMING_GUIDANCE;
+        }
         return $guidanceLines;
+    }
+
+    /** The drive reference of a stored file of the job by its name (`logo-candidates.png`); null while it is not stored or the sink named none */
+    public function findStoredFileReference(BrowserDownload $browserDownload, string $fileName): ?string
+    {
+        foreach ($this->getBrowserDownloadFilesService()->findFiles((int)$browserDownload->id)->getElements() as $browserDownloadFile) {
+            if ($browserDownloadFile->name === $fileName && $browserDownloadFile->getDriveReference() !== null
+                && in_array($browserDownloadFile->state, [BrowserDownloadFile::STATE_STORED, BrowserDownloadFile::STATE_DUPLICATE], true)
+            ) {
+                return $browserDownloadFile->getDriveReference();
+            }
+        }
+        return null;
+    }
+
+    /** Whether the renderer left out a logo of the job because no candidate is clearly ahead (`UNSURE`) */
+    public function hasUnsureLogo(BrowserDownload $browserDownload): bool
+    {
+        foreach ($this->getBrowserDownloadFilesService()->findFiles((int)$browserDownload->id, null, 500)->getElements() as $browserDownloadFile) {
+            if ($browserDownloadFile->state === BrowserDownloadFile::STATE_FAILED
+                && str_starts_with((string)$browserDownloadFile->reason, static::LEFT_OUT_PREFIX . BrowserRendererContract::SKIP_REASON_UNSURE)
+            ) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -250,7 +378,7 @@ class BrowserDownloadAnswersService extends Service
      */
     public function buildSavedPageLines(BrowserDownload $browserDownload, ?BrowserDownloadSavedPages $browserDownloadSavedPages = null): array
     {
-        if ($browserDownload->kind === BrowserDownload::KIND_FILES || $browserDownload->id === null) {
+        if (in_array($browserDownload->kind, [BrowserDownload::KIND_FILES, BrowserDownload::KIND_ASSETS], true) || $browserDownload->id === null) {
             return [];
         }
         $lines = [];
@@ -280,7 +408,7 @@ class BrowserDownloadAnswersService extends Service
     public function findListedSavedPages(BrowserDownload $browserDownload): BrowserDownloadSavedPages
     {
         $browserDownloadSavedPages = new BrowserDownloadSavedPages();
-        if ($browserDownload->kind === BrowserDownload::KIND_FILES || $browserDownload->id === null) {
+        if (in_array($browserDownload->kind, [BrowserDownload::KIND_FILES, BrowserDownload::KIND_ASSETS], true) || $browserDownload->id === null) {
             return $browserDownloadSavedPages;
         }
         $browserDownloadPages = $this->getBrowserDownloadPagesService()->findPagesOfDownloadInStates(
@@ -514,7 +642,7 @@ class BrowserDownloadAnswersService extends Service
         if ($pictures !== []) {
             $lines[] = 'Largest pictures:';
             foreach (array_slice($pictures, 0, static::LISTED_PICTURES) as $browserDownloadFile) {
-                $lines[] = '- ' . $browserDownloadFile->drivePath
+                $lines[] = '- ' . $this->buildStoredFileReferenceText($browserDownloadFile)
                     . ($browserDownloadFile->width !== null && $browserDownloadFile->height !== null ? ' · ' . $browserDownloadFile->width . '×' . $browserDownloadFile->height : '')
                     . ' · alt: ' . ($browserDownloadFile->alt === null ? '(none)' : ($browserDownloadFile->alt === '' ? '(empty, decorative)' : ToolResultUntrustedSegments::wrapSingleLine(static::UNTRUSTED_SOURCE, $browserDownloadFile->alt)))
                     . ' · foreign, from ' . $browserDownloadFile->sourceUrl;
@@ -535,17 +663,21 @@ class BrowserDownloadAnswersService extends Service
 
     public function buildFileLine(BrowserDownloadFile $browserDownloadFile): string
     {
+        $storedText = $this->buildStoredFileReferenceText($browserDownloadFile);
         $stateText = match ($browserDownloadFile->state) {
-            BrowserDownloadFile::STATE_STORED => (string)$browserDownloadFile->drivePath,
-            BrowserDownloadFile::STATE_DUPLICATE => (string)$browserDownloadFile->drivePath . ' (same bytes as a file saved before)',
-            BrowserDownloadFile::STATE_SCAN_PENDING => (string)$browserDownloadFile->drivePath . ' (the malware scan is still running; the file stays locked until it is clean)',
-            BrowserDownloadFile::STATE_LOCKED => (string)$browserDownloadFile->drivePath . ' (stored, locked)',
+            BrowserDownloadFile::STATE_STORED => $storedText,
+            BrowserDownloadFile::STATE_DUPLICATE => $storedText . ' (same bytes as a file saved before)',
+            BrowserDownloadFile::STATE_SCAN_PENDING => $storedText . ' (the malware scan is still running; the file stays locked until it is clean)',
+            BrowserDownloadFile::STATE_LOCKED => $storedText . ' (stored, locked)',
             // the drive's reason names the cause (a find, or a file too large for the scan); without one it was a find
             BrowserDownloadFile::STATE_QUARANTINED => $browserDownloadFile->reason !== null ? 'quarantined' : 'quarantined: the malware scan found something; nobody can read the file',
             BrowserDownloadFile::STATE_FAILED => 'failed',
             default => strtolower((string)$browserDownloadFile->state),
         };
+        $isStoredPicture = $browserDownloadFile->isPicture() && $browserDownloadFile->width !== null && $browserDownloadFile->height !== null
+            && in_array($browserDownloadFile->state, [...BrowserDownloadFile::STORED_STATES, BrowserDownloadFile::STATE_DUPLICATE], true);
         return '- ' . ($browserDownloadFile->name ?? $browserDownloadFile->role ?? 'file') . ': ' . $stateText
+            . ($isStoredPicture ? ' · ' . $browserDownloadFile->width . '×' . $browserDownloadFile->height . ' px' : '')
             . ($browserDownloadFile->contentType !== null ? ' · ' . $browserDownloadFile->contentType : '')
             . ($browserDownloadFile->sizeBytes !== null ? ' · ' . BrowserDownloadReportsService::formatBytes((int)$browserDownloadFile->sizeBytes) : '')
             . ($browserDownloadFile->reason !== null ? ' · ' . $browserDownloadFile->reason : '')

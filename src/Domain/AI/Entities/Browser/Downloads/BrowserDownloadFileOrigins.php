@@ -14,4 +14,7 @@ class BrowserDownloadFileOrigins extends ValueObject
 
     /** @var string[] Every further URL of the same bytes */
     public array $otherSourceUrls = [];
+
+    /** @var string|null The stored file's reference in the drive (`drive/812`), when the sink named one */
+    public ?string $driveReference = null;
 }

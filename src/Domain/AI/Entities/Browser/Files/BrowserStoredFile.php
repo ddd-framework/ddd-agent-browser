@@ -31,6 +31,12 @@ class BrowserStoredFile extends ValueObject
     /** @var string|null The path in the workspace (or the host's own reference); null when refused */
     public ?string $path = null;
 
+    /**
+     * @var string|null The file's reference in the drive (`drive/812`), when the sink knows one: every answer names it
+     *      beside the path, and the agent's file tools (viewImages, showImages, copyFiles) take it as it is
+     */
+    public ?string $reference = null;
+
     public ?string $contentType = null;
 
     public ?int $sizeBytes = null;

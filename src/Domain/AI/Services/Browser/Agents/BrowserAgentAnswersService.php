@@ -118,7 +118,7 @@ class BrowserAgentAnswersService extends Service
             $lines[] = 'Title: ' . ToolResultUntrustedSegments::wrapSingleLine(static::UNTRUSTED_SOURCE, $browserSessionAnswer->title);
         }
         if ($browserSessionAnswer->snapshotText !== null) {
-            $lines[] = $this->wrapPageText($browserSessionAnswer->snapshotText);
+            $lines[] = $this->wrapPageText($this->expandFileLinks($browserSessionAnswer->snapshotText, $browserSessionAnswer->finalUrl));
         }
         $lines[] = 'Next: browserSnapshot (interactive) for links and fields with refs, (text) to read a region.';
         return implode("\n", $lines);
@@ -131,7 +131,7 @@ class BrowserAgentAnswersService extends Service
      */
     public function buildSnapshotText(BrowserSessionAnswer $browserSessionAnswer): string
     {
-        $lines = [($browserSessionAnswer->finalUrl !== null ? $browserSessionAnswer->finalUrl . "\n" : '') . $this->wrapPageText((string)$browserSessionAnswer->snapshotText)];
+        $lines = [($browserSessionAnswer->finalUrl !== null ? $browserSessionAnswer->finalUrl . "\n" : '') . $this->wrapPageText($this->expandFileLinks((string)$browserSessionAnswer->snapshotText, $browserSessionAnswer->finalUrl))];
         if ($browserSessionAnswer->nextCursor !== null) {
             $lines[] = 'More: browserSnapshot with cursor "' . $browserSessionAnswer->nextCursor . '".';
         }
@@ -170,7 +170,7 @@ class BrowserAgentAnswersService extends Service
             $lines[] = 'Title: ' . ToolResultUntrustedSegments::wrapSingleLine(static::UNTRUSTED_SOURCE, $browserSessionAnswer->title);
         }
         $lines[] = $browserSessionAnswer->changed !== null
-            ? 'Changed:' . "\n" . $this->wrapPageText($browserSessionAnswer->changed)
+            ? 'Changed:' . "\n" . $this->wrapPageText($this->expandFileLinks($browserSessionAnswer->changed, $browserSessionAnswer->finalUrl))
             : 'Nothing visible changed.';
         return implode("\n", $lines);
     }
@@ -214,6 +214,27 @@ class BrowserAgentAnswersService extends Service
             $pictures[] = base64_encode($imageSlice);
         }
         return $pictures;
+    }
+
+    /** @var string The extensions of links a snapshot names in full: documents, archives, office files and media */
+    public const string FILE_LINK_EXTENSIONS_PATTERN = 'pdf|zip|rar|7z|gz|tgz|tar|docx?|xlsx?|pptx?|odt|ods|odp|rtf|csv|epub|mp3|mp4|m4a|m4v|mov|webm|wav|ogg|avi|mkv';
+
+    /**
+     * Links of the page's own site to files (pdf, zip, office, media), which a snapshot shows as a path
+     * (`→ /files/price.pdf`, `](/files/price.pdf)`), as full addresses: an address a result showed in full may be
+     * saved without the operator's question (saveWebFile). Other paths stay as they are.
+     */
+    public function expandFileLinks(string $pageText, ?string $pageUrl): string
+    {
+        if ($pageUrl === null || preg_match('~^(https?)://([^/?#]+)~i', $pageUrl, $originMatches) !== 1) {
+            return $pageText;
+        }
+        $origin = strtolower($originMatches[1]) . '://' . $originMatches[2];
+        return (string)preg_replace(
+            '~(→ |\]\()(/(?!/)[^\s)…]*\.(?:' . static::FILE_LINK_EXTENSIONS_PATTERN . ')(?:[?#][^\s)…]*)?)(?=$|[\s)])~imu',
+            '$1' . str_replace(['\\', '$'], ['\\\\', '\\$'], $origin) . '$2',
+            $pageText
+        );
     }
 
     /**

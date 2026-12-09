@@ -9,6 +9,7 @@ use DDD\Domain\Base\Repo\Argus\Traits\ArgusTrait;
 use DDD\Domain\Base\Repo\Argus\Utils\ArgusApiOperation;
 use DDD\Domain\Base\Repo\Argus\Utils\ArgusCache;
 use DDD\Domain\AI\Entities\Browser\Renderer\BrowserRendererContract;
+use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserSessionLimits;
 use DDD\Domain\AI\Entities\Browser\Renderer\BrowserRendererHealth;
 
 /**
@@ -73,6 +74,7 @@ class ArgusBrowserRendererHealth extends BrowserRendererHealth
                 $this->features[] = $feature;
             }
         }
+        $this->limits = BrowserSessionLimits::fromRendererData($callResponseData->limits ?? null);
         // the pod fields of a renderer with several session pods; a renderer without them leaves them null
         $podData = is_object($callResponseData->pod ?? null) ? $callResponseData->pod : null;
         $podIncarnation = $podData?->incarnation ?? null;

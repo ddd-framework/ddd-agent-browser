@@ -7,12 +7,8 @@ namespace DDD\Presentation\Mcp\Client\Browser;
 use DDD\Domain\AI\Entities\Browser\BrowserAccountRights;
 use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownload;
 use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadParameters;
-use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadSavedPages;
 use DDD\Domain\AI\Entities\Browser\Renderer\BrowserRendererContract;
 use DDD\Domain\AI\Entities\Conversations\Agent\AgentToolCallProvenance;
-use DDD\Domain\AI\Entities\Conversations\BackgroundJobs\AgentBackgroundJob;
-use DDD\Domain\AI\Entities\Conversations\Agent\Decisions\OwnerConsent\OwnerConsentReservations;
-use DDD\Domain\AI\Entities\MCPPackages\MCPPackage;
 use DDD\Domain\AI\Entities\MCPPackages\MCPRequiresAccountRights;
 use DDD\Domain\AI\Entities\MCPPackages\MCPTool;
 use DDD\Domain\AI\Entities\MCPPackages\MCPToolEffect;
@@ -21,14 +17,12 @@ use DDD\Domain\AI\Entities\MCPPackages\MCPToolFetchesModelChosenUrl;
 use DDD\Domain\AI\Entities\MCPPackages\MCPToolRefreshesState;
 use DDD\Domain\AI\Entities\MCPPackages\MCPToolReturnsUntrustedContent;
 use DDD\Domain\AI\Entities\MCPPackages\MCPToolSummary;
-use DDD\Domain\AI\Services\Browser\Agents\BackgroundJobs\BrowserDownloadBackgroundJobsService;
 use DDD\Domain\AI\Services\Browser\Agents\BrowserAgentSessionsService;
 use DDD\Domain\AI\Services\Browser\Agents\BrowserDownloadAnswersService;
 use DDD\Domain\AI\Services\Browser\BrowserFileSinksService;
 use DDD\Domain\AI\Services\Browser\BrowserRendererService;
 use DDD\Domain\AI\Services\Browser\Downloads\BrowserDownloadsService;
 use DDD\Infrastructure\Exceptions\BadRequestException;
-use DDD\Domain\AI\Services\Conversations\BackgroundJobs\AgentBackgroundJobsService;
 use DDD\Infrastructure\Services\DDDService;
 use DDD\Presentation\Mcp\Client\Browser\Dtos\WebDownloadGetRequestDto;
 use DDD\Presentation\Mcp\Client\Browser\Dtos\WebFileSaveRequestDto;
@@ -49,7 +43,7 @@ use DDD\Presentation\Mcp\Client\Browser\Dtos\WebSiteSaveRequestDto;
  * file sink.
  */
 #[MCPRequiresAccountRights(BrowserAccountRights::USE_BROWSER)]
-class AgentWebDownloadsMCPPackage extends MCPPackage
+class AgentWebDownloadsMCPPackage extends AgentWebSavesMCPPackage
 {
     public static ?string $name = 'agent.web.downloads';
 
@@ -199,10 +193,12 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
 
     /**
      * Save files by their address (a PDF, a video, an archive, a data file) into the own drive, any size: streamed,
-     * continued after an interruption. The type is read from the bytes; nothing is run. Default folder
+     * continued after an interruption. The type is read from the bytes; nothing is run. `ref`: the file a link of the
+     * browser session's newest snapshot points to (`e12`; runs like following the link). Default folder
      * <web root>/<domain>/files; `folder` puts them into a folder of the own drive the operator named.
      *
      * @example {"url": "https://example.com/report.pdf"}
+     * @example {"ref": "e12"}
      * @example {"urls": ["https://example.com/a.pdf", "https://example.com/b.pdf"], "folder": "research/funding"}
      */
     #[MCPTool]
@@ -220,12 +216,24 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
         AgentToolCallProvenance $callProvenance
     ): WebDownloadMcpResponseDto {
         $browserAgentSessionsService->requireInteractiveBrowsing();
-        $urls = $this->collectUrls($requestDto->url, $requestDto->urls, __FUNCTION__);
+        $linkUrl = null;
+        if ($requestDto->ref !== null && trim($requestDto->ref) !== '') {
+            AgentWebBrowserMCPPackage::throwUnlessValidRef($requestDto->ref, __FUNCTION__, true);
+            $linkUrl = $browserAgentSessionsService->findLinkUrlOfRef($callProvenance, trim($requestDto->ref), __FUNCTION__);
+        }
+        $urls = $this->collectUrls($requestDto->url, $linkUrl !== null ? [$linkUrl, ...$requestDto->urls] : $requestDto->urls, __FUNCTION__);
         if ($urls === []) {
-            throw new BadRequestException('saveWebFile needs a full http(s) address in `url` or `urls`.');
+            throw new BadRequestException('saveWebFile needs a full http(s) address in `url` or `urls`, or a link\'s `ref` of the browser session.');
         }
         $folderPath = $this->readFolder($requestDto->folder);
-        $ownerConsentReservations = $this->requireKnownOrigins($browserAgentSessionsService, $callProvenance, $urls, __FUNCTION__);
+        // a link of the session's page runs like following it by ref (the address guard still checks every hop)
+        $urlsOfUnknownOrigin = [];
+        foreach ($urls as $url) {
+            if ($url !== $linkUrl) {
+                $urlsOfUnknownOrigin[] = $url;
+            }
+        }
+        $ownerConsentReservations = $this->requireKnownOrigins($browserAgentSessionsService, $callProvenance, $urlsOfUnknownOrigin, __FUNCTION__);
         $browserDownload = $browserDownloadsService->createJob(
             BrowserDownload::KIND_FILES,
             $browserAgentSessionsService->buildFileSinkContext($callProvenance, __FUNCTION__),
@@ -242,11 +250,11 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
     }
 
     /**
-     * The state of a download job of this conversation: progress (pages, files, bytes), what failed with its reason,
+     * The state of a download job of this conversation (without `download`: the newest): progress (pages, files, bytes), what failed with its reason,
      * the folder, the folder and manifest of each saved page and, for a site, site.json. `stop` ends it (what is stored stays), `resume` continues a stopped or
      * stalled job where it stood. A running job notifies the conversation by itself when it ends: do not poll it.
      *
-     * @example {"download": "dl-42"}
+     * @example {}
      * @example {"download": "dl-42", "action": "stop"}
      */
     #[MCPTool]
@@ -263,9 +271,15 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
         AgentToolCallProvenance $callProvenance
     ): WebDownloadMcpResponseDto {
         $browserAgentSessionsService->requireInteractiveBrowsing();
-        $browserDownload = $browserDownloadsService->findJobOfConversation($requestDto->download, $callProvenance->getTreeRootConversationIdForToolCall());
+        $conversationId = $callProvenance->getTreeRootConversationIdForToolCall();
+        $downloadKey = $requestDto->download !== null ? trim($requestDto->download) : '';
+        $browserDownload = $downloadKey !== ''
+            ? $browserDownloadsService->findJobOfConversation($downloadKey, $conversationId)
+            : $browserDownloadsService->findNewestJobOfConversation($conversationId);
         if ($browserDownload === null) {
-            throw new BadRequestException('No download ' . $requestDto->download . ' in this conversation: use the id a save tool answered (dl-…).');
+            throw new BadRequestException($downloadKey !== ''
+                ? 'No download ' . $downloadKey . ' in this conversation: use the id a save tool answered (dl-…), or leave `download` out for the newest.'
+                : 'No download in this conversation yet.');
         }
         $action = $requestDto->action !== null ? strtolower(trim($requestDto->action)) : null;
         $agentBackgroundJob = null;
@@ -297,86 +311,6 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
     }
 
     /**
-     * The answer of a download tool: the markdown answer, the exact paths as facts (job, folder, each saved page's folder
-     * and manifest) and the platform's guidance as the platform note, beside the result
-     * @param BrowserDownloadSavedPages|null $browserDownloadSavedPages the listed saved pages the answer text was built
-     *        from; loaded here when the answer had none (a page or file job)
-     * @param AgentBackgroundJob|null $agentBackgroundJob the background job the download went on as in this call: the
-     *        result names it, its sentence of ddd-agents goes into the platform note
-     */
-    protected function buildDownloadResponse(
-        BrowserDownload $browserDownload,
-        string $answerText,
-        BrowserDownloadAnswersService $browserDownloadAnswersService,
-        ?BrowserDownloadSavedPages $browserDownloadSavedPages = null,
-        ?AgentBackgroundJob $agentBackgroundJob = null
-    ): WebDownloadMcpResponseDto {
-        $browserDownloadSavedPages ??= $browserDownloadAnswersService->findListedSavedPages($browserDownload);
-        $webDownloadMcpResponseDto = WebDownloadMcpResponseDto::withText($answerText);
-        $webDownloadMcpResponseDto->download = $browserDownload->id !== null ? $browserDownload->getPublicKey() : null;
-        $webDownloadMcpResponseDto->state = $browserDownload->state;
-        $webDownloadMcpResponseDto->folderPath = $browserDownload->folderPath;
-        $webDownloadMcpResponseDto->pageFolderPaths = $browserDownloadSavedPages->getFolderPaths();
-        $webDownloadMcpResponseDto->manifestPaths = $browserDownloadSavedPages->getManifestPaths();
-        foreach ($browserDownloadAnswersService->buildGuidanceLines($browserDownload, $agentBackgroundJob) as $guidanceLine) {
-            $webDownloadMcpResponseDto->addGuidanceLine($guidanceLine);
-        }
-        return $webDownloadMcpResponseDto;
-    }
-
-    /**
-     * The URLs of a call, each a public http(s) address (a private one is refused before anything runs), once each.
-     * @param string[] $urls
-     * @return string[]
-     */
-    protected function collectUrls(?string $url, array $urls, string $toolName): array
-    {
-        $collectedUrls = [];
-        foreach ([$url, ...$urls] as $candidateUrl) {
-            if (!is_string($candidateUrl) || trim($candidateUrl) === '') {
-                continue;
-            }
-            $candidateUrl = trim($candidateUrl);
-            if (!preg_match('~^https?://~i', $candidateUrl)) {
-                throw new BadRequestException($toolName . ' needs full http(s) addresses; "' . mb_substr($candidateUrl, 0, 200) . '" is none.');
-            }
-            $collectedUrls[$candidateUrl] = $candidateUrl;
-        }
-        /** @var BrowserRendererService $browserRendererService */
-        $browserRendererService = DDDService::instance()->getService(BrowserRendererService::class);
-        foreach ($collectedUrls as $collectedUrl) {
-            if (!$browserRendererService->isPublicHttpUrl($collectedUrl)) {
-                throw new BadRequestException('BLOCKED: ' . $collectedUrl . ' is not a public web address (internal network, localhost or cloud metadata). Nothing was loaded; do not retry it.');
-            }
-        }
-        return array_values($collectedUrls);
-    }
-
-    /**
-     * The origin rule for every address: one the operator gave (or a start page of a named host, or one a result
-     * showed) runs at once; any other asks the operator first.
-     * @param string[] $urls
-     */
-    protected function requireKnownOrigins(BrowserAgentSessionsService $browserAgentSessionsService, AgentToolCallProvenance $callProvenance, array $urls, string $toolName): OwnerConsentReservations
-    {
-        $ownerConsentReservations = new OwnerConsentReservations();
-        foreach ($urls as $url) {
-            $ownerConsentReservation = $browserAgentSessionsService->requireKnownOriginOfUrl($callProvenance, $url, $toolName);
-            if ($ownerConsentReservation !== null) {
-                $ownerConsentReservations->add($ownerConsentReservation);
-            }
-        }
-        return $ownerConsentReservations;
-    }
-
-    protected function markConsentsUsed(BrowserAgentSessionsService $browserAgentSessionsService, AgentToolCallProvenance $callProvenance, OwnerConsentReservations $ownerConsentReservations): void
-    {
-        foreach ($ownerConsentReservations->getElements() as $ownerConsentReservation) {
-            $browserAgentSessionsService->markConsentUsed($callProvenance, $ownerConsentReservation);
-        }
-    }
-
-    /**
      * @param string[] $parts
      * @return string[]
      */
@@ -394,67 +328,5 @@ class AgentWebDownloadsMCPPackage extends MCPPackage
             $readParts[$part] = $part;
         }
         return array_values($readParts);
-    }
-
-    /** @param string[] $choices */
-    protected function readChoice(?string $value, array $choices, string $default, string $argumentName): string
-    {
-        if ($value === null || trim($value) === '') {
-            return $default;
-        }
-        $value = strtolower(trim($value));
-        if (!in_array($value, $choices, true)) {
-            throw new BadRequestException('`' . $argumentName . '` is ' . implode(' or ', $choices) . '.');
-        }
-        return $value;
-    }
-
-    /** A folder of the own drive: relative, no `..`, no leading slash */
-    protected function readFolder(?string $folder): ?string
-    {
-        if ($folder === null || trim($folder) === '') {
-            return null;
-        }
-        $folderPath = trim(str_replace('\\', '/', $folder), "/ \t");
-        foreach (explode('/', $folderPath) as $segment) {
-            if ($segment === '' || $segment === '.' || $segment === '..') {
-                throw new BadRequestException('`folder` is a path in the own drive like research/funding, without "..".');
-            }
-        }
-        return mb_substr($folderPath, 0, 1024);
-    }
-
-    /**
-     * A job still running after the detach window becomes a background job of the conversation (its next worker run
-     * queued); answers that background job, or null (the job ended within the window, or the background job was refused
-     * and the job is STOPPED with the refusal as its reason). Its sentence of ddd-agents goes into the platform note,
-     * never into the screened result.
-     */
-    protected function detachIntoBackgroundJob(BrowserDownload $browserDownload, AgentToolCallProvenance $callProvenance): ?AgentBackgroundJob
-    {
-        if (!$browserDownload->isRunning()) {
-            return null;
-        }
-        return $this->getBrowserDownloadBackgroundJobsService()->detachDownloadIntoBackgroundJob($browserDownload, $callProvenance);
-    }
-
-    /**
-     * The window a tool call works on its job itself: the detach window of ddd-agents' background jobs, less what the
-     * calls of the same step ran before this one
-     * ({@see \DDD\Domain\AI\Services\Conversations\BackgroundJobs\AgentBackgroundJobsService::findDetachWindowSecondsOfCall()}):
-     * the windows of one step's calls no longer add up
-     */
-    protected function findDetachWindowSeconds(?AgentToolCallProvenance $callProvenance = null): int
-    {
-        /** @var AgentBackgroundJobsService $agentBackgroundJobsService */
-        $agentBackgroundJobsService = DDDService::instance()->getService(AgentBackgroundJobsService::class);
-        return max(1, $agentBackgroundJobsService->findDetachWindowSecondsOfCall($callProvenance));
-    }
-
-    protected function getBrowserDownloadBackgroundJobsService(): BrowserDownloadBackgroundJobsService
-    {
-        /** @var BrowserDownloadBackgroundJobsService $browserDownloadBackgroundJobsService */
-        $browserDownloadBackgroundJobsService = DDDService::instance()->getService(BrowserDownloadBackgroundJobsService::class);
-        return $browserDownloadBackgroundJobsService;
     }
 }

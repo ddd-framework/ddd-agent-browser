@@ -2,9 +2,57 @@
 
 ## Unreleased
 
-Renderer image first: everything below is the renderer (`renderer/`); the PHP tools that use it come later in the same
-release line. Deploy the renderer image of the release before the PHP, as always. PHP alone keeps working with an
-older renderer; a tool is only offered for a feature the renderer names in `/healthz`.
+Renderer image first: deploy the renderer image of the release before the PHP, as always. PHP alone keeps working
+with an older renderer; a tool is only offered for a feature the renderer names in `/healthz`.
+
+PHP (the tools on the renderer's web tooling routes):
+
+- feat: `browserSavePageSnapshot` (package `agent.web.downloads.snapshot`, `AgentWebPageSnapshotMCPPackage`, feature
+  `pageSnapshot`): the session's page as one drive folder `<web root>/<domain>/snapshots/<slug>-<timestamp>` (or below
+  `folder`) with the renderer's `index.html`, screenshot, loaded files and `manifest.json`; `maxMegabytes`; the answer
+  names the folder, `index.html` and `manifest.json` with their drive references and every file left out with its
+  reason (`cap`, `notBuffered`).
+- feat: `browserListAssets` and `browserSaveAssets` (package `agent.web.downloads.assets`, `AgentWebAssetsMCPPackage`,
+  feature `assetList`): the page's assets with ids `a<n>` (paged), saved by `ids` (≤ 20) or `ref` as `source`, `svg` or
+  `png` into `<web root>/<domain>/assets` (or `folder`); refusals named with the renderer's reason.
+- feat: `browserFindLogo` (package `agent.web.downloads.logo`, `AgentWebLogoMCPPackage`, feature `logoCandidates`):
+  the top 5 candidates with confidence and decision, the contact sheet stored and shown to the operator as ddd-agents'
+  `ImageGallery` (since ddd-agents 0.8.1, inside the current floor 0.16); `candidate: N` saves that candidate's files.
+  A list never claims a saved logo.
+- feat: `browserClick` takes `download: true` and `folder`: a click download the renderer stored goes into the drive
+  (`<web root>/<domain>/files`) as a job; a refused one is named with its reason (`CLICK_DOWNLOADS_OFF`, `TOO_LARGE`, …).
+- feat: every save answer starts with `Download dl-<n>: done.` (the job's state), also `saveWebPage` and `saveWebFile`
+  (`BrowserDownloadAnswersService::buildFinishedLine()`); file lines name the drive reference (`drive/<id>`) before the
+  path and a picture's pixel size. `BrowserStoredFile::$reference` (optional) is the sink's reference, kept in
+  `BrowserDownloadFileOrigins::$driveReference` (existing JSON column, no schema change).
+- feat: `getWebDownload` without `download` answers the newest job of the conversation.
+- feat: snapshots name links of the page's own site to files (pdf, zip, office, media) as full addresses;
+  `saveWebFile` takes a link's `ref`; an address of a host the operator named that the session's page linked or loaded
+  counts as known (no operator question; the address guard still checks every hop).
+- feat: `saveWebPage` (part `logo`) and `browserExportAssets` pass the renderer's `UNSURE` logo skip on with the
+  candidates; the platform note points to `browserFindLogo` and says never to repeat the same save.
+- feat: the session calls carry the host's settings (`BrowserRendererService::prepareSessionRequest()`):
+  `acceptClickDownloads` / `maxDownloadBytes` when a session opens, `maxFileBytes` = `AI.Browser.files.maxFileBytes`
+  (no longer a dead key) with `analyse assets|capture`, `saveAssets`, `logo`. `browserType` refuses a text over the
+  renderer's `limits.maxTypedChars` (read from the opening answer and `/healthz`).
+- docs: skill texts `Downloads.md`, `Browser.md`, `BrowserDesign.md`: look with `viewImages` before calling a picture the
+  logo; `viewImages` shows nothing to the operator (`showImages` or a gallery does); a wrong or missing logo → list the
+  candidates, never the same save; the route "see it → list → save that one"; the snapshot for "do anything with this
+  page". No `minReasoningEffort` frontmatter: the skill lint of ddd-agents before 0.40 refuses the unknown key.
+
+Host notes:
+
+- Deploy the renderer image of this release first; the three new packages stay unoffered with an older image.
+- Bind the new packages: `Agent.Web.Downloads` → `AgentWebDownloadsMCPPackage`, `AgentWebPageSnapshotMCPPackage`,
+  `AgentWebAssetsMCPPackage`, `AgentWebLogoMCPPackage` (by class).
+- New settings (config files, no env): `AI.Browser.downloads.acceptClickDownloads` (default `false`),
+  `AI.Browser.downloads.maxDownloadBytes` (default `52428800`); `AI.Browser.files.maxFileBytes` (26214400) is now
+  sent to the renderer. A host's copied `downloads.php` adds the two keys (a host file replaces the whole file).
+- A sink that sets `BrowserStoredFile::$reference` (`drive/<id>`) gives answers drive references and the logo gallery
+  (the ddd-clouddrive sink needs a patch for it); without it answers name paths.
+- ddd-agents floor unchanged (0.16).
+
+Renderer:
 
 - feat(renderer): page snapshot (`POST /browser/session/pageSnapshot`, feature `pageSnapshot`). The whole rendered
   page as the files of one folder: `index.html` (the rendered DOM, references to stored files rewritten to local

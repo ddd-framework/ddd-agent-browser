@@ -161,6 +161,19 @@ class BrowserDownloadFile extends Entity
         return array_values(array_unique(array_filter([$this->sourceUrl, ...$this->getOrigins()->otherSourceUrls], 'is_string')));
     }
 
+    /** The stored file's reference in the drive (`drive/812`); null when the sink named none */
+    public function getDriveReference(): ?string
+    {
+        return $this->origins?->driveReference;
+    }
+
+    /** Whether the file is a picture (by its role or by the type read from its bytes) */
+    public function isPicture(): bool
+    {
+        return in_array($this->role, [...BrowserCaptureFile::PICTURE_ROLES, 'svg'], true)
+            || str_starts_with((string)$this->contentType, 'image/');
+    }
+
     public function getOrigins(): BrowserDownloadFileOrigins
     {
         $this->origins ??= new BrowserDownloadFileOrigins();

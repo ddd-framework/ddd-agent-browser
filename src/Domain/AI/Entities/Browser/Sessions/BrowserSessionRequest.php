@@ -75,6 +75,48 @@ class BrowserSessionRequest extends ValueObject
     // log
     public ?int $since = null;
 
+    // open (and a navigate that opens a session): click downloads (feature `clickDownloads`)
+    /** @var bool|null Whether the session stores the downloads a click starts */
+    public ?bool $acceptClickDownloads = null;
+    /** @var int|null Bytes of one click download (the renderer caps it at its own limit) */
+    public ?int $maxDownloadBytes = null;
+
+    // analyse assets/capture, saveAssets, logo (feature `requestCaps`)
+    /** @var int|null Bytes of one file (the renderer caps it at its own limit) */
+    public ?int $maxFileBytes = null;
+
+    // pageSnapshot
+    /** @var int|null Bytes the snapshot may store (less than the capture store only) */
+    public ?int $maxBytes = null;
+
+    // assets, saveAssets
+    /** @var string[]|null Asset ids (`a3`) `saveAssets` stores */
+    public ?array $ids = null;
+    /** @var string|null `source`, `svg` or `png` */
+    public ?string $form = null;
+    /** @var int|null Assets per page of the list (renderer default 50, at most 200) */
+    public ?int $limit = null;
+
+    // logo
+    /** @var int|null The number of the candidate list (1–5) whose files `logo` stores */
+    public ?int $candidate = null;
+
+    /** Whether the call opens a session: `open`, or a `navigate` without a key */
+    public function opensSession(): bool
+    {
+        return $this->action === BrowserRendererContract::SESSION_ACTION_OPEN
+            || ($this->action === BrowserRendererContract::SESSION_ACTION_NAVIGATE && $this->sessionKey === null);
+    }
+
+    /** Whether the call stores files of the page under the per-file cap: `analyse assets|capture`, `saveAssets`, `logo` */
+    public function storesFilesUnderFileCap(): bool
+    {
+        if ($this->action === BrowserRendererContract::SESSION_ACTION_ANALYSE) {
+            return in_array($this->analysisName, [BrowserRendererContract::ANALYSIS_ASSETS, BrowserRendererContract::ANALYSIS_CAPTURE], true);
+        }
+        return in_array($this->action, [BrowserRendererContract::SESSION_ACTION_SAVE_ASSETS, BrowserRendererContract::SESSION_ACTION_LOGO], true);
+    }
+
     public static function forAction(string $action, ?string $sessionKey = null): static
     {
         $browserSessionRequest = new static();
@@ -129,6 +171,14 @@ class BrowserSessionRequest extends ValueObject
             'captureId' => $this->captureId,
             'fileIds' => $this->fileIds,
             'since' => $this->since,
+            'acceptClickDownloads' => $this->acceptClickDownloads,
+            'maxDownloadBytes' => $this->maxDownloadBytes,
+            'maxFileBytes' => $this->maxFileBytes,
+            'maxBytes' => $this->maxBytes,
+            'ids' => $this->ids,
+            'form' => $this->form,
+            'limit' => $this->limit,
+            'candidate' => $this->candidate,
         ];
         // the contract names the act's and the tabs' verb `action`, the analysis `name`
         if ($this->action === BrowserRendererContract::SESSION_ACTION_ACT) {

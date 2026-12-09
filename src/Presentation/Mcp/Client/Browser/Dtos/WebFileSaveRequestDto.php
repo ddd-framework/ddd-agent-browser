@@ -18,6 +18,10 @@ class WebFileSaveRequestDto extends RequestDto
     #[Parameter(in: Parameter::BODY, required: false)]
     public array $urls = [];
 
+    /** @var string|null A link's ref in the browser session's newest snapshot (`e12`): the file it points to */
+    #[Parameter(in: Parameter::BODY, required: false)]
+    public ?string $ref = null;
+
     /** @var string|null A folder of the own drive (`research/funding`); default `<web root>/<domain>/files` */
     #[Parameter(in: Parameter::BODY, required: false)]
     public ?string $folder = null;

@@ -19,6 +19,7 @@ use DDD\Infrastructure\Http\PublicUrlGuard;
 use DDD\Infrastructure\Cache\Cache;
 use DDD\Infrastructure\Libs\Config;
 use DDD\Infrastructure\Services\Service;
+use Throwable;
 
 /**
  * The browser renderer as seen from PHP: where its deployments are (`AI.Browser.renderer`), the caller token, the calls of
@@ -131,6 +132,7 @@ class BrowserRendererService extends Service
             $browserSessionAnswer->reason = BrowserRendererContract::REASON_BLOCKED;
             return $browserSessionAnswer;
         }
+        $this->prepareSessionRequest($browserSessionRequest);
         $argusBrowserSessionAnswer = $this->createSessionAnswerCall();
         $argusBrowserSessionAnswer->call(
             $browserSessionRequest,
@@ -139,7 +141,95 @@ class BrowserRendererService extends Service
             $this->findSessionActionTimeoutSeconds($browserSessionRequest),
             $this->getExtraHeaders()
         );
+        $this->rememberSessionLimits($argusBrowserSessionAnswer);
         return $argusBrowserSessionAnswer;
+    }
+
+    /**
+     * The host's settings a call carries, set unless the caller set them: a call that opens a session (`open`, a
+     * `navigate` without key) the click downloads (`AI.Browser.downloads.acceptClickDownloads`, default off, and
+     * `maxDownloadBytes`, default 50 MiB); a call that stores files of the page (`analyse assets|capture`,
+     * `saveAssets`, `logo`) the per-file cap `AI.Browser.files.maxFileBytes`. The renderer caps every byte value at its
+     * own limit and ignores fields it does not know (an image before the web tooling routes).
+     */
+    public function prepareSessionRequest(BrowserSessionRequest $browserSessionRequest): void
+    {
+        if ($browserSessionRequest->opensSession()) {
+            $browserSessionRequest->acceptClickDownloads ??= $this->acceptsClickDownloads();
+            if ($browserSessionRequest->acceptClickDownloads) {
+                $browserSessionRequest->maxDownloadBytes ??= $this->getMaxDownloadBytes();
+            }
+        }
+        if ($browserSessionRequest->storesFilesUnderFileCap()) {
+            $browserSessionRequest->maxFileBytes ??= $this->getMaxFileBytes();
+        }
+    }
+
+    /** `AI.Browser.downloads.acceptClickDownloads` (default false): a session stores the downloads a click starts */
+    public function acceptsClickDownloads(): bool
+    {
+        return (bool)(Config::get('AI.Browser.downloads.acceptClickDownloads') ?? false);
+    }
+
+    /** `AI.Browser.downloads.maxDownloadBytes` (default 50 MiB): bytes of one click download */
+    public function getMaxDownloadBytes(): int
+    {
+        return max(1, (int)(Config::get('AI.Browser.downloads.maxDownloadBytes') ?? static::DEFAULT_MAX_DOWNLOAD_BYTES));
+    }
+
+    /** `AI.Browser.files.maxFileBytes` (default 25 MiB): bytes of one file the renderer stores or exports */
+    public function getMaxFileBytes(): int
+    {
+        return max(1, (int)(Config::get('AI.Browser.files.maxFileBytes') ?? static::DEFAULT_MAX_FILE_BYTES));
+    }
+
+    /** @var int Default of `AI.Browser.downloads.maxDownloadBytes` */
+    public const int DEFAULT_MAX_DOWNLOAD_BYTES = 52428800;
+
+    /** @var int Default of `AI.Browser.files.maxFileBytes` */
+    public const int DEFAULT_MAX_FILE_BYTES = 26214400;
+
+    /** @var array<string, int> The renderer's `maxTypedChars` per sessions deployment, as an opening answer named it */
+    protected array $maxTypedCharactersByBaseUrl = [];
+
+    /**
+     * Keeps the limits an opening answer names (`limits.maxTypedChars`) for the sessions deployment, shared for ten
+     * minutes: a typed text the renderer would refuse is refused before the call.
+     */
+    public function rememberSessionLimits(BrowserSessionAnswer $browserSessionAnswer): void
+    {
+        $maxTypedCharacters = $browserSessionAnswer->sessionLimits?->maxTypedCharacters;
+        $sessionBaseUrl = $this->getSessionBaseUrl();
+        if ($maxTypedCharacters === null || $sessionBaseUrl === null) {
+            return;
+        }
+        $this->maxTypedCharactersByBaseUrl[$sessionBaseUrl] = $maxTypedCharacters;
+        try {
+            Cache::instance(Cache::CACHE_GROUP_APC)->set('browser.renderer.maxTypedChars.' . hash('sha256', $sessionBaseUrl), $maxTypedCharacters, Cache::CACHE_TTL_TEN_MINUTES);
+        } catch (Throwable) {
+            // without APCu the limit holds for this process
+        }
+    }
+
+    /**
+     * The characters one typed text may have at the renderer (`limits.maxTypedChars` of an opening answer); null when
+     * no answer named it yet (a renderer before `requestCaps`, or none opened a session in the last ten minutes).
+     */
+    public function findRendererMaxTypedCharacters(): ?int
+    {
+        $sessionBaseUrl = $this->getSessionBaseUrl();
+        if ($sessionBaseUrl === null) {
+            return null;
+        }
+        if (isset($this->maxTypedCharactersByBaseUrl[$sessionBaseUrl])) {
+            return $this->maxTypedCharactersByBaseUrl[$sessionBaseUrl];
+        }
+        try {
+            $cachedMaxTypedCharacters = Cache::instance(Cache::CACHE_GROUP_APC)->get('browser.renderer.maxTypedChars.' . hash('sha256', $sessionBaseUrl));
+        } catch (Throwable) {
+            return null;
+        }
+        return is_int($cachedMaxTypedCharacters) && $cachedMaxTypedCharacters > 0 ? $cachedMaxTypedCharacters : null;
     }
 
     /**
@@ -150,6 +240,9 @@ class BrowserRendererService extends Service
     {
         $configuredSeconds = max(5, (int)(Config::get('AI.Browser.renderer.sessionActionTimeoutSeconds') ?? static::DEFAULT_SESSION_ACTION_TIMEOUT_SECONDS));
         if ($browserSessionRequest->action === BrowserRendererContract::SESSION_ACTION_ANALYSE && $browserSessionRequest->analysisName === BrowserRendererContract::ANALYSIS_CAPTURE) {
+            return max($configuredSeconds, static::CAPTURE_TIMEOUT_SECONDS);
+        }
+        if ($browserSessionRequest->action === BrowserRendererContract::SESSION_ACTION_PAGE_SNAPSHOT) {
             return max($configuredSeconds, static::CAPTURE_TIMEOUT_SECONDS);
         }
         if ($browserSessionRequest->action === BrowserRendererContract::SESSION_ACTION_FILES) {
@@ -195,6 +288,11 @@ class BrowserRendererService extends Service
         }
         $this->featuresByBaseUrl[$sessionBaseUrl] = $browserRendererHealth->features;
         $cache->set($cacheKey, $browserRendererHealth->features, Cache::CACHE_TTL_TEN_MINUTES);
+        if ($browserRendererHealth->limits !== null) {
+            $browserSessionAnswer = new BrowserSessionAnswer();
+            $browserSessionAnswer->sessionLimits = $browserRendererHealth->limits;
+            $this->rememberSessionLimits($browserSessionAnswer);
+        }
         return $browserRendererHealth->features;
     }
 

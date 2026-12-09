@@ -52,7 +52,11 @@ application never renders or executes foreign content itself.
    BrowserAISkill::AGENT_WEB_BROWSER => [AgentWebBrowserMCPPackage::class],
    BrowserAISkill::AGENT_WEB_BROWSER_DESIGN => [BrowserDesignMCPPackage::class], // a sub-skill of Agent.Web.Browser
    BrowserAISkill::AGENT_WEB_PAGES => [BrowserPagesMCPPackage::class],
+   BrowserAISkill::AGENT_WEB_DOWNLOADS => [AgentWebDownloadsMCPPackage::class, AgentWebPageSnapshotMCPPackage::class,
+       AgentWebAssetsMCPPackage::class, AgentWebLogoMCPPackage::class],
    ```
+   The three session save packages (snapshot, assets, logo) are offered only when the renderer names their feature in
+   `/healthz` and a file sink is installed; binding them early is harmless.
    The session and design skills are gated for staff. `Agent.Web.Pages` (`BrowserAISkill::AGENT_WEB_PAGES`) is a
    sub-skill: add it to the `subSkillNames` of the host's web search skill, and drop ddd-agents' `Web.PageView` from
    it; see "Tool names").
@@ -133,6 +137,22 @@ endpoint when the source throws.
 | `agent.web.browser` (`Agent.Web.Browser`) | `browserNavigate`, `browserSnapshot`, `browserClick`, `browserType`, `browserSelectOption`, `browserPressKey`, `browserScroll`, `browserScreenshot`, `browserTabs`, `browserClose` |
 | `agent.web.browserDesign` (`Agent.Web.BrowserDesign`) | `browserExtractDesign`, `browserInspect` |
 | `agent.web.browserDesign.assets` (`Agent.Web.BrowserDesign`, only beside a file sink) | `browserExportAssets` |
+| `agent.web.downloads` (`Agent.Web.Downloads`, only beside a file sink and `pageCapture`) | `saveWebPage`, `saveWebSite`, `saveWebFile` (`url`, `urls`, a link's `ref`), `getWebDownload` (without `download`: the newest job) |
+| `agent.web.downloads.snapshot` (`Agent.Web.Downloads`; feature `pageSnapshot`, a file sink) | `browserSavePageSnapshot` (`folder`, `maxMegabytes`) |
+| `agent.web.downloads.assets` (`Agent.Web.Downloads`; feature `assetList`, a file sink) | `browserListAssets` (`kinds`, `cursor`, `limit`), `browserSaveAssets` (`ids` or `ref`, `form` source\|svg\|png, `folder`) |
+| `agent.web.downloads.logo` (`Agent.Web.Downloads` or `Agent.Web.BrowserDesign`; feature `logoCandidates`, a file sink) | `browserFindLogo` (`candidate` 1–5, `ref`) |
+
+`browserClick` takes `download: true` (and `folder`): a file the click downloads (feature `clickDownloads`, host
+setting `AI.Browser.downloads.acceptClickDownloads`) is saved into the drive as a job; the answer names it, or the
+renderer's refusal and its reason (`CLICK_DOWNLOADS_OFF`, `TOO_LARGE`, `BLOCKED`, …). Every save answer starts with
+`Download dl-<n>: done.` (or the job's state) and names each file with its drive reference (`drive/<id>`, when the
+sink sets `BrowserStoredFile::$reference`; the path otherwise) and, for a picture, its pixel size. Snapshots name
+links of the page's own site to files (pdf, zip, office, media) as full addresses
+(`BrowserAgentAnswersService::expandFileLinks()`). `browserFindLogo` without `candidate` stores only the contact sheet
+(`logo-candidates.png`) and shows it to the operator as ddd-agents' `ImageGallery` widget (one tile, numbered
+candidates; only with a drive reference); its answer never claims a saved logo. `saveWebPage` (part `logo`) and
+`browserExportAssets` pass the renderer's `UNSURE` skip on with the candidates and a platform note to use
+`browserFindLogo`.
 
 Every tool returns untrusted content (page strings inside untrusted marks) and is a READ for the platform
 (`browserExportAssets` writes the workspace).
@@ -152,9 +172,14 @@ host binds only one of them (two loaded packages with one tool name answer "AMBI
 Session rules:
 
 - **A URL the model writes** runs only when it stands in an operator message, is the bare start page of a host an
-  operator message names, or appeared in full in a tool result; following a link by ref always runs. Anything else
+  operator message names, appeared in full in a tool result, or is an address of a host an operator message names
+  that the session's page linked or loaded (a result showed it as the page's own path, `→ /files/price.pdf`, while
+  the session is on that host: `BrowserOriginRulesService::isUrlOfNamedHostSeenOnSessionPage()`); following a link by
+  ref always runs (also `saveWebFile` with `ref`). Only the operator's question falls away; the address guard checks
+  every hop. Anything else
   asks the operator through the ddd-agents owner consent; without an operator it is refused.
-- **A typed text** runs only when it stands in an operator message (at most 200 characters); anything else asks.
+- **A typed text** runs only when it stands in an operator message (at most `AI.Browser.sessions.maxTypedTextCharacters`,
+  lowered to the renderer's `limits.maxTypedChars` once an opening answer named it); anything else asks.
 - **Submissions:** the renderer aborts every request that would send data (a non-GET navigation, typed text to
   another site) and answers `CONSENT_REQUIRED` with target, fields and values. After the operator's yes the tool
   repeats the same action once with the renderer's release token.
@@ -166,8 +191,11 @@ Session rules:
 
 ## Web downloads
 
-`agent.web.downloads` (`Agent.Web.Downloads`: `saveWebPage`, `saveWebSite`, `saveWebFile`, `getWebDownload`) stores
-pages, sites and files into the host's file sink as download jobs (`BrowserDownload` with its pages and files; tables
+`agent.web.downloads` (`Agent.Web.Downloads`: `saveWebPage`, `saveWebSite`, `saveWebFile`, `getWebDownload`) and the
+session save packages (`browserSavePageSnapshot`, `browserSaveAssets`, `browserFindLogo`, a `browserClick` download)
+store pages, sites and files into the host's file sink as download jobs (kinds `PAGE`, `SITE`, `FILES`, and
+`SNAPSHOT` / `ASSETS` for files the session's renderer holds already: stored under their names, never replaced by an
+older copy, no PHP manifest) (`BrowserDownload` with its pages and files; tables
 `BrowserDownloads`, `BrowserDownloadPages`, `BrowserDownloadFiles`). Details: skill
 `ddd-module-agent-browser-specialist`, `references/web-downloads.md`.
 
@@ -449,14 +477,22 @@ contract only grows: the renderer is deployed first, then the PHP release that r
   | `clickDownloads` | `open` / `navigate` without key | `acceptClickDownloads` (false), `maxDownloadBytes?` | `act` and `navigate` answer `downloads[{tab, state: stored\|refused, captureId?, fileId?, name?, size?, sha256?, url, suggestedFilename, reason?, message?}]` |
   | `requestCaps` | `analyse` `assets` / `capture`, `logo`, `saveAssets` | `maxFileBytes?` | capped by the renderer's `RENDER_ASSET_MAX_FILE_BYTES`; `/healthz` and the session's `limits` name `assetMaxFileBytes`, `captureStoreBytes`, `maxTypedChars`, `downloadMaxBytes`, `downloadSessionBytes` |
 
-  What the PHP side sends (part of the next release, not yet built): `maxFileBytes` = `AI.Browser.files.maxFileBytes`
-  on `analyse assets` / `capture`, `logo` and `saveAssets`; `acceptClickDownloads` =
-  `AI.Browser.downloads.acceptClickDownloads` and `maxDownloadBytes` = `AI.Browser.files.maxFileBytes` on the call
-  that opens a session (`open`, or `navigate` without `sessionKey`); `maxBytes` of `pageSnapshot` only to ask for less
-  than the renderer's store. It reads `limits.maxTypedChars` of the opening answer for its own typed-text check, and
-  new constants beside `FEATURE_PAGE_CAPTURE`: the four routes (`pageSnapshot`, `assets`, `saveAssets`, `logo`) and
-  the features `pageSnapshot`, `assetList`, `clickDownloads`, `logoCandidates`, `requestCaps`. A renderer of the same
-  major without a feature still serves the PHP release (the tool is not offered), so `MINIMUM_CONTRACT_VERSION` stays.
+  What the PHP side sends (`BrowserRendererService::prepareSessionRequest()`, on every session call):
+  `maxFileBytes` = `AI.Browser.files.maxFileBytes` on `analyse assets` / `capture`, `logo` and `saveAssets`;
+  `acceptClickDownloads` = `AI.Browser.downloads.acceptClickDownloads` and, when on, `maxDownloadBytes` =
+  `AI.Browser.downloads.maxDownloadBytes` on the call that opens a session (`open`, or `navigate` without
+  `sessionKey`); `maxBytes` of `pageSnapshot` only to ask for less (`maxMegabytes` of the tool). It keeps
+  `limits.maxTypedChars` of an opening answer and of `/healthz` (`BrowserSessionLimits`, ten minutes per deployment) for
+  its typed-text check. Constants beside `FEATURE_PAGE_CAPTURE`: the routes `SESSION_ACTION_PAGE_SNAPSHOT`,
+  `SESSION_ACTION_ASSETS`, `SESSION_ACTION_SAVE_ASSETS`, `SESSION_ACTION_LOGO` and the features
+  `FEATURE_PAGE_SNAPSHOT`, `FEATURE_ASSET_LIST`, `FEATURE_CLICK_DOWNLOADS`, `FEATURE_LOGO_CANDIDATES`,
+  `FEATURE_REQUEST_CAPS`. A renderer of the same major without a feature still serves the PHP release (the tool is not
+  offered), so `MINIMUM_CONTRACT_VERSION` stays. `BrowserSessionAnswer` reads the new answers into `sessionLimits`
+  (`BrowserSessionLimits`, also `BrowserRendererHealth::$limits`), `clickDownloads` (`BrowserClickDownloads` of
+  `BrowserClickDownload`), `pageAssets` (`BrowserPageAssets` of `BrowserPageAsset`), `logoCandidates`
+  (`BrowserLogoCandidates` of `BrowserLogoCandidate`, also on a skipped `UNSURE` logo:
+  `BrowserCaptureSkippedFile::$logoCandidates`), `logoDecision`, `chosenLogoCandidate`; snapshot and save files land in
+  `capture` (`BrowserCaptureFile::$path`, `$assetId`, `$form`, `$isPreview`).
   `analyse assets` (`kinds: logo`) and the `logo` part of a capture skip `{kind: "logo", reason: "UNSURE",
   candidates[]}` when no candidate is clearly ahead: a skip reason PHP passes on.
 

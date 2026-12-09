@@ -1,0 +1,356 @@
+<?php
+
+declare(strict_types=1);
+
+namespace DDD\Tests\Browser\Presentation\Mcp;
+
+use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownload;
+use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadParameters;
+use DDD\Domain\AI\Entities\Browser\Renderer\BrowserRendererContract;
+use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSession;
+use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSessionAnswer;
+use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSessionRequest;
+use DDD\Domain\AI\Entities\Conversations\Agent\AgentToolCallProvenance;
+use DDD\Domain\AI\Entities\Conversations\Messages\AIConversationMessage;
+use DDD\Domain\AI\Entities\Conversations\Messages\AIConversationMessages;
+use DDD\Domain\AI\Entities\Conversations\Widgets\ImageGalleryConversationWidget;
+use DDD\Domain\AI\Services\Browser\Agents\BrowserAgentAnswersService;
+use DDD\Domain\AI\Services\Browser\Agents\BrowserDownloadAnswersService;
+use DDD\Domain\AI\Services\Browser\BrowserFileSinksService;
+use DDD\Domain\AI\Services\Browser\BrowserRendererService;
+use DDD\Tests\Browser\Fakes\ClickDownloadsOnBrowserRendererService;
+use DDD\Presentation\Mcp\Client\Browser\AgentWebSavesMCPPackage;
+use DDD\Presentation\Mcp\Client\Browser\Dtos\BrowserClickRequestDto;
+use DDD\Presentation\Mcp\Client\Browser\Dtos\LogoFindRequestDto;
+use DDD\Presentation\Mcp\Client\Browser\Dtos\PageAssetsListRequestDto;
+use DDD\Presentation\Mcp\Client\Browser\Dtos\PageAssetsSaveRequestDto;
+use DDD\Presentation\Mcp\Client\Browser\Dtos\PageSnapshotSaveRequestDto;
+use DDD\Presentation\Mcp\Client\Browser\Dtos\WebDownloadGetRequestDto;
+use DDD\Tests\Browser\Fakes\Downloads\InteractiveBrowserAgentSessionsService;
+use DDD\Tests\Browser\Fakes\Downloads\WiredBrowserDownloadAnswersService;
+use DDD\Tests\Browser\Fakes\Downloads\WiredBrowserDownloadsService;
+use DDD\Tests\Browser\Fakes\FeaturesBrowserRendererService;
+use DDD\Tests\Browser\Fakes\Packages\WiredAgentWebAssetsMCPPackage;
+use DDD\Tests\Browser\Fakes\Packages\WiredAgentWebBrowserMCPPackage;
+use DDD\Tests\Browser\Fakes\Packages\WiredAgentWebDownloadsMCPPackage;
+use DDD\Tests\Browser\Fakes\Packages\WiredAgentWebLogoMCPPackage;
+use DDD\Tests\Browser\Fakes\Packages\WiredAgentWebPageSnapshotMCPPackage;
+use DDD\Tests\Browser\Fakes\Downloads\RecordingDownloadFileSink;
+use DDD\Infrastructure\Exceptions\BadRequestException;
+use PHPUnit\Framework\TestCase;
+use ReflectionClass;
+
+/**
+ * The session save tools on a scripted renderer, rows in memory and a recording sink that names drive references:
+ * the page snapshot as one folder, the asset list and saves, the logo candidates with the gallery (never a saved logo
+ * in a list), a click download, the newest job, the feature gates and the settings each call carries.
+ */
+class AgentWebSessionSavesTest extends TestCase
+{
+    protected const string PAGE_URL = 'https://www.example.com/about';
+
+    protected WiredBrowserDownloadsService $wiredBrowserDownloadsService;
+
+    protected InteractiveBrowserAgentSessionsService $browserAgentSessionsService;
+
+    protected RecordingDownloadFileSink $recordingDownloadFileSink;
+
+    protected function setUp(): void
+    {
+        $this->wiredBrowserDownloadsService = new WiredBrowserDownloadsService();
+        $this->recordingDownloadFileSink = $this->wiredBrowserDownloadsService->recordingDownloadFileSink;
+        $this->recordingDownloadFileSink->namesReferences = true;
+        $this->browserAgentSessionsService = new InteractiveBrowserAgentSessionsService($this->wiredBrowserDownloadsService->scriptedDownloadRendererService);
+        $browserSession = BrowserSession::newInstance();
+        $browserSession->sessionKey = 'sess-1';
+        $browserSession->currentUrl = static::PAGE_URL;
+        $browserSession->currentTitle = 'About us';
+        $this->browserAgentSessionsService->inMemoryBrowserSessionsService->openSession = $browserSession;
+    }
+
+    public function testASnapshotIsOneFolderNamedAfterThePageAndListsWhatDidNotFit(): void
+    {
+        $this->script(BrowserRendererContract::SESSION_ACTION_PAGE_SNAPSHOT, (object)[
+            'reason' => 'OK', 'captureId' => 'c4', 'page' => (object)['url' => static::PAGE_URL, 'title' => 'About us', 'statusCode' => 200],
+            'files' => [
+                (object)['fileId' => 'f1', 'path' => 'index.html', 'role' => 'dom', 'mimeType' => 'text/html', 'held' => true],
+                (object)['fileId' => 'f2', 'path' => 'css/site.css', 'role' => 'stylesheet', 'sourceUrl' => 'https://www.example.com/site.css', 'held' => true],
+                (object)['fileId' => 'f3', 'path' => 'manifest.json', 'role' => 'manifest', 'held' => true],
+            ],
+            'skipped' => [(object)['path' => 'js/app.js', 'role' => 'script', 'sourceUrl' => 'https://www.example.com/app.js', 'size' => 812345, 'reason' => 'cap']],
+            'heldBytes' => 100, 'capBytes' => 96000000,
+        ]);
+        $this->scriptFilesPacket(['f1' => '<html><body>About</body></html>', 'f2' => 'body{color:red}', 'f3' => '{"manifestVersion":1}']);
+
+        $responseDto = (new WiredAgentWebPageSnapshotMCPPackage())->browserSavePageSnapshot(
+            new PageSnapshotSaveRequestDto(),
+            $this->browserAgentSessionsService,
+            new BrowserAgentAnswersService(),
+            $this->wiredBrowserDownloadsService,
+            $this->buildAnswersService(),
+            $this->wiredBrowserDownloadsService->browserFileSinksService,
+            $this->buildProvenance()
+        );
+
+        self::assertStringStartsWith('Download dl-1: done.', $responseDto->text);
+        $storedPaths = array_keys($this->recordingDownloadFileSink->storedBytesByPath);
+        self::assertCount(3, $storedPaths);
+        self::assertMatchesRegularExpression('~^web/example\.com/snapshots/about-\d{8}-\d{6}/index\.html$~', $storedPaths[0], 'one folder named after the page');
+        self::assertStringEndsWith('/css/site.css', $storedPaths[1], 'a file keeps its path inside the folder');
+        self::assertStringEndsWith('/manifest.json', $storedPaths[2], 'the renderer\'s manifest, no second one of PHP');
+        self::assertStringContainsString('Page: drive/801 (', $responseDto->text, 'the page is named by its drive reference');
+        self::assertStringContainsString('1 cap', $responseDto->text, 'what did not fit is named with the reason cap');
+        self::assertStringContainsString('js/app.js', $responseDto->text);
+        $snapshotRequest = $this->findRequests(BrowserRendererContract::SESSION_ACTION_PAGE_SNAPSHOT)[0];
+        self::assertSame('sess-1', $snapshotRequest->sessionKey);
+        self::assertNull($snapshotRequest->maxFileBytes, 'the snapshot has its own cap, no per-file cap');
+        self::assertStringContainsString('never open index.html', strtolower((string)$responseDto->buildPlatformNoteForModel()));
+    }
+
+    public function testTheAssetListNamesIdsAndPagesOn(): void
+    {
+        $this->script(BrowserRendererContract::SESSION_ACTION_ASSETS, (object)[
+            'reason' => 'OK', 'total' => 23, 'nextCursor' => 1, 'counts' => (object)['image' => 4, 'svg' => 1],
+            'assets' => [(object)['id' => 'a3', 'kind' => 'image', 'region' => 'main', 'url' => 'https://www.example.com/photo.png', 'mime' => 'image/png',
+                'size' => 48211, 'width' => 400, 'height' => 200, 'naturalWidth' => 1600, 'naturalHeight' => 800, 'alt' => 'Team', 'ref' => 'e14', 'buffered' => true]],
+        ]);
+        $requestDto = new PageAssetsListRequestDto();
+        $requestDto->kinds = ['image', 'svg'];
+        $responseDto = (new WiredAgentWebAssetsMCPPackage())->browserListAssets($requestDto, $this->browserAgentSessionsService, new BrowserAgentAnswersService(), $this->buildProvenance());
+
+        self::assertStringContainsString('- a3 image · main · 1600×800 px (shown 400×200) · image/png', $responseDto->text);
+        self::assertStringContainsString('ref e14 · https://www.example.com/photo.png', $responseDto->text);
+        self::assertStringContainsString('More: browserListAssets with cursor 1.', $responseDto->text);
+        self::assertSame(['image', 'svg'], $this->findRequests(BrowserRendererContract::SESSION_ACTION_ASSETS)[0]->kinds);
+    }
+
+    public function testSavedAssetsCarryTheirDriveReferenceAndPixelSize(): void
+    {
+        $this->script(BrowserRendererContract::SESSION_ACTION_SAVE_ASSETS, (object)[
+            'reason' => 'OK', 'captureId' => 'c5',
+            'files' => [(object)['fileId' => 'f1', 'assetId' => 'a3', 'form' => 'source', 'name' => 'a3-photo-1600.png', 'mimeType' => 'image/png',
+                'sourceUrl' => 'https://www.example.com/photo.png', 'width' => 1600, 'height' => 800, 'held' => true]],
+            'skipped' => [(object)['assetId' => 'a9', 'form' => 'source', 'reason' => 'NOT_BUFFERED', 'message' => 'the page did not load it']],
+        ]);
+        $this->scriptFilesPacket(['f1' => "\x89PNG\r\n\x1a\nphoto"]);
+        $requestDto = new PageAssetsSaveRequestDto();
+        $requestDto->ids = ['a3', 'a9'];
+        $responseDto = (new WiredAgentWebAssetsMCPPackage())->browserSaveAssets(
+            $requestDto, $this->browserAgentSessionsService, new BrowserAgentAnswersService(), $this->wiredBrowserDownloadsService,
+            $this->buildAnswersService(), $this->wiredBrowserDownloadsService->browserFileSinksService, $this->buildProvenance()
+        );
+
+        self::assertStringStartsWith('Download dl-1: done.', $responseDto->text);
+        self::assertStringContainsString('a3-photo-1600.png: drive/801 (web/example.com/assets/a3-photo-1600.png) · 1600×800 px', $responseDto->text);
+        self::assertStringContainsString('NOT_BUFFERED', $responseDto->text, 'a refused asset is named with its reason');
+        $saveRequest = $this->findRequests(BrowserRendererContract::SESSION_ACTION_SAVE_ASSETS)[0];
+        self::assertSame(['a3', 'a9'], $saveRequest->ids);
+        self::assertSame('source', $saveRequest->form);
+        self::assertSame(BrowserRendererService::DEFAULT_MAX_FILE_BYTES, $saveRequest->maxFileBytes, 'the host\'s per-file cap goes with the save');
+    }
+
+    public function testAnUnsureLogoListNeverClaimsASavedLogoAndShowsTheContactSheet(): void
+    {
+        $this->script(BrowserRendererContract::SESSION_ACTION_LOGO, (object)[
+            'reason' => 'OK', 'decision' => 'unsure', 'captureId' => 'c6',
+            'candidates' => [
+                (object)['candidate' => 1, 'source' => 'homeLink', 'type' => 'background', 'url' => 'https://www.example.com/logo.svg', 'width' => 210, 'height' => 35, 'confidence' => 0.55],
+                (object)['candidate' => 2, 'source' => 'topLogo', 'type' => 'img', 'url' => 'https://www.example.com/icon-ai.gif', 'width' => 64, 'height' => 64, 'confidence' => 0.45],
+            ],
+            'files' => [(object)['fileId' => 'f1', 'name' => 'logo-candidates.png', 'mimeType' => 'image/png', 'held' => true, 'preview' => true]],
+        ]);
+        $this->scriptFilesPacket(['f1' => "\x89PNG\r\n\x1a\nsheet"]);
+        $wiredAgentWebLogoMCPPackage = new WiredAgentWebLogoMCPPackage();
+        $responseDto = $wiredAgentWebLogoMCPPackage->browserFindLogo(
+            new LogoFindRequestDto(), $this->browserAgentSessionsService, new BrowserAgentAnswersService(), $this->wiredBrowserDownloadsService,
+            $this->buildAnswersService(), $this->wiredBrowserDownloadsService->browserFileSinksService, $this->buildProvenance()
+        );
+
+        self::assertStringStartsWith('Download dl-1: done.', $responseDto->text);
+        self::assertStringContainsString('no logo was saved', $responseDto->text);
+        self::assertStringContainsString('decision: unsure', $responseDto->text);
+        self::assertStringContainsString('1. homeLink background 210×35 px · confidence 0.55', $responseDto->text);
+        self::assertStringNotContainsString('logo.png', $responseDto->text, 'no logo file in a list');
+        self::assertCount(1, $wiredAgentWebLogoMCPPackage->recordingAIConversationMessagesService->appendedWidgets);
+        /** @var ImageGalleryConversationWidget $galleryWidget */
+        $galleryWidget = $wiredAgentWebLogoMCPPackage->recordingAIConversationMessagesService->appendedWidgets[0];
+        self::assertInstanceOf(ImageGalleryConversationWidget::class, $galleryWidget);
+        self::assertSame('drive/801', $galleryWidget->files[0]['reference']);
+        self::assertStringContainsString('browserFindLogo with that candidate', (string)$responseDto->buildPlatformNoteForModel());
+        self::assertNull($this->findRequests(BrowserRendererContract::SESSION_ACTION_LOGO)[0]->candidate);
+    }
+
+    public function testAChosenCandidateIsSavedIntoTheSiteFolder(): void
+    {
+        $this->script(BrowserRendererContract::SESSION_ACTION_LOGO, (object)[
+            'reason' => 'OK', 'decision' => 'unsure', 'captureId' => 'c7',
+            'chosen' => (object)['candidate' => 2, 'source' => 'topLogo', 'type' => 'svg', 'width' => 120, 'height' => 40, 'confidence' => 0.45],
+            'files' => [(object)['fileId' => 'f1', 'name' => 'logo.png', 'mimeType' => 'image/png', 'width' => 240, 'height' => 80, 'held' => true]],
+        ]);
+        $this->scriptFilesPacket(['f1' => "\x89PNG\r\n\x1a\nlogo"]);
+        $requestDto = new LogoFindRequestDto();
+        $requestDto->candidate = 2;
+        $responseDto = (new WiredAgentWebLogoMCPPackage())->browserFindLogo(
+            $requestDto, $this->browserAgentSessionsService, new BrowserAgentAnswersService(), $this->wiredBrowserDownloadsService,
+            $this->buildAnswersService(), $this->wiredBrowserDownloadsService->browserFileSinksService, $this->buildProvenance()
+        );
+
+        self::assertArrayHasKey('web/example.com/logo.png', $this->recordingDownloadFileSink->storedBytesByPath);
+        self::assertStringContainsString('logo.png: drive/801 (web/example.com/logo.png) · 240×80 px', $responseDto->text);
+        self::assertStringContainsString('Chosen candidate: 2. topLogo svg', $responseDto->text);
+        self::assertSame(2, $this->findRequests(BrowserRendererContract::SESSION_ACTION_LOGO)[0]->candidate);
+    }
+
+    public function testAClickDownloadIsSavedAndARefusalIsNamedWithItsReason(): void
+    {
+        $this->script(BrowserRendererContract::SESSION_ACTION_ACT, (object)[
+            'reason' => 'OK', 'url' => static::PAGE_URL, 'navigated' => false,
+            'downloads' => [
+                (object)['tab' => 't1', 'state' => 'stored', 'captureId' => 'c8', 'fileId' => 'f1', 'name' => 'preise.pdf', 'size' => 9, 'url' => 'https://www.example.com/preise.pdf', 'suggestedFilename' => 'preise.pdf'],
+                (object)['tab' => 't1', 'state' => 'refused', 'reason' => 'TOO_LARGE', 'message' => 'over 50 MiB', 'url' => 'https://www.example.com/film.mp4', 'suggestedFilename' => 'film.mp4'],
+            ],
+        ]);
+        $this->scriptFilesPacket(['f1' => '%PDF-1.4 x']);
+        $requestDto = new BrowserClickRequestDto();
+        $requestDto->ref = 'e31';
+        $requestDto->download = true;
+        $responseDto = (new WiredAgentWebBrowserMCPPackage())->browserClick(
+            $requestDto, $this->browserAgentSessionsService, new BrowserAgentAnswersService(), $this->wiredBrowserDownloadsService,
+            $this->buildAnswersService(), $this->wiredBrowserDownloadsService->browserFileSinksService, $this->buildProvenance()
+        );
+
+        self::assertArrayHasKey('web/example.com/files/preise.pdf', $this->recordingDownloadFileSink->storedBytesByPath);
+        self::assertStringContainsString('Download dl-1: done.', $responseDto->text);
+        self::assertStringContainsString('preise.pdf: drive/801 (web/example.com/files/preise.pdf)', $responseDto->text);
+        self::assertStringContainsString('Download refused: film.mp4 from https://www.example.com/film.mp4 · TOO_LARGE (over 50 MiB)', $responseDto->text);
+    }
+
+    public function testClickDownloadsSwitchedOffAreNamedAsSuch(): void
+    {
+        $this->script(BrowserRendererContract::SESSION_ACTION_ACT, (object)[
+            'reason' => 'OK', 'url' => static::PAGE_URL,
+            'downloads' => [(object)['state' => 'refused', 'reason' => 'CLICK_DOWNLOADS_OFF', 'url' => 'https://www.example.com/preise.pdf', 'suggestedFilename' => 'preise.pdf']],
+        ]);
+        $requestDto = new BrowserClickRequestDto();
+        $requestDto->ref = 'e31';
+        $responseDto = (new WiredAgentWebBrowserMCPPackage())->browserClick(
+            $requestDto, $this->browserAgentSessionsService, new BrowserAgentAnswersService(), $this->wiredBrowserDownloadsService,
+            $this->buildAnswersService(), $this->wiredBrowserDownloadsService->browserFileSinksService, $this->buildProvenance()
+        );
+        self::assertStringContainsString('· CLICK_DOWNLOADS_OFF', $responseDto->text);
+        self::assertStringContainsString('saveWebFile', (string)$responseDto->buildPlatformNoteForModel());
+        self::assertSame([], $this->recordingDownloadFileSink->storedBytesByPath);
+    }
+
+    public function testGetWebDownloadWithoutAnIdAnswersTheNewestJob(): void
+    {
+        $sinkContext = $this->browserAgentSessionsService->buildFileSinkContext($this->buildProvenance(), 'saveWebFile');
+        $this->wiredBrowserDownloadsService->createJob(BrowserDownload::KIND_FILES, $sinkContext, ['https://www.example.com/a.pdf'], new BrowserDownloadParameters());
+        $newestDownload = $this->wiredBrowserDownloadsService->createJob(BrowserDownload::KIND_FILES, $sinkContext, ['https://www.example.com/b.pdf'], new BrowserDownloadParameters());
+        $wiredAgentWebDownloadsMCPPackage = new WiredAgentWebDownloadsMCPPackage();
+        $wiredAgentWebDownloadsMCPPackage->wiredBrowserDownloadsService = $this->wiredBrowserDownloadsService;
+        $responseDto = $wiredAgentWebDownloadsMCPPackage->getWebDownload(new WebDownloadGetRequestDto(), $this->browserAgentSessionsService, $this->wiredBrowserDownloadsService, $this->buildAnswersService(), $this->buildProvenance());
+        self::assertSame($newestDownload->getPublicKey(), $responseDto->download, 'without an id: the newest job of the conversation');
+        self::assertStringStartsWith('Download ' . $newestDownload->getPublicKey(), $responseDto->text);
+    }
+
+    public function testEachSaveToolIsOfferedOnlyWithItsRendererFeatureAndADrive(): void
+    {
+        $featuresBrowserRendererService = new FeaturesBrowserRendererService();
+        $browserFileSinksService = $this->wiredBrowserDownloadsService->browserFileSinksService;
+        self::assertFalse(AgentWebSavesMCPPackage::isFeatureOffered(BrowserRendererContract::FEATURE_PAGE_SNAPSHOT, $featuresBrowserRendererService, $browserFileSinksService));
+        $featuresBrowserRendererService->features = [BrowserRendererContract::FEATURE_PAGE_CAPTURE, BrowserRendererContract::FEATURE_PAGE_SNAPSHOT];
+        self::assertTrue(AgentWebSavesMCPPackage::isFeatureOffered(BrowserRendererContract::FEATURE_PAGE_SNAPSHOT, $featuresBrowserRendererService, $browserFileSinksService));
+        self::assertFalse(AgentWebSavesMCPPackage::isFeatureOffered(BrowserRendererContract::FEATURE_LOGO_CANDIDATES, $featuresBrowserRendererService, $browserFileSinksService));
+        self::assertFalse(AgentWebSavesMCPPackage::isFeatureOffered(BrowserRendererContract::FEATURE_PAGE_SNAPSHOT, $featuresBrowserRendererService, new BrowserFileSinksService()), 'no drive, no save tool');
+    }
+
+    public function testASessionOpensWithTheHostsClickDownloadSettingsAndLimitsAreKept(): void
+    {
+        $scriptedRenderer = $this->wiredBrowserDownloadsService->scriptedDownloadRendererService;
+        $openingRequest = BrowserSessionRequest::forAction(BrowserRendererContract::SESSION_ACTION_NAVIGATE);
+        $openingRequest->url = static::PAGE_URL;
+        $scriptedRenderer->scriptedAnswers[] = $this->answer(BrowserRendererContract::SESSION_ACTION_NAVIGATE, (object)['reason' => 'OK', 'sessionKey' => 's9', 'limits' => (object)['maxTypedChars' => 150, 'acceptClickDownloads' => false]]);
+        $openingAnswer = $scriptedRenderer->runSessionAction($openingRequest);
+        self::assertFalse($scriptedRenderer->receivedRequests[0]->acceptClickDownloads, 'off by default, and said so');
+        self::assertNull($scriptedRenderer->receivedRequests[0]->maxDownloadBytes);
+        self::assertSame(150, $openingAnswer->sessionLimits?->maxTypedCharacters);
+        self::assertSame(150, $scriptedRenderer->findRendererMaxTypedCharacters());
+        self::assertSame(150, $this->browserAgentSessionsService->findMaxTypedTextCharacters(), 'browserType refuses what the renderer would refuse');
+
+        $nextRequest = BrowserSessionRequest::forAction(BrowserRendererContract::SESSION_ACTION_NAVIGATE, 's9');
+        $nextRequest->url = static::PAGE_URL;
+        $scriptedRenderer->runSessionAction($nextRequest);
+        self::assertNull($scriptedRenderer->receivedRequests[1]->acceptClickDownloads, 'only the call that opens the session carries it');
+
+        $captureRequest = BrowserSessionRequest::forAction(BrowserRendererContract::SESSION_ACTION_ANALYSE, 's9');
+        $captureRequest->analysisName = BrowserRendererContract::ANALYSIS_CAPTURE;
+        $scriptedRenderer->runSessionAction($captureRequest);
+        self::assertSame(BrowserRendererService::DEFAULT_MAX_FILE_BYTES, $scriptedRenderer->receivedRequests[2]->maxFileBytes, 'AI.Browser.files.maxFileBytes is no dead key');
+    }
+
+    public function testASessionWithClickDownloadsOnSendsTheCap(): void
+    {
+        $clickDownloadsRenderer = new ClickDownloadsOnBrowserRendererService();
+        $openRequest = BrowserSessionRequest::forAction(BrowserRendererContract::SESSION_ACTION_OPEN);
+        $clickDownloadsRenderer->runSessionAction($openRequest);
+        self::assertTrue($clickDownloadsRenderer->receivedRequests[0]->acceptClickDownloads);
+        self::assertSame(52428800, $clickDownloadsRenderer->receivedRequests[0]->maxDownloadBytes);
+        self::assertSame(['acceptClickDownloads' => true, 'maxDownloadBytes' => 52428800], $clickDownloadsRenderer->receivedRequests[0]->toRendererBody());
+    }
+
+    protected function buildAnswersService(): BrowserDownloadAnswersService
+    {
+        return new WiredBrowserDownloadAnswersService($this->wiredBrowserDownloadsService);
+    }
+
+    protected function script(string $action, object $data): void
+    {
+        $this->wiredBrowserDownloadsService->scriptedDownloadRendererService->scriptedAnswers[] = $this->answer($action, $data);
+    }
+
+    /** @param array<string, string> $bytesByFileId */
+    protected function scriptFilesPacket(array $bytesByFileId): void
+    {
+        $packetFiles = [];
+        foreach ($bytesByFileId as $fileId => $bytes) {
+            $packetFiles[] = (object)['fileId' => $fileId, 'size' => strlen($bytes), 'content' => base64_encode($bytes)];
+        }
+        $this->script(BrowserRendererContract::SESSION_ACTION_FILES, (object)['reason' => 'OK', 'files' => $packetFiles]);
+    }
+
+    protected function answer(string $action, object $data): BrowserSessionAnswer
+    {
+        $browserSessionAnswer = new BrowserSessionAnswer();
+        $browserSessionAnswer->httpStatusCode = 200;
+        $browserSessionAnswer->action = $action;
+        $browserSessionAnswer->fillFromRendererData($data);
+        return $browserSessionAnswer;
+    }
+
+    /** @return BrowserSessionRequest[] */
+    protected function findRequests(string $action): array
+    {
+        $browserSessionRequests = [];
+        foreach ($this->wiredBrowserDownloadsService->scriptedDownloadRendererService->receivedRequests as $browserSessionRequest) {
+            if ($browserSessionRequest->action === $action) {
+                $browserSessionRequests[] = $browserSessionRequest;
+            }
+        }
+        return $browserSessionRequests;
+    }
+
+    protected function buildProvenance(): AgentToolCallProvenance
+    {
+        /** @var AIConversationMessage $ownerMessage */
+        $ownerMessage = (new ReflectionClass(AIConversationMessage::class))->newInstanceWithoutConstructor();
+        $ownerMessage->role = AIConversationMessage::ROLE_USER;
+        $ownerMessage->authorType = AIConversationMessage::AUTHOR_USER;
+        $ownerMessage->messageType = AIConversationMessage::MESSAGE_TEXT;
+        $ownerMessage->message = 'Save the logo of example.com';
+        $ownerMessage->indexInConversation = 1;
+        $conversationMessages = new AIConversationMessages();
+        $conversationMessages->add($ownerMessage);
+        return new AgentToolCallProvenance(sourceUserMessage: $ownerMessage, conversationId: 7, conversationMessages: $conversationMessages);
+    }
+}

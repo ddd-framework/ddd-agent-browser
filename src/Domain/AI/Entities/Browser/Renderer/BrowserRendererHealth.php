@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DDD\Domain\AI\Entities\Browser\Renderer;
 
+use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserSessionLimits;
 use DDD\Domain\Base\Entities\ValueObject;
 
 /** The answer of the renderer's `GET /healthz` */
@@ -23,6 +24,9 @@ class BrowserRendererHealth extends ValueObject
 
     /** @var string[] What the renderer serves beyond the base contract (`pageCapture`, `fileFetch`) */
     public array $features = [];
+
+    /** @var BrowserSessionLimits|null `limits`: what the renderer accepts per typed text, file and click download (feature `requestCaps`) */
+    public ?BrowserSessionLimits $limits = null;
 
     /** @var string|null `pod.incarnation`: the answering process (16 hex, new at every start; the first part of its session keys) */
     public ?string $podIncarnation = null;

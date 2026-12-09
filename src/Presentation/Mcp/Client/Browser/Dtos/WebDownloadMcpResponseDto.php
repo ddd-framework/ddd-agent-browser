@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace DDD\Presentation\Mcp\Client\Browser\Dtos;
 
-use DDD\Domain\AI\Entities\MCPPackages\MCPToolResponsePlatformNoteProvider;
 use DDD\Presentation\Base\OpenApi\Attributes\Parameter;
 
 /**
@@ -14,11 +13,8 @@ use DDD\Presentation\Base\OpenApi\Attributes\Parameter;
  * lists every page in site.json), so the model never builds a path from the address. The platform's guidance (where the paths are, use them as named, foreign content) goes beside
  * the result ({@see buildPlatformNoteForModel()}): inside it the injection screening reads it as an instruction.
  */
-class WebDownloadMcpResponseDto extends BrowserMcpResponseDto implements MCPToolResponsePlatformNoteProvider
+class WebDownloadMcpResponseDto extends BrowserGuidedMcpResponseDto
 {
-    /** @var string[] The platform's guidance for the model, beside the result */
-    protected array $guidanceLines = [];
-
     /** @var string|null The download job (`dl-…`), for getWebDownload */
     #[Parameter(in: Parameter::RESPONSE, required: false)]
     public ?string $download = null;
@@ -38,17 +34,4 @@ class WebDownloadMcpResponseDto extends BrowserMcpResponseDto implements MCPTool
     /** @var string[] The manifest of each listed saved page as the drive holds it, in the order of `pageFolderPaths`; a page whose manifest the drive refused has none */
     #[Parameter(in: Parameter::RESPONSE, required: false)]
     public array $manifestPaths = [];
-
-    public function addGuidanceLine(?string $guidanceLine): static
-    {
-        if ($guidanceLine !== null && trim($guidanceLine) !== '') {
-            $this->guidanceLines[] = $guidanceLine;
-        }
-        return $this;
-    }
-
-    public function buildPlatformNoteForModel(): ?string
-    {
-        return $this->guidanceLines !== [] ? implode("\n", $this->guidanceLines) : null;
-    }
 }

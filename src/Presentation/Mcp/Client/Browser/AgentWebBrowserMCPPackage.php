@@ -5,8 +5,16 @@ declare(strict_types=1);
 namespace DDD\Presentation\Mcp\Client\Browser;
 
 use DDD\Domain\AI\Entities\Conversations\Agent\AgentToolCallProvenance;
+use DDD\Presentation\Mcp\Client\Browser\Dtos\BrowserGuidedMcpResponseDto;
+use DDD\Domain\AI\Services\Browser\Downloads\BrowserDownloadsService;
+use DDD\Domain\AI\Services\Browser\BrowserFileSinksService;
+use DDD\Domain\AI\Services\Browser\Agents\BrowserDownloadAnswersService;
+use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserClickDownload;
+use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownload;
+use DDD\Domain\AI\Entities\Browser\Captures\BrowserCaptureFiles;
+use DDD\Domain\AI\Entities\Browser\Captures\BrowserCaptureFile;
+use DDD\Domain\AI\Entities\Browser\Captures\BrowserCapture;
 use DDD\Domain\AI\Entities\Browser\BrowserAccountRights;
-use DDD\Domain\AI\Entities\MCPPackages\MCPPackage;
 use DDD\Domain\AI\Entities\MCPPackages\MCPRequiresAccountRights;
 use DDD\Domain\AI\Entities\MCPPackages\MCPTool;
 use DDD\Domain\AI\Entities\MCPPackages\MCPToolEffect;
@@ -46,7 +54,7 @@ use DDD\Presentation\Mcp\Dtos\MCPToolResponse;
  * operator's consent), and a submission the renderer stopped runs only after the operator's yes, once.
  */
 #[MCPRequiresAccountRights(BrowserAccountRights::USE_BROWSER)]
-class AgentWebBrowserMCPPackage extends MCPPackage
+class AgentWebBrowserMCPPackage extends AgentWebSavesMCPPackage
 {
     public static ?string $name = 'agent.web.browser';
 
@@ -154,23 +162,107 @@ class AgentWebBrowserMCPPackage extends MCPPackage
     /**
      * Click a link or button by its ref from the newest snapshot. Answers what changed: a new URL or dialog and the
      * changed region. A click that would send a form to another site, or post a form, stops and asks the operator.
+     * `download: true` for a button or link that downloads a file (a PDF behind a button): the file is saved into the
+     * own drive (<web root>/<domain>/files, or `folder`) and the answer names it, or why it was refused; a download a
+     * click starts is saved in any case.
      *
      * @example {"ref": "e12"}
+     * @example {"ref": "e31", "download": true}
      */
     #[MCPTool]
     #[MCPToolEffect(MCPToolEffect::READ)]
     #[MCPToolReturnsUntrustedContent('the text of a third-party web page')]
     #[MCPToolRefreshesState('a click changes the page')]
-    #[MCPToolExecutionTimeout(140, 'an action the renderer stops as a submission and its released repeat; PHP waits up to 65 s per renderer call')]
-    #[MCPToolSummary('Click a ref (link/button) of the newest snapshot; answers what changed. A form submission stops for the operator\'s yes.')]
+    #[MCPToolExecutionTimeout(180, 'an action the renderer stops as a submission and its released repeat (PHP waits up to 65 s per renderer call), plus the detach window of a click download')]
+    #[MCPToolSummary('Click a ref (link/button) of the newest snapshot; answers what changed. download: true saves the file the click downloads into the drive. A form submission stops for the operator\'s yes.')]
     public function browserClick(
         BrowserClickRequestDto $requestDto,
         BrowserAgentSessionsService $browserAgentSessionsService,
         BrowserAgentAnswersService $browserAgentAnswersService,
+        BrowserDownloadsService $browserDownloadsService,
+        BrowserDownloadAnswersService $browserDownloadAnswersService,
+        BrowserFileSinksService $browserFileSinksService,
         AgentToolCallProvenance $callProvenance
-    ): BrowserMcpResponseDto {
+    ): BrowserGuidedMcpResponseDto {
+        $browserAgentSessionsService->requireInteractiveBrowsing();
+        $folderPath = $requestDto->download === true ? $this->readFolder($requestDto->folder) : null;
+        $browserSession = $browserAgentSessionsService->findSessionOfCall($callProvenance, false);
         $browserSessionRequest = $this->buildActRequest('click', $requestDto->ref);
-        return $this->runAct($browserSessionRequest, 'Clicked ' . $requestDto->ref, $browserAgentSessionsService, $browserAgentAnswersService, $callProvenance, __FUNCTION__);
+        static::throwUnlessValidRef($browserSessionRequest->ref, __FUNCTION__, true);
+        $browserSessionRequest->sessionKey = $browserSession->sessionKey;
+        $browserSessionAnswer = $browserAgentSessionsService->runActWithSubmissionRule($callProvenance, $browserSession, $browserSessionRequest, __FUNCTION__);
+        $this->throwIfRefused($browserSessionAnswer, $browserAgentAnswersService);
+        $browserGuidedMcpResponseDto = BrowserGuidedMcpResponseDto::withText($browserAgentAnswersService->buildActText($browserSessionAnswer, 'Clicked ' . $requestDto->ref));
+        $downloadLines = [];
+        foreach ($browserSessionAnswer->clickDownloads?->getElements() ?? [] as $browserClickDownload) {
+            $downloadLines[] = $this->saveClickDownload($browserClickDownload, $browserSession, $folderPath, $browserGuidedMcpResponseDto, $browserAgentSessionsService, $browserDownloadsService, $browserDownloadAnswersService, $browserFileSinksService, $callProvenance);
+        }
+        if ($downloadLines === [] && $requestDto->download === true) {
+            $downloadLines[] = 'No download started with this click (the link opened a page, or the browser renderer is older than click downloads).';
+        }
+        if ($downloadLines !== []) {
+            $browserGuidedMcpResponseDto->text .= "\n" . implode("\n", $downloadLines);
+        }
+        return $browserGuidedMcpResponseDto;
+    }
+
+    /** @var string Guidance beside a download the installation refuses (click downloads off) */
+    public const string CLICK_DOWNLOADS_OFF_GUIDANCE = 'Click downloads are switched off in this installation: save the file by its address with saveWebFile (a link\'s ref works as well).';
+
+    /**
+     * One download the click started: a stored one goes from the renderer into the own drive (a job: its id, file and
+     * drive reference in the line), a refused one is named with the renderer's reason.
+     */
+    protected function saveClickDownload(
+        BrowserClickDownload $browserClickDownload,
+        BrowserSession $browserSession,
+        ?string $folderPath,
+        BrowserGuidedMcpResponseDto $browserGuidedMcpResponseDto,
+        BrowserAgentSessionsService $browserAgentSessionsService,
+        BrowserDownloadsService $browserDownloadsService,
+        BrowserDownloadAnswersService $browserDownloadAnswersService,
+        BrowserFileSinksService $browserFileSinksService,
+        AgentToolCallProvenance $callProvenance
+    ): string {
+        $downloadName = $browserClickDownload->suggestedFilename ?? $browserClickDownload->name ?? 'a file';
+        if (!$browserClickDownload->isStored()) {
+            if ($browserClickDownload->reason === BrowserClickDownload::REASON_CLICK_DOWNLOADS_OFF) {
+                $browserGuidedMcpResponseDto->addGuidanceLine(static::CLICK_DOWNLOADS_OFF_GUIDANCE);
+            }
+            return 'Download refused: ' . $downloadName . ($browserClickDownload->url !== null ? ' from ' . $browserClickDownload->url : '')
+                . ' · ' . ($browserClickDownload->reason ?? 'FAILED') . ($browserClickDownload->message !== null ? ' (' . $browserClickDownload->message . ')' : '');
+        }
+        if (!$browserFileSinksService->hasFileSink()) {
+            return 'Download held by the browser, not saved: ' . $downloadName . ' (this installation has no drive for files).';
+        }
+        $browserCaptureFile = new BrowserCaptureFile();
+        $browserCaptureFile->fileId = $browserClickDownload->fileId;
+        $browserCaptureFile->role = BrowserCaptureFile::ROLE_OTHER;
+        $browserCaptureFile->name = $browserFileSinksService->sanitizeFileName($downloadName, 'download');
+        $browserCaptureFile->sourceUrl = $browserClickDownload->url;
+        $browserCaptureFile->size = $browserClickDownload->size;
+        $browserCaptureFile->sha256 = $browserClickDownload->sha256;
+        $browserCaptureFile->isHeld = true;
+        $browserCaptureFiles = new BrowserCaptureFiles();
+        $browserCaptureFiles->add($browserCaptureFile);
+        $browserCapture = new BrowserCapture();
+        $browserCapture->captureId = $browserClickDownload->captureId;
+        $browserCapture->files = $browserCaptureFiles;
+        $browserDownload = $this->saveHeldFiles(
+            BrowserDownload::KIND_ASSETS,
+            $browserSession,
+            $browserCapture,
+            $folderPath ?? $browserFileSinksService->buildWebFolder($browserClickDownload->url ?? $browserSession->currentUrl) . '/files',
+            $browserAgentSessionsService,
+            $browserDownloadsService,
+            $callProvenance,
+            'browserClick'
+        );
+        $agentBackgroundJob = $this->detachIntoBackgroundJob($browserDownload, $callProvenance);
+        foreach ($browserDownloadAnswersService->buildGuidanceLines($browserDownload, $agentBackgroundJob) as $guidanceLine) {
+            $browserGuidedMcpResponseDto->addGuidanceLine($guidanceLine);
+        }
+        return $browserDownloadAnswersService->buildHeldFilesAnswer($browserDownload, $agentBackgroundJob);
     }
 
     /**
@@ -195,7 +287,7 @@ class AgentWebBrowserMCPPackage extends MCPPackage
         AgentToolCallProvenance $callProvenance
     ): BrowserMcpResponseDto {
         $browserAgentSessionsService->requireInteractiveBrowsing();
-        $maxTypedTextCharacters = $browserAccessService->getMaxTypedTextCharacters();
+        $maxTypedTextCharacters = $browserAgentSessionsService->findMaxTypedTextCharacters();
         if (mb_strlen($requestDto->text) > $maxTypedTextCharacters) {
             throw new BadRequestException('A typed text has at most ' . $maxTypedTextCharacters . ' characters: nothing was typed.');
         }

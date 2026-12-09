@@ -35,6 +35,12 @@ class RecordingDownloadFileSink implements BrowserFileSink
     /** @var array<string, string> The name the sink keeps a file under, by the name it was handed (a drive that renames a taken name) */
     public array $renamedFileNames = [];
 
+    /** @var bool Whether the sink names a drive reference (`drive/<n>`) for each stored file, as a drive with ids does */
+    public bool $namesReferences = false;
+
+    /** @var int The id of the next reference it names */
+    public int $nextReferenceId = 801;
+
     /** @var int How often findStoredFiles was asked */
     public int $lookupCount = 0;
 
@@ -52,6 +58,7 @@ class RecordingDownloadFileSink implements BrowserFileSink
         $browserStoredFile->contentType = $browserFileToStore->contentType;
         $browserStoredFile->sizeBytes = $browserFileToStore->getSizeBytes();
         $browserStoredFile->sha256 = $browserFileToStore->getOrComputeSha256();
+        $browserStoredFile->reference = $this->namesReferences ? 'drive/' . $this->nextReferenceId++ : null;
         return $browserStoredFile;
     }
 

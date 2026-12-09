@@ -10,7 +10,8 @@ declare(strict_types=1);
  * A config file replaces the module's default file as a whole: keep every key.
  */
 return [
-    // bytes one fetched file may have (the renderer refuses more as well)
+    // bytes one file of the page may have: sent as `maxFileBytes` with the asset export, the page capture, saveAssets and
+    // the logo (the renderer caps it at its own limit and refuses more)
     'maxFileBytes' => 26214400,
     // assets one browserExportAssets call stores at most
     'maxAssetsPerExport' => 20,

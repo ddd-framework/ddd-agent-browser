@@ -50,6 +50,21 @@ class BrowserCaptureFile extends ValueObject
     /** @var int|null A screenshot part: its top edge in the page, CSS pixels */
     public ?int $top = null;
 
+    /** @var string|null `pageSnapshot`: the file's path inside the snapshot folder (`index.html`, `css/site.css`) */
+    public ?string $path = null;
+
+    /** @var string|null `saveAssets`: the asset id the file was saved from (`a3`) */
+    public ?string $assetId = null;
+
+    /** @var string|null `saveAssets`: `source`, `svg` or `png` */
+    public ?string $form = null;
+
+    /** @var int|null `pageSnapshot`: the HTTP status the page loaded the file with */
+    public ?int $status = null;
+
+    /** @var bool `logo` without a candidate: the contact sheet of the candidates (`logo-candidates.png`) */
+    public bool $isPreview = false;
+
     public function hasKnownHash(): bool
     {
         return $this->sha256 !== null && preg_match('/^[0-9a-f]{64}$/', $this->sha256) === 1;
@@ -74,6 +89,10 @@ class BrowserCaptureFile extends ValueObject
     public const string ROLE_OTHER = 'other';
     public const string ROLE_SCREENSHOT = 'screenshot';
     public const string ROLE_HTML = 'html';
+    /** @var string `pageSnapshot`: the rendered DOM (`index.html`) */
+    public const string ROLE_DOM = 'dom';
+    /** @var string `pageSnapshot`: the renderer's `manifest.json` of the snapshot */
+    public const string ROLE_MANIFEST = 'manifest';
 
     /** @var string[] The roles of pictures */
     public const array PICTURE_ROLES = [self::ROLE_IMAGE, self::ROLE_BACKGROUND, self::ROLE_POSTER, self::ROLE_SOCIAL_PREVIEW, self::ROLE_ICON, self::ROLE_LOGO];

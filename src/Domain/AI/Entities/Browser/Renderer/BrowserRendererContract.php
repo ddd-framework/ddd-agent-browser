@@ -37,12 +37,21 @@ class BrowserRendererContract
     /** @var string The held bytes of a page capture (feature `pageCapture`) */
     public const string SESSION_ACTION_FILES = 'files';
     public const string SESSION_ACTION_CLOSE = 'close';
+    /** @var string The whole rendered page as the files of one folder (feature `pageSnapshot`) */
+    public const string SESSION_ACTION_PAGE_SNAPSHOT = 'pageSnapshot';
+    /** @var string The page's assets one by one, with ids `a<n>` (feature `assetList`) */
+    public const string SESSION_ACTION_ASSETS = 'assets';
+    /** @var string Assets by id or ref as source, svg or png (feature `assetList`) */
+    public const string SESSION_ACTION_SAVE_ASSETS = 'saveAssets';
+    /** @var string The logo candidates with a contact sheet, or the files of one candidate (feature `logoCandidates`) */
+    public const string SESSION_ACTION_LOGO = 'logo';
 
     /** @var string[] Every session route segment */
     public const array SESSION_ACTIONS = [
         self::SESSION_ACTION_OPEN, self::SESSION_ACTION_NAVIGATE, self::SESSION_ACTION_SNAPSHOT, self::SESSION_ACTION_ACT,
         self::SESSION_ACTION_SCREENSHOT, self::SESSION_ACTION_TABS, self::SESSION_ACTION_ANALYSE, self::SESSION_ACTION_FILES,
-        self::SESSION_ACTION_LOG, self::SESSION_ACTION_CLOSE,
+        self::SESSION_ACTION_LOG, self::SESSION_ACTION_CLOSE, self::SESSION_ACTION_PAGE_SNAPSHOT, self::SESSION_ACTION_ASSETS,
+        self::SESSION_ACTION_SAVE_ASSETS, self::SESSION_ACTION_LOGO,
     ];
 
     /** @var string The analysis that answers a page as files for a download (without bytes) */
@@ -53,6 +62,45 @@ class BrowserRendererContract
 
     /** @var string `/healthz` features: the stream route */
     public const string FEATURE_FILE_FETCH = 'fileFetch';
+
+    /** @var string `/healthz` features: the `pageSnapshot` action */
+    public const string FEATURE_PAGE_SNAPSHOT = 'pageSnapshot';
+
+    /** @var string `/healthz` features: `assets`, `saveAssets` and asset ids in text snapshots */
+    public const string FEATURE_ASSET_LIST = 'assetList';
+
+    /** @var string `/healthz` features: `acceptClickDownloads` of `open`, `downloads[]` of `act` and `navigate` */
+    public const string FEATURE_CLICK_DOWNLOADS = 'clickDownloads';
+
+    /** @var string `/healthz` features: the `logo` action and the rebuilt logo ranking */
+    public const string FEATURE_LOGO_CANDIDATES = 'logoCandidates';
+
+    /** @var string `/healthz` features: the per-request caps `maxFileBytes`, `maxBytes`, `maxDownloadBytes` and the session's `limits` */
+    public const string FEATURE_REQUEST_CAPS = 'requestCaps';
+
+    /** @var string The analysis that exports stylesheets, logo, screenshots and fonts with their bytes */
+    public const string ANALYSIS_ASSETS = 'assets';
+
+    /** @var string[] The forms `saveAssets` stores an asset in */
+    public const array SAVE_ASSET_FORMS = ['source', 'svg', 'png'];
+
+    /** @var string[] The asset kinds `assets` lists */
+    public const array ASSET_KINDS = ['image', 'background', 'svg', 'icon', 'stylesheet', 'font', 'media', 'document', 'data'];
+
+    /** @var string The logo decision of a clear best candidate (stored without a choice) */
+    public const string LOGO_DECISION_CLEAR = 'clear';
+
+    /** @var string The logo decision when the best candidate is not clearly ahead */
+    public const string LOGO_DECISION_UNSURE = 'unsure';
+
+    /** @var string The logo decision when the page shows no candidate */
+    public const string LOGO_DECISION_NONE = 'none';
+
+    /** @var string A logo left out by `analyse assets` or a capture because the best candidate is not clearly ahead */
+    public const string SKIP_REASON_UNSURE = 'UNSURE';
+
+    /** @var string The pattern of an asset id (`a3`) */
+    public const string ASSET_ID_PATTERN = '/^a\d+$/';
 
     /** @var string Response header of a stream: `OK` (every other outcome is JSON) */
     public const string FETCH_HEADER_REASON = 'X-Fetch-Reason';

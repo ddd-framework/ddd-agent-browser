@@ -210,6 +210,79 @@ class BrowserAgentSessionsService extends Service
     }
 
     /**
+     * The address a link of the session's newest snapshot points to, by its ref: the ref's subtree in mode
+     * interactive, its own line's target (`→ …`), resolved against the page. A ref that is no link, a target cut in the
+     * snapshot or a non-http(s) target is refused with what to do instead.
+     * @throws BadRequestException
+     */
+    public function findLinkUrlOfRef(?AgentToolCallProvenance $callProvenance, string $ref, string $toolName): string
+    {
+        $browserSession = $this->findSessionOfCall($callProvenance, false);
+        $browserSessionRequest = BrowserSessionRequest::forAction(BrowserRendererContract::SESSION_ACTION_SNAPSHOT, $browserSession->sessionKey);
+        $browserSessionRequest->mode = 'interactive';
+        $browserSessionRequest->ref = $ref;
+        $browserSessionRequest->maxChars = 2000;
+        $browserSessionAnswer = $this->runAction($browserSession, $browserSessionRequest, $toolName);
+        if ($browserSessionAnswer->reason === BrowserRendererContract::REASON_STALE_REF) {
+            throw new BadRequestException('STALE_REF: ' . $ref . ' is not in the newest snapshot. Take browserSnapshot (mode interactive) and use a link\'s ref from it.');
+        }
+        if (!$browserSessionAnswer->isOk()) {
+            throw new BadRequestException('The link of ' . $ref . ' could not be read (' . ($browserSessionAnswer->reason ?? $browserSessionAnswer->error ?? 'no answer') . ').');
+        }
+        $linkTarget = static::findLinkTargetOfRef((string)$browserSessionAnswer->snapshotText, $ref);
+        $pageUrl = $browserSessionAnswer->finalUrl ?? $browserSession->currentUrl;
+        $linkUrl = $linkTarget !== null ? static::resolveUrlAgainstPage($linkTarget, $pageUrl) : null;
+        if ($linkUrl === null) {
+            throw new BadRequestException($ref . ' is no link to a file of the page (no http(s) address, or the snapshot cut it): use a link\'s ref, or pass the full address as `url`.');
+        }
+        return $linkUrl;
+    }
+
+    /** The target of the line that carries the ref (`… [ref=e12] → /files/price.pdf`); null when it has none or the snapshot cut it */
+    public static function findLinkTargetOfRef(string $snapshotText, string $ref): ?string
+    {
+        foreach (preg_split('/\R/', $snapshotText) ?: [] as $snapshotLine) {
+            if (!str_contains($snapshotLine, '[ref=' . $ref . ']')) {
+                continue;
+            }
+            if (preg_match('/→ (\S+)\s*$/u', $snapshotLine, $matches) !== 1 || str_ends_with($matches[1], '…')) {
+                return null;
+            }
+            return $matches[1];
+        }
+        return null;
+    }
+
+    /** A link target as a snapshot shows it (a path of the page's site, or a full address) as a full http(s) address; null for anything else */
+    public static function resolveUrlAgainstPage(string $linkTarget, ?string $pageUrl): ?string
+    {
+        if (preg_match('~^https?://~i', $linkTarget) === 1) {
+            return $linkTarget;
+        }
+        if (!str_starts_with($linkTarget, '/') || str_starts_with($linkTarget, '//') || $pageUrl === null) {
+            return null;
+        }
+        $scheme = parse_url($pageUrl, PHP_URL_SCHEME);
+        $host = parse_url($pageUrl, PHP_URL_HOST);
+        if (!is_string($scheme) || !is_string($host) || !in_array(strtolower($scheme), ['http', 'https'], true)) {
+            return null;
+        }
+        $port = parse_url($pageUrl, PHP_URL_PORT);
+        return strtolower($scheme) . '://' . $host . ($port !== null ? ':' . $port : '') . $linkTarget;
+    }
+
+    /**
+     * The characters one typed text may have: the host's `AI.Browser.sessions.maxTypedTextCharacters`, lowered to the
+     * renderer's `limits.maxTypedChars` when an opening answer named it (a longer text the renderer would refuse).
+     */
+    public function findMaxTypedTextCharacters(): int
+    {
+        $maxTypedTextCharacters = $this->getBrowserAccessService()->getMaxTypedTextCharacters();
+        $rendererMaxTypedCharacters = $this->getBrowserRendererService()->findRendererMaxTypedCharacters();
+        return $rendererMaxTypedCharacters !== null ? min($maxTypedTextCharacters, $rendererMaxTypedCharacters) : $maxTypedTextCharacters;
+    }
+
+    /**
      * What the operator wrote and what the conversation's tool results showed.
      * @param AgentToolCallProvenance|null $callProvenance
      * @return BrowserOriginTexts
@@ -227,7 +300,12 @@ class BrowserAgentSessionsService extends Service
                 $resultTexts[] = (string)($conversationMessage->toolCall->result ?? '');
             }
         }
-        return BrowserOriginTexts::fromTexts($operatorTexts, $resultTexts);
+        $browserOriginTexts = BrowserOriginTexts::fromTexts($operatorTexts, $resultTexts);
+        $conversationId = $callProvenance?->getTreeRootConversationIdForToolCall();
+        if ($conversationId !== null) {
+            $browserOriginTexts->sessionPageUrl = $this->getBrowserSessionsService()->findOpenSessionOfConversation($conversationId)?->currentUrl;
+        }
+        return $browserOriginTexts;
     }
 
     /**

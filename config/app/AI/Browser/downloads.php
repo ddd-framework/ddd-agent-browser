@@ -36,4 +36,10 @@ return [
     'busyRetrySeconds' => 30,
     // characters of one tool answer
     'maxAnswerCharacters' => 6000,
+    // whether a browser session stores the downloads a click starts (a PDF behind a button); sent when a session opens.
+    // Off: the click's answer names the refused download (CLICK_DOWNLOADS_OFF). The renderer checks the final address
+    // like every request; the file is stored, never opened (renderer feature `clickDownloads`)
+    'acceptClickDownloads' => false,
+    // bytes one click download may have (sent when a session opens; the renderer caps it at its own limit, 50 MiB)
+    'maxDownloadBytes' => 52428800,
 ];

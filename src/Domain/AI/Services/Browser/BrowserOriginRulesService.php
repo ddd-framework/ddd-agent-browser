@@ -45,6 +45,43 @@ class BrowserOriginRulesService extends Service
                 return true;
             }
         }
+        return $this->isUrlOfNamedHostSeenOnSessionPage($url, $browserOriginTexts);
+    }
+
+    /**
+     * An address of a host the operator named, on the host of the browser session's page, that a result of the
+     * conversation showed as the page's own link or file (a snapshot shows a link of the same site as its path:
+     * `→ /files/price.pdf`, `](/files/price.pdf)`): the session page linked or loaded it. Only the operator's question
+     * falls away; the address guard still checks every hop.
+     */
+    public function isUrlOfNamedHostSeenOnSessionPage(string $url, BrowserOriginTexts $browserOriginTexts): bool
+    {
+        $host = $this->extractHost($url);
+        $sessionPageHost = $browserOriginTexts->sessionPageUrl !== null ? $this->extractHost($browserOriginTexts->sessionPageUrl) : null;
+        if ($host === null || $sessionPageHost !== $host) {
+            return false;
+        }
+        $isNamedHost = false;
+        foreach ($browserOriginTexts->operatorTexts as $operatorText) {
+            if ($this->namesHost($operatorText, $host)) {
+                $isNamedHost = true;
+                break;
+            }
+        }
+        if (!$isNamedHost) {
+            return false;
+        }
+        $path = (string)parse_url($url, PHP_URL_PATH);
+        $query = parse_url($url, PHP_URL_QUERY);
+        $pathForm = ($path !== '' ? $path : '/') . (is_string($query) && $query !== '' ? '?' . $query : '');
+        if ($pathForm === '/') {
+            return false;
+        }
+        foreach ($browserOriginTexts->resultTexts as $resultText) {
+            if (preg_match('/(?<=[\s(])' . preg_quote($pathForm, '/') . '(?=$|[\s"\'<>)\]},;|]|[.,!?:](?:\s|$))/u', $resultText) === 1) {
+                return true;
+            }
+        }
         return false;
     }
 

@@ -85,6 +85,17 @@ class WiredBrowserDownloadsService extends BrowserDownloadsService
         return $browserDownload;
     }
 
+    public function findNewestJobOfConversation(?int $conversationId): ?BrowserDownload
+    {
+        $newestDownload = null;
+        foreach ($this->rows->downloads as $browserDownload) {
+            if ((int)$browserDownload->conversationId === $conversationId && ($newestDownload === null || (int)$browserDownload->id > (int)$newestDownload->id)) {
+                $newestDownload = $browserDownload;
+            }
+        }
+        return $newestDownload !== null ? $this->findWithoutRights((int)$newestDownload->id) : null;
+    }
+
     /** The row as stored: the object of the row with the stored state */
     public function findWithoutRights(int $browserDownloadId): ?BrowserDownload
     {

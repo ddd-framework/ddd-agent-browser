@@ -18,6 +18,9 @@ class BrowserOriginTexts extends ValueObject
     /** @var string[] The results of the conversation's tool calls */
     public array $resultTexts = [];
 
+    /** @var string|null The page the conversation's browser session shows now; null without an open session */
+    public ?string $sessionPageUrl = null;
+
     /**
      * @param string[] $operatorTexts
      * @param string[] $resultTexts

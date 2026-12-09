@@ -22,8 +22,13 @@ Short names are relative to `DDD\Domain\AI\{Entities,Services,Repo}\Browser\…`
 |---|---|
 | `saveWebPage` | one page or several (`url` / `urls`), or without an address the page open in the browser session as it is now (after clicks); `parts` (`AgentWebDownloadsMCPPackage::PARTS`: text, html, images, screenshots, logo, stylesheets, fonts, media, all), `images` content / all, `device` desktop / mobile |
 | `saveWebSite` | a whole site as a job: from the start page every page of the same host (www. is the same host) reached by links, breadth first, each address once; a page whose text equals a saved one is not followed. `maxPages` (≥ 1), `maxDepth` (≥ 0), `pathPrefix` (normalised to a leading `/`), `folder` (a folder of the own drive the operator named; replaces `<web root>/<domain>`) |
-| `saveWebFile` | files by address (`url` / `urls`), any size: streamed, continued at its offset after an interruption; type read from the bytes, nothing is run |
-| `getWebDownload` | the state of a job of this conversation (`download`: `dl-…`); `action` `stop` (what is stored stays; its background job CANCELLED, no notification) or `resume` (a stopped or stalled job; a new background job; refused for a job saved from the browser session whose session has ended or shows another page: `BrowserDownloadsService::findResumeRefusal()`, `SESSION_ENDED_RESUME_REFUSAL`, save the page again) |
+| `saveWebFile` | files by address (`url` / `urls`) or a link's `ref` of the session's newest snapshot (`BrowserAgentSessionsService::findLinkUrlOfRef()`; runs like following the link, no operator question), any size: streamed, continued at its offset after an interruption; type read from the bytes, nothing is run |
+| `browserSavePageSnapshot` | the session's page as one folder (`<web root>/<domain>/snapshots/<slug>-<YYYYmmdd-HHMMSS>` or below `folder`): the renderer's `index.html`, screenshot, `css/`, `img/`, … and its `manifest.json`; `maxMegabytes` asks for less than the store; what did not fit is listed (`cap`, `notBuffered`). Job kind `SNAPSHOT`. Package `agent.web.downloads.snapshot`, feature `pageSnapshot` |
+| `browserListAssets` | the session page's assets with ids (`a3`), kind, region, pixel size, type, bytes, alt, ref, address; `kinds`, `cursor`, `limit` (≤ 200). READ. Package `agent.web.downloads.assets`, feature `assetList` |
+| `browserSaveAssets` | `ids` (≤ 20) or one `ref`, `form` source / svg / png, `folder` (default `<web root>/<domain>/assets`). Job kind `ASSETS`; refusals (`NOT_BUFFERED`, `NO_SVG`, …) as failed rows with the reason |
+| `browserFindLogo` | without `candidate`: the top 5 with confidence and the decision; stores only `logo-candidates.png` and shows it as an `ImageGallery` (one tile, `selection: none`, name `logo`) when the sink named a reference; never a saved logo. `candidate` 1–5 saves that candidate's files into `<web root>/<domain>`. Package `agent.web.downloads.logo`, feature `logoCandidates` |
+| `browserClick` `download: true` | a stored click download goes into `<web root>/<domain>/files` (or `folder`) as an `ASSETS` job; a refused one is named with the renderer's reason (`CLICK_DOWNLOADS_OFF` adds the platform note to use `saveWebFile`) |
+| `getWebDownload` | the state of a job of this conversation (`download`: `dl-…`; left out: the newest job, `BrowserDownloadsService::findNewestJobOfConversation()`); `action` `stop` (what is stored stays; its background job CANCELLED, no notification) or `resume` (a stopped or stalled job; a new background job; refused for a job saved from the browser session whose session has ended or shows another page: `BrowserDownloadsService::findResumeRefusal()`, `SESSION_ENDED_RESUME_REFUSAL`, save the page again) |
 
 - Package `Presentation\Mcp\Client\Browser\AgentWebDownloadsMCPPackage`, package id `agent.web.downloads`, right
   `BrowserAccountRights::USE_BROWSER`. `isAvailable()` needs the browser package available, a file sink
@@ -52,7 +57,11 @@ Short names are relative to `DDD\Domain\AI\{Entities,Services,Repo}\Browser\…`
   `markJobStalledIfWithoutProgress()`, `stopJobByAdministrator()`, `resumeJobByAdministrator()`, `endBackgroundJob()`,
   `ensureBackgroundJob()`, `purgeJobsEndedBefore()`), `BrowserDownloadWorkService` (capture, fetch, store),
   `BrowserDownloadPagesService`, `BrowserDownloadFilesService`, `BrowserDownloadsAdminService`; answers
-  `Services\Agents\BrowserDownloadAnswersService`, the end report `BrowserDownloadReportsService::buildReportText()`
+  `Services\Agents\BrowserDownloadAnswersService` (a finished job's answer starts with `buildFinishedLine()`:
+  `Download dl-<n>: done.`; held-file jobs answer `buildHeldFilesAnswer()`; file lines carry the drive reference and,
+  for a picture, `W×H px`; guidance `LOGO_UNSURE_GUIDANCE` when the renderer skipped the logo `UNSURE`,
+  `LOOK_BEFORE_NAMING_GUIDANCE`), jobs of held files `BrowserDownloadsService::createJobOfHeldFiles()` (kinds
+  `SNAPSHOT`, `ASSETS`: one CAPTURED page with the capture id, rows from the renderer's answer), the end report `BrowserDownloadReportsService::buildReportText()`
   (the outcome text of the background job); the bridge to ddd-agents
   `Services\Agents\BackgroundJobs\BrowserDownloadBackgroundJobsService` and the provider
   `BrowserDownloadBackgroundJobProviderService` ([Background jobs of ddd-agents](#background-jobs-of-ddd-agents)).
@@ -248,6 +257,11 @@ with a result, so its texts that say what to do go into the platform note:
 | `findStoredFiles(BrowserFilesToStore, BrowserFileSinkContext): BrowserStoredFiles` | the files the context's drive already holds under the SHA-256 of the given files, below their target folder; never throws (nothing found = empty) |
 | `findFileStates(BrowserStoredFiles, BrowserFileSinkContext): BrowserStoredFiles` | the current state of files stored before, by `path`: `stored` once the scan released a file, `scanPending`, `quarantined`, `failed` with `refusalReason`; never throws (an unknown file is left out) |
 
+`BrowserStoredFile::$reference` (optional): the file's drive reference (`drive/812`). The work service keeps it in
+`BrowserDownloadFileOrigins::$driveReference` (the JSON column `origins`, no schema change) and every answer names it
+before the path (`BrowserDownloadAnswersService::buildStoredFileReferenceText()`); `browserFindLogo` needs it for its
+gallery. A sink without it keeps working (paths only).
+
 `BrowserStoredFile` states: `STATE_STORED`, `STATE_DUPLICATE`, `STATE_SCAN_PENDING`, `STATE_LOCKED`,
 `STATE_QUARANTINED`, `STATE_FAILED`, `STATE_REFUSED`. A file is fetched by the renderer's stream route into
 a local file (`Entities\Files\BrowserFetchedFile`, `BrowserFetchStreamWriter`: constant memory, continued at
@@ -286,7 +300,10 @@ a local file (`Entities\Files\BrowserFetchedFile`, `BrowserFetchStreamWriter`: c
 when it fits the rest of it), `stallTimeoutSeconds` 1800 (read by the background job's check), `packetFileIds` 200 (the
 renderer answers at most 8 MB per `files` packet and names the rest), `fileTimeoutSeconds` 60 (a stream without a
 byte stops and continues at its offset), `busyRetrySeconds` 30, `maxAnswerCharacters` 6000, `rootFolder` `web` (the
-web root, see "Where the files land"). The window of a tool call
+web root, see "Where the files land"), `acceptClickDownloads` false (sent when a session opens; the renderer stores
+the downloads a click starts), `maxDownloadBytes` 52428800 (one click download, capped by the renderer).
+`config/app/AI/Browser/files.php`: `maxFileBytes` 26214400 is sent as `maxFileBytes` with `analyse assets|capture`,
+`saveAssets` and `logo` (`BrowserRendererService::prepareSessionRequest()`). The window of a tool call
 is ddd-agents' `AI.backgroundJobs.detachWindowSeconds` (30; the former `inlineBudgetSeconds` 40 is gone), the limit of
 a run section `AI.backgroundJobs.maxRunSeconds` (3600).
 
@@ -327,7 +344,10 @@ mounts the two routes and adds them to its navigation and route classification (
    code still maps the column). A copied `downloads.php` drops the key `inlineBudgetSeconds` (no longer read).
 5. Messenger: a transport `agent_browser_downloads` with `max_retries: 0`, `BrowserDownloadMessage` routed to it, a
    consumer in the worker list.
-6. Bind `Agent.Web.Downloads` → `AgentWebDownloadsMCPPackage` and list it in the web search skill's `subSkillNames`.
+6. Bind `Agent.Web.Downloads` → `AgentWebDownloadsMCPPackage`, `AgentWebPageSnapshotMCPPackage`,
+   `AgentWebAssetsMCPPackage`, `AgentWebLogoMCPPackage` and list it in the web search skill's `subSkillNames`. The
+   three session save packages need the renderer image of this release (features `pageSnapshot`, `assetList`,
+   `logoCandidates`); deploy it first. Click downloads: `AI.Browser.downloads.acceptClickDownloads` true.
 7. The daily `app:agent-browser:purge-sessions` (deletes ended jobs, marks RUNNING jobs without a worker chain STALLED).
 8. ddd-agents' background jobs: the transport `ai_background_jobs` with its worker and the reaper cron
    (`app:agent:reap`): without them no stall is marked and no deadline ends a run section.

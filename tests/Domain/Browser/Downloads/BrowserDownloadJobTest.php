@@ -638,6 +638,28 @@ class BrowserDownloadJobTest extends TestCase
         self::assertSame([], $this->wiredBrowserDownloadsService->queuedWaitSeconds);
     }
 
+    public function testAnUnsureLogoIsNotSavedAndTheAnswerNamesTheJobAndTheCandidates(): void
+    {
+        $this->scriptPageCapture(static::PAGE_URL, 'cap-1', [
+            $this->captureFile('f1', BrowserCaptureFile::ROLE_HTML, 'page.html', null, true),
+        ], [(object)['kind' => 'logo', 'reason' => 'UNSURE', 'candidates' => [
+            (object)['candidate' => 1, 'source' => 'homeLink', 'type' => 'background', 'width' => 210, 'height' => 35, 'confidence' => 0.55, 'url' => 'https://www.example.com/logo.svg'],
+            (object)['candidate' => 2, 'source' => 'topLogo', 'type' => 'img', 'width' => 64, 'height' => 64, 'confidence' => 0.45, 'url' => 'https://www.example.com/icon-ai.gif'],
+        ]]]);
+        $this->scriptFilesPacket(['f1' => static::PAGE_HTML]);
+        $browserDownloadParameters = new BrowserDownloadParameters();
+        $browserDownloadParameters->parts = ['html', 'logo'];
+        $browserDownload = $this->createJob(BrowserDownload::KIND_PAGE, [static::PAGE_URL], $browserDownloadParameters);
+        $browserDownload = $this->wiredBrowserDownloadsService->runJob($browserDownload, 60, false);
+
+        $browserDownloadAnswersService = new WiredBrowserDownloadAnswersService($this->wiredBrowserDownloadsService);
+        $answerText = $browserDownloadAnswersService->buildPagesAnswer($browserDownload);
+        self::assertStringStartsWith('Download ' . $browserDownload->getPublicKey() . ': done.', $answerText, 'a finished job names its id first');
+        self::assertStringContainsString('UNSURE — no candidate is clearly ahead; candidates: 1. homeLink background 210×35 px · confidence 0.55', $answerText);
+        self::assertSame([], $this->findStoredPathsContaining('logo'), 'no guessed logo is stored');
+        self::assertContains(BrowserDownloadAnswersService::LOGO_UNSURE_GUIDANCE, $browserDownloadAnswersService->buildGuidanceLines($browserDownload));
+    }
+
     protected function findAssetName(string $bytes, string $stem, string $extension): string
     {
         return $stem . '-' . substr(hash('sha256', $bytes), 0, 8) . $extension;

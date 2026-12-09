@@ -20,12 +20,13 @@ use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSessionEvent;
 use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSessionRequest;
 use DDD\Domain\AI\Services\Browser\Agents\BrowserAgentAnswersService;
 use DDD\Domain\AI\Services\Browser\Agents\BrowserAgentSessionsService;
+use DDD\Domain\AI\Services\Browser\Agents\BrowserDownloadAnswersService;
 use DDD\Domain\AI\Services\Browser\BrowserFileSinksService;
 use DDD\Domain\AI\Services\Browser\BrowserSessionsService;
 use DDD\Infrastructure\Exceptions\BadRequestException;
 use DDD\Infrastructure\Services\DDDService;
 use DDD\Presentation\Mcp\Client\Browser\Dtos\BrowserExportAssetsRequestDto;
-use DDD\Presentation\Mcp\Client\Browser\Dtos\BrowserMcpResponseDto;
+use DDD\Presentation\Mcp\Client\Browser\Dtos\BrowserGuidedMcpResponseDto;
 
 /**
  * The files of the session's current page (stylesheets, logo, screenshots, fonts) through the host's file sink.
@@ -81,7 +82,7 @@ class BrowserDesignAssetsMCPPackage extends MCPPackage
         BrowserSessionsService $browserSessionsService,
         BrowserAgentAnswersService $browserAgentAnswersService,
         AgentToolCallProvenance $callProvenance
-    ): BrowserMcpResponseDto {
+    ): BrowserGuidedMcpResponseDto {
         $browserAgentSessionsService->requireInteractiveBrowsing();
         $kinds = array_values(array_intersect(static::ASSET_KINDS, array_map('strval', $requestDto->kinds)));
         if ($kinds === []) {
@@ -89,7 +90,7 @@ class BrowserDesignAssetsMCPPackage extends MCPPackage
         }
         $browserSession = $browserAgentSessionsService->findSessionOfCall($callProvenance, false);
         $browserSessionRequest = BrowserSessionRequest::forAction(BrowserRendererContract::SESSION_ACTION_ANALYSE, $browserSession->sessionKey);
-        $browserSessionRequest->analysisName = 'assets';
+        $browserSessionRequest->analysisName = BrowserRendererContract::ANALYSIS_ASSETS;
         $browserSessionRequest->kinds = $kinds;
         $browserSessionAnswer = $browserAgentSessionsService->runAction($browserSession, $browserSessionRequest, __FUNCTION__);
         $refusalText = $browserAgentAnswersService->buildRefusalText($browserSessionAnswer);
@@ -121,23 +122,39 @@ class BrowserDesignAssetsMCPPackage extends MCPPackage
                 continue;
             }
             $storedCount++;
-            $lines[] = '- ' . $browserStoredFile->path . ' · ' . ($browserStoredFile->contentType ?? $browserFileToStore->contentType) . ' · '
+            $lines[] = '- ' . ($browserStoredFile->reference !== null ? $browserStoredFile->reference . ' (' . $browserStoredFile->path . ')' : $browserStoredFile->path) . ' · ' . ($browserStoredFile->contentType ?? $browserFileToStore->contentType) . ' · '
                 . number_format(($browserStoredFile->sizeBytes ?? strlen($bytes)) / 1024, 1) . ' KB · untrusted · from ' . $browserAssetFile->sourceUrl;
             $browserSessionsService->recordEvent($browserSession, BrowserSessionEvent::EVENT_ASSET_STORED, __FUNCTION__, $browserAssetFile->sourceUrl, (string)$browserStoredFile->path);
         }
-        // what the renderer left out, each with its reason
+        // what the renderer left out, each with its reason; an unsure logo with its candidates
+        $hasUnsureLogo = false;
         foreach ($browserSessionAnswer->skippedFiles?->getElements() ?? [] as $browserCaptureSkippedFile) {
+            if ($browserCaptureSkippedFile->isUnsureLogo()) {
+                $hasUnsureLogo = true;
+                $lines[] = '- logo: not saved (UNSURE: no candidate is clearly ahead). Candidates:';
+                foreach ($browserCaptureSkippedFile->logoCandidates?->describeLines() ?? [] as $candidateLine) {
+                    $lines[] = '  ' . $candidateLine;
+                }
+                continue;
+            }
             $lines[] = '- ' . ($browserCaptureSkippedFile->name ?? $browserCaptureSkippedFile->role ?? 'a file')
                 . ($browserCaptureSkippedFile->sourceUrl !== null ? ' from ' . $browserCaptureSkippedFile->sourceUrl : '')
                 . ': not fetched (' . ($browserCaptureSkippedFile->reason ?? 'no reason given') . ')';
         }
         if ($lines === []) {
-            return BrowserMcpResponseDto::withText('The page offers no files of the kinds ' . implode(', ', $kinds) . '.');
+            return BrowserGuidedMcpResponseDto::withText('The page offers no files of the kinds ' . implode(', ', $kinds) . '.');
         }
         $notes = in_array('fonts', $kinds, true) ? ["\nFonts are licensed for their website: name them and use a free font in your own documents."] : [];
         if ($browserSessionAnswer->analysisNote !== null && $browserSessionAnswer->analysisNote !== '') {
             $notes[] = "\n" . $browserAgentAnswersService->wrapPageText($browserSessionAnswer->analysisNote);
         }
-        return BrowserMcpResponseDto::withText('Saved ' . $storedCount . ' file(s) of ' . ($browserSession->currentUrl ?? 'the page') . ":\n" . implode("\n", $lines) . implode('', $notes));
+        $browserGuidedMcpResponseDto = BrowserGuidedMcpResponseDto::withText('Saved ' . $storedCount . ' file(s) of ' . ($browserSession->currentUrl ?? 'the page') . ":\n" . implode("\n", $lines) . implode('', $notes));
+        if ($hasUnsureLogo) {
+            $browserGuidedMcpResponseDto->addGuidanceLine(BrowserDownloadAnswersService::LOGO_UNSURE_GUIDANCE);
+        }
+        if (in_array('logo', $kinds, true)) {
+            $browserGuidedMcpResponseDto->addGuidanceLine(BrowserDownloadAnswersService::LOOK_BEFORE_NAMING_GUIDANCE);
+        }
+        return $browserGuidedMcpResponseDto;
     }
 }

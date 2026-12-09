@@ -1,12 +1,15 @@
 ---
 requiredAccountRights: ['useBrowser']
-decisionCriteria: "The task needs pages, pictures, a logo or files of a website in the drive: download, save, keep, analyse a whole site, get the images or the logo."
-shortDescription: "saves pages, whole sites, pictures, logos and files into the own drive"
+decisionCriteria: "The task needs pages, pictures, a logo or files of a website in the drive: download, save, keep, analyse a whole site, get the images or the logo, do anything with a page."
+shortDescription: "saves pages, whole sites, single pictures, logos and files into the own drive"
 description: >-
   Download into the own drive: saveWebPage (a page or several, or the browser session's page as it is now: text,
-  HTML, pictures, screenshots, logo, everything), saveWebSite (a whole site as a background job), saveWebFile (files
-  by address, any size), getWebDownload (progress, stop, resume). Use when asked to download, save or keep a page,
-  get its pictures or logo, analyse a whole website, or store a PDF or video from the web.
+  HTML, pictures, screenshots, logo, everything), browserSavePageSnapshot (the session's page as one folder: HTML with
+  local links, every loaded file), browserListAssets and browserSaveAssets (single pictures, SVGs, icons, files of the
+  session's page by id), browserFindLogo (logo candidates, the operator picks), saveWebSite (a whole site as a
+  background job), saveWebFile (files by address or a link's ref, any size), getWebDownload (progress, stop, resume).
+  Use when asked to download, save or keep a page, one picture or the logo, analyse a whole website, or store a PDF
+  or video from the web.
 isSubSkill: true
 subSkillOf: [Agent.Web.Search, Agent.Web.Browser]
 ---
@@ -25,7 +28,21 @@ never build one from the address. `saveWebFile` goes to `<web root>/<domain>/fil
 operator names a folder for a site, pass it as `folder` to `saveWebSite`: the folder takes the place of
 `<web root>/<domain>` (pages, assets, logo, `site.json`).
 
-**Jobs.** Every call is a job. Done within 30 seconds: the answer has the result. Otherwise it names the job (`dl-…`)
+**Single things of the session's page.** Route: see it → list it → save that one. A picture in a text snapshot carries
+its id (`[asset=a3]`); `browserListAssets` lists every picture, background, SVG, icon, stylesheet, font, document and
+data file with ids; `browserSaveAssets` saves the ids (or one `ref`) as `source`, `svg` or `png`. A PDF behind a link:
+`saveWebFile` with the link's `ref`; behind a button: `browserClick` with `download: true`. "Do anything with this
+page": `browserSavePageSnapshot` (one folder, `index.html` with local links, `manifest.json`; what did not fit is
+named `cap`).
+
+**The logo.** `browserFindLogo` lists the candidates with confidence and shows the operator a numbered contact sheet;
+`candidate: N` saves that one. Before you call a picture the logo, look at it with `viewImages`. `viewImages` shows it
+to you only, never to the operator: to show the operator a picture use `showImages` (or the gallery a tool writes).
+Logo wrong or missing (or a save answered `UNSURE`): list the candidates, never repeat the same save.
+
+**Jobs.** Every call is a job. Every save answer starts with `Download dl-N: done.` and names each file with its drive
+reference (`drive/812`) and, for a picture, its size in pixels: use that reference; `getWebDownload` without an id
+answers the newest job. Done within 30 seconds: the answer has the result. Otherwise it names the job (`dl-…`)
 and runs on in the background ("runs on in the background as background job #N"); you are notified in this conversation
 when it ends, also when it stalls or reaches its time limit. Do not poll: answer the operator, use `getWebDownload`
 when asked. A stopped or stalled job continues with `getWebDownload`, action `resume` (a page saved from the browser

@@ -13,4 +13,15 @@ class BrowserClickRequestDto extends RequestDto
     /** @var string The ref of the link or button (from the newest snapshot) */
     #[Parameter(in: Parameter::BODY, required: true)]
     public string $ref = '';
+
+    /**
+     * @var bool|null true: the click starts a file download (a PDF behind a button); the file is saved into the own drive
+     *      (`<web root>/<domain>/files`, or `folder`) and the answer names it, or why it was refused
+     */
+    #[Parameter(in: Parameter::BODY, required: false)]
+    public ?bool $download = null;
+
+    /** @var string|null With `download`: a folder of the own drive (`research/prices`) */
+    #[Parameter(in: Parameter::BODY, required: false)]
+    public ?string $folder = null;
 }

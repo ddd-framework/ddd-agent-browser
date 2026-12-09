@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DDD\Domain\AI\Services\Browser\Downloads;
 
+use DDD\Domain\AI\Entities\Browser\Captures\BrowserCapture;
 use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownload;
 use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadFile;
 use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadPage;
@@ -157,6 +158,86 @@ class BrowserDownloadsService extends EntitiesService
             }
         }
         return $this->refreshCounters($browserDownload);
+    }
+
+    /**
+     * Creates a job of files the conversation's renderer session holds already (a page snapshot, saved assets, logo
+     * files, a click download): one page row, CAPTURED with the capture id and the folder the files go to, and a row
+     * per file (the files the renderer left out as failed rows with its reason). {@see runJob()} then takes the held
+     * bytes and stores them under their names; nothing is captured again.
+     * @param string $kind {@see BrowserDownload::KIND_SNAPSHOT} or {@see BrowserDownload::KIND_ASSETS}
+     * @param string $sessionKey the conversation's renderer session
+     * @param string $pageUrl the session page the files come from
+     * @param BrowserCapture $browserCapture the renderer's answer (capture id, files, skipped files)
+     * @param string $folderPath the folder the files go to (a snapshot: its folder; files under their paths below it)
+     * @throws BadRequestException
+     */
+    public function createJobOfHeldFiles(
+        string $kind,
+        BrowserFileSinkContext $browserFileSinkContext,
+        string $sessionKey,
+        string $pageUrl,
+        BrowserCapture $browserCapture,
+        string $folderPath,
+        ?string $pageTitle = null
+    ): BrowserDownload {
+        if (!in_array($kind, BrowserDownload::HELD_FILE_KINDS, true)) {
+            throw new BadRequestException('A job of held files is a snapshot or a save of assets.');
+        }
+        $browserDownload = BrowserDownload::newInstance();
+        $browserDownload->kind = $kind;
+        $browserDownload->state = BrowserDownload::STATE_RUNNING;
+        $browserDownload->conversationId = $browserFileSinkContext->conversationId;
+        $browserDownload->agentSpaceId = $browserFileSinkContext->agentSpaceId;
+        $browserDownload->accountId = $browserFileSinkContext->accountId;
+        $browserDownload->workspaceKey = $browserFileSinkContext->workspaceKey;
+        $browserDownload->toolName = $browserFileSinkContext->toolName;
+        $browserDownload->startUrl = mb_substr($pageUrl, 0, 2048);
+        $browserDownload->via = BrowserDownload::VIA_SESSION;
+        $browserDownload->sessionKey = $sessionKey;
+        $browserDownload->parameters = new BrowserDownloadParameters();
+        $browserDownload->folderPath = mb_substr($folderPath, 0, 1024);
+        $browserDownload->lastProgressAt = new DateTime();
+        $browserDownload = $this->saveJob($browserDownload);
+        $browserDownloadPage = BrowserDownloadPage::newInstance();
+        $browserDownloadPage->browserDownloadId = (int)$browserDownload->id;
+        $browserDownloadPage->accountId = $browserDownload->accountId;
+        $normalizedUrl = BrowserDownloadPagesService::normalizePageUrl($pageUrl);
+        $browserDownloadPage->url = mb_substr($normalizedUrl, 0, 2048);
+        $browserDownloadPage->urlHash = hash('sha256', $normalizedUrl);
+        $browserDownloadPage->depth = 0;
+        $browserDownloadPage->finalUrl = mb_substr((string)($browserCapture->page?->url ?? $pageUrl), 0, 2048);
+        $browserDownloadPage->statusCode = $browserCapture->page?->statusCode;
+        $pageTitle ??= $browserCapture->page?->title;
+        $browserDownloadPage->title = $pageTitle !== null ? mb_substr($pageTitle, 0, 512) : null;
+        $browserDownloadPage->folderPath = mb_substr($folderPath, 0, 1024);
+        $browserDownloadPage->captureId = $browserCapture->captureId;
+        $browserDownloadPage->state = BrowserDownloadPage::STATE_CAPTURED;
+        $browserDownloadPage = $this->getBrowserDownloadPagesService()->savePage($browserDownloadPage);
+        $this->getBrowserDownloadWorkService()->addFileRowsOfCapture($browserDownload, $browserDownloadPage, $browserCapture->files, $browserCapture);
+        return $this->refreshCounters($browserDownload);
+    }
+
+    /** The newest download job of a conversation (any state); null when it has none */
+    public function findNewestJobOfConversation(?int $conversationId): ?BrowserDownload
+    {
+        if ($conversationId === null) {
+            return null;
+        }
+        $repoClass = $this->getEntityRepoClassInstance();
+        $queryBuilder = $repoClass::createQueryBuilder();
+        $baseModelAlias = $repoClass::getBaseModelAlias();
+        $queryBuilder->andWhere("{$baseModelAlias}.conversationId = :conversationId")
+            ->setParameter('conversationId', $conversationId)
+            ->orderBy("{$baseModelAlias}.id", 'DESC')
+            ->setMaxResults(1);
+        DDDService::instance()->deactivateEntityRightsRestrictions();
+        try {
+            $browserDownload = $repoClass->find($queryBuilder, false);
+            return $browserDownload instanceof BrowserDownload ? $browserDownload : null;
+        } finally {
+            DDDService::instance()->restoreEntityRightsRestrictionsStateSnapshot();
+        }
     }
 
     /**

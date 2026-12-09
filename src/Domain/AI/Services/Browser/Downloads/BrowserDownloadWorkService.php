@@ -123,6 +123,11 @@ class BrowserDownloadWorkService extends Service
      */
     public function capturePage(BrowserDownload $browserDownload, BrowserDownloadPage $browserDownloadPage, BrowserDownloadSliceResult $browserDownloadSliceResult): bool
     {
+        if ($browserDownload->isOfHeldFiles()) {
+            // the tool captured it already: a page of such a job is never captured again
+            $this->failPage($browserDownloadPage, 'the renderer\'s answer of this save is gone; save it again');
+            return true;
+        }
         if ($browserDownload->via === BrowserDownload::VIA_URL) {
             $navigateAnswer = $this->navigateJobSession($browserDownload, (string)$browserDownloadPage->url);
             if ($navigateAnswer->isBusy()) {
@@ -211,6 +216,11 @@ class BrowserDownloadWorkService extends Service
             $browserDownloadFile->alt = $browserCaptureFile->alt !== null ? mb_substr($browserCaptureFile->alt, 0, 1000) : null;
             $browserDownloadFile->getOrigins()->usedAs = $browserCaptureFile->usedAs;
             $browserDownloadFile->state = BrowserDownloadFile::STATE_PENDING;
+            if ($browserDownload->isOfHeldFiles()) {
+                // asked for by name (a snapshot folder, a chosen asset): stored as it is, never replaced by an older copy
+                $browserDownloadFilesService->addFile($browserDownloadFile);
+                continue;
+            }
             if (!$browserCaptureFile->isMadeByRenderer() && $browserDownloadFile->sourceUrl !== null) {
                 $storedFileOfUrl = $browserDownloadFilesService->findStoredFileBySourceUrl((int)$browserDownload->id, $browserDownloadFile->sourceUrl);
                 if ($storedFileOfUrl !== null) {
@@ -253,7 +263,12 @@ class BrowserDownloadWorkService extends Service
             $browserDownloadFile->role = $browserCaptureSkippedFile->role;
             $browserDownloadFile->name = $browserCaptureSkippedFile->name;
             $browserDownloadFile->state = BrowserDownloadFile::STATE_FAILED;
-            $browserDownloadFile->reason = mb_substr('left out by the renderer: ' . (string)$browserCaptureSkippedFile->reason, 0, 1000);
+            $candidateLines = $browserCaptureSkippedFile->logoCandidates?->describeLines() ?? [];
+            $browserDownloadFile->reason = mb_substr('left out by the renderer: ' . (string)$browserCaptureSkippedFile->reason
+                . ($browserCaptureSkippedFile->message !== null ? ' (' . $browserCaptureSkippedFile->message . ')' : '')
+                // an unsure logo keeps its candidates: the answer names them, browserFindLogo saves the chosen one
+                . ($candidateLines !== [] ? ' — no candidate is clearly ahead; candidates: ' . implode('; ', $candidateLines) : ''), 0, 1000);
+            $browserDownloadFile->sizeBytes = $browserCaptureSkippedFile->size;
             $browserDownloadFilesService->addFile($browserDownloadFile);
         }
     }
@@ -457,6 +472,7 @@ class BrowserDownloadWorkService extends Service
             $this->storePageText($browserDownload, $browserDownloadPage, $temporaryPath);
         }
         $storedFileOfHash = $browserDownloadFile->role === BrowserCaptureFile::ROLE_HTML || $browserDownloadFile->role === BrowserCaptureFile::ROLE_SCREENSHOT
+            || $browserDownload->isOfHeldFiles()
             ? null
             : $browserDownloadFilesService->findStoredFileBySha256((int)$browserDownload->id, $sha256, (int)$browserDownloadFile->id);
         if ($storedFileOfHash !== null) {
@@ -488,9 +504,12 @@ class BrowserDownloadWorkService extends Service
      */
     public function completePage(BrowserDownload $browserDownload, BrowserDownloadPage $browserDownloadPage): void
     {
-        $browserDownloadFiles = $this->getBrowserDownloadFilesService()->findFiles((int)$browserDownload->id, (int)$browserDownloadPage->id);
-        $manifestJson = (string)json_encode($this->buildManifestData($browserDownload, $browserDownloadPage, $browserDownloadFiles), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
-        $this->storeMadeFile($browserDownload, $browserDownloadPage, (string)$browserDownloadPage->folderPath, static::MANIFEST_FILE_NAME, $manifestJson, 'application/json', BrowserDownloadFile::ROLE_MANIFEST);
+        if (!$browserDownload->isOfHeldFiles()) {
+            // a snapshot brings the renderer's own manifest.json; single saved files have none
+            $browserDownloadFiles = $this->getBrowserDownloadFilesService()->findFiles((int)$browserDownload->id, (int)$browserDownloadPage->id);
+            $manifestJson = (string)json_encode($this->buildManifestData($browserDownload, $browserDownloadPage, $browserDownloadFiles), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+            $this->storeMadeFile($browserDownload, $browserDownloadPage, (string)$browserDownloadPage->folderPath, static::MANIFEST_FILE_NAME, $manifestJson, 'application/json', BrowserDownloadFile::ROLE_MANIFEST);
+        }
         $isRepeated = $browserDownload->kind === BrowserDownload::KIND_SITE && $browserDownloadPage->textHash !== null
             && $this->getBrowserDownloadPagesService()->hasOtherPageWithTextHash($browserDownloadPage, $browserDownloadPage->textHash);
         if ($browserDownload->kind === BrowserDownload::KIND_SITE && !$isRepeated) {
@@ -679,6 +698,12 @@ class BrowserDownloadWorkService extends Service
         if ($browserDownloadPage === null) {
             return (string)$browserDownload->folderPath;
         }
+        if ($browserDownload->kind === BrowserDownload::KIND_SNAPSHOT) {
+            return $this->buildSnapshotFolderOfPath((string)$browserDownloadPage->folderPath, (string)$browserDownloadFile->name);
+        }
+        if ($browserDownload->kind === BrowserDownload::KIND_ASSETS) {
+            return (string)$browserDownloadPage->folderPath;
+        }
         if (in_array($browserDownloadFile->role, BrowserDownloadFile::PAGE_FOLDER_ROLES, true)) {
             return (string)$browserDownloadPage->folderPath;
         }
@@ -690,6 +715,23 @@ class BrowserDownloadWorkService extends Service
      * The site folder of a page: for a site job the job's folder (`<web root>/<domain>` or the folder the operator named),
      * for a page job `<web root>/<domain>` of the page itself (one job may hold pages of several sites).
      */
+    /**
+     * The folder of a snapshot file: the snapshot folder plus the directory of its path (`css/site.css` → `<folder>/css`),
+     * each segment made safe; a path without a directory lies in the snapshot folder itself.
+     */
+    public function buildSnapshotFolderOfPath(string $snapshotFolderPath, string $snapshotFilePath): string
+    {
+        $browserFileSinksService = $this->getBrowserFileSinksService();
+        $folderSegments = [];
+        foreach (array_slice(explode('/', str_replace('\\', '/', $snapshotFilePath)), 0, -1) as $pathSegment) {
+            if ($pathSegment === '' || $pathSegment === '.' || $pathSegment === '..') {
+                continue;
+            }
+            $folderSegments[] = $browserFileSinksService->sanitizeFileName($pathSegment, 'files');
+        }
+        return rtrim($snapshotFolderPath . ($folderSegments !== [] ? '/' . implode('/', array_slice($folderSegments, 0, 4)) : ''), '/');
+    }
+
     public function buildSiteFolder(BrowserDownload $browserDownload, ?string $pageUrl): string
     {
         if ($browserDownload->kind === BrowserDownload::KIND_SITE && ($browserDownload->folderPath ?? null) !== null) {
@@ -702,7 +744,7 @@ class BrowserDownloadWorkService extends Service
     public function buildTargetFileName(BrowserDownload $browserDownload, BrowserDownloadFile $browserDownloadFile, string $sha256): string
     {
         $browserFileSinksService = $this->getBrowserFileSinksService();
-        if ($browserDownload->kind === BrowserDownload::KIND_FILES
+        if ($browserDownload->kind === BrowserDownload::KIND_FILES || $browserDownload->isOfHeldFiles()
             || in_array($browserDownloadFile->role, [BrowserCaptureFile::ROLE_HTML, BrowserCaptureFile::ROLE_SCREENSHOT, BrowserCaptureFile::ROLE_LOGO, BrowserDownloadFile::ROLE_TEXT, BrowserDownloadFile::ROLE_MANIFEST], true)
         ) {
             return $browserFileSinksService->sanitizeFileName($browserDownloadFile->name, (string)($browserDownloadFile->role ?? 'file'));
@@ -838,6 +880,9 @@ class BrowserDownloadWorkService extends Service
         $browserDownloadFile->drivePath = $browserStoredFile->path !== null ? mb_substr($browserStoredFile->path, 0, 1024) : $browserDownloadFile->drivePath;
         $browserDownloadFile->contentType = $browserStoredFile->contentType ?? $browserDownloadFile->contentType;
         $browserDownloadFile->reason = $browserStoredFile->refusalReason !== null ? mb_substr($browserStoredFile->refusalReason, 0, 1000) : null;
+        if ($browserStoredFile->reference !== null && trim($browserStoredFile->reference) !== '') {
+            $browserDownloadFile->getOrigins()->driveReference = mb_substr(trim($browserStoredFile->reference), 0, 255);
+        }
         $this->getBrowserDownloadFilesService()->saveFile($browserDownloadFile);
     }
 
