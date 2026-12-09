@@ -590,8 +590,6 @@ export class BrowserSession {
   async navigateTab(tab, url) {
     this.downloadsDuringAction = [...this.downloadsOutsideAction];
     this.downloadsOutsideAction = [];
-    // a click that only opens an overlay (an ad interstitial) is named in the answer: the layer before, to compare
-    const layerBefore = request.action === 'click' ? await readCoveringLayer(page) : null;
     try {
       const result = await this.navigateTabOnce(tab, url);
       const downloads = await Promise.all(this.downloadsDuringAction);

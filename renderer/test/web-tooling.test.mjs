@@ -233,3 +233,12 @@ test('overlay: a covering layer the click made appear is named, one that covered
   assert.equal(findNewOverlay(null, { kind: 'frame', tag: 'x'.repeat(50), id: 'y'.repeat(100) }).id.length, 60, 'page strings are clipped');
   assert.ok(OVERLAY_COVERED_SHARE > 0.5 && OVERLAY_COVERED_SHARE < 1);
 });
+
+test('overlay: a navigation reads no overlay (only a click does) and answers', async () => {
+  const { BrowserSession } = await import('../lib/session/session.mjs');
+  const session = new BrowserSession({ key: '0123456789abcdef.0123456789abcdef0123456789abcdef', callerClass: 'PROD', browser: null, options: {}, log: () => {} });
+  session.downloadsOutsideAction = [];
+  session.navigateTabOnce = async () => ({ reason: 'OK', url: 'https://example.com/' });
+  const answer = await session.navigateTab({ id: 't1', page: null }, 'https://example.com/');
+  assert.equal(answer.reason, 'OK', 'navigateTab has no request: reading request.action there failed every navigate');
+});
