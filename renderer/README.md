@@ -32,9 +32,10 @@ A route of the other role answers `404`. The roles `session` and `all` also open
 | | |
 |---|---|
 | Port | `PORT` (8080) |
-| `GET /healthz` | `200 {"status":"ok","contractVersion":"0.1.0","chromeVersion":"…","role":"session","features":["pageCapture","fileFetch"],"sessions":{"prod":1},"pod":{"incarnation":"0f1e2d3c4b5a6978"},"caps":{"prod":4},"draining":false,"peerService":null}` once Chrome runs, `503 {"status":"starting",…}` before; no auth. `pod`, `caps`, `draining`, `peerService` only in the session roles; with peers also `"peers":{"seen":2,"reachable":2,"checkedAt":"…","drainingPeers":[],"unreachablePeers":[]}` ("Several session pods" › Peer table) and 200 only once the first peer round has ended (whatever it found). It never asks DNS or a peer itself, a lost peer never changes it, and it stays 200 while draining |
+| `GET /healthz` | `200 {"status":"ok","contractVersion":"0.1.0","chromeVersion":"…","role":"session","features":["pageCapture","pageSnapshot","assetList","clickDownloads","logoCandidates","requestCaps","fileFetch"],"limits":{"assetMaxFileBytes":25000000,"captureStoreBytes":96000000,"maxTypedChars":200,"downloadMaxBytes":52428800,"downloadSessionBytes":150000000},"sessions":{"prod":1},"pod":{"incarnation":"0f1e2d3c4b5a6978"},"caps":{"prod":4},"draining":false,"peerService":null}` once Chrome runs, `503 {"status":"starting",…}` before; no auth. `pod`, `caps`, `draining`, `peerService` only in the session roles; with peers also `"peers":{"seen":2,"reachable":2,"checkedAt":"…","drainingPeers":[],"unreachablePeers":[]}` ("Several session pods" › Peer table) and 200 only once the first peer round has ended (whatever it found). It never asks DNS or a peer itself, a lost peer never changes it, and it stays 200 while draining |
 | Contract version | the `version` of `package.json`, which the release workflow sets to the release tag. Within one major the contract only grows |
-| Features | `features` in `/healthz`: `pageCapture` (the `capture` analysis and the `files` action, role `session` or `all`), `fileFetch` (`POST /browser/fetch`, every role). A caller offers a download only when the renderer names it |
+| Features | `features` in `/healthz`: `pageCapture` (the `capture` analysis and the `files` action, role `session` or `all`), `pageSnapshot` (the `pageSnapshot` action), `assetList` (`assets`, `saveAssets`, asset ids in text snapshots), `clickDownloads` (`acceptClickDownloads` of `open`, `downloads[]` of `act` and `navigate`), `logoCandidates` (the `logo` action and the rebuilt logo ranking), `requestCaps` (the per-request caps `maxFileBytes`, `maxBytes`, `maxDownloadBytes` and the session's `limits`), `fileFetch` (`POST /browser/fetch`, every role). A caller offers a tool only when the renderer names its feature |
+| Limits | `limits` in `/healthz` (session roles too): the caps of the deployment (`RENDER_ASSET_MAX_FILE_BYTES`, `RENDER_CAPTURE_STORE_BYTES`, `RENDER_MAX_TYPED_CHARS`, `RENDER_DOWNLOAD_MAX_BYTES`, `RENDER_DOWNLOAD_SESSION_BYTES`). A request may ask for less (never more) |
 | Auth | header `X-Render-Token`. Every `RENDER_TOKENS_<CLASS>` variable defines a caller class (comma-separated tokens): `RENDER_TOKENS_PROD`, `RENDER_TOKENS_DEV`, or named callers such as `RENDER_TOKENS_ACME_PROD` (class `acme-prod`). Unknown or missing token: `401`. Without any token variable auth is off and every caller is `dev` (local runs only) |
 | Limits per class | `RENDER_MAX_PAGES_<CLASS>` parallel screenshots, `RENDER_MAX_SESSIONS_<CLASS>` open sessions, `RENDER_MAX_FETCHES_<CLASS>` parallel transfers of `/browser/fetch`. Defaults 2 / 3 / 4 for a class whose name ends in `prod`, 1 / 1 / 2 otherwise. Full: `429` with `Retry-After` |
 | Page outcomes | HTTP 200 `{"status":200,"data":{"reason":"OK"|…}}` |
@@ -93,14 +94,18 @@ answering, or refused the peer token) and `504` (it did not answer within 240 s)
 
 | Action | Body | Answer `data` |
 |---|---|---|
-| `open` | `device` (desktop\|mobile), `viewportWidth` (1280), `viewportHeight` (800), `cookieBanners` (reject\|hide\|off) | `limits`, `tabs` |
+| `open` | `device` (desktop\|mobile), `viewportWidth` (1280), `viewportHeight` (800), `cookieBanners` (reject\|hide\|off), `acceptClickDownloads` (false), `maxDownloadBytes` (≤ `RENDER_DOWNLOAD_MAX_BYTES`) | `limits` (also `maxTypedChars`, `captureStoreBytes`, `assetMaxFileBytes`, `acceptClickDownloads`, `maxDownloadBytes`, `downloadSessionBytes`), `tabs` |
 | `navigate` | `url`, `tab`, `newTab`; without `sessionKey` also the `open` fields | `tab`, `finalUrl`, `statusCode`, `title`, `redirects[]`, `consent {cmp, action}`, `snapshot {mode: outline, text, nextCursor}`; a new session also `limits` |
 | `snapshot` | `mode` (outline\|interactive\|text), `ref` (subtree), `find` (text filter, ≤ 100), `cursor`, `maxChars` (500–20,000, default 6,000) | `mode`, `text`, `nextCursor` (null at the end), `shown`, `total`, `items` (interactive) |
-| `act` | `action` (click\|type\|select\|press\|scroll), `ref`, `text` (type, ≤ 200), `submit` (type: Enter after), `values` (select: values or labels the page offers), `key` (press), `direction` (scroll: up\|down\|top\|bottom), `releaseToken` | `url`, `title`, `navigated`, `changed` (new lines of the snapshot, ≤ 1,500 characters; for scroll the elements now in view), `newTabs[]`, `dialogs[]`, `released[]`, `releaseUsed`, and `submissions[]` with `CONSENT_REQUIRED` |
+| `act` | `action` (click\|type\|select\|press\|scroll), `ref`, `text` (type, ≤ `RENDER_MAX_TYPED_CHARS`, 200), `submit` (type: Enter after), `values` (select: values or labels the page offers), `key` (press), `direction` (scroll: up\|down\|top\|bottom), `releaseToken` | `url`, `title`, `navigated`, `changed` (new lines of the snapshot, ≤ 1,500 characters; for scroll the elements now in view), `newTabs[]`, `dialogs[]`, `released[]`, `releaseUsed`, `downloads[]` (Click downloads), and `submissions[]` with `CONSENT_REQUIRED` |
 | `screenshot` | `target` (viewport\|element\|fullPage), `ref`, `fromY`, `height` (≤ 20,000), `format` (png\|jpeg), `quality` | `content` (base64), `format`, `width`, `height`, `fromY`, `truncated`, `pageHeight` |
 | `tabs` | `action` (list\|open\|select\|close), `tab`, `url` (open) | `tabs[{tab, url, title, active}]` |
-| `analyse` | `name` (design\|inspect\|assets\|capture), `ref`, `properties` (inspect), `kinds` (assets), `parts` and `images` (capture) | see below |
-| `files` | `captureId`, `fileIds[]` (≤ 5,000) | `files[{fileId, size, content (base64)}]` of at most 8 MB (one larger file goes alone), `remaining[]` for the next call, `missing[]` (not held); `CAPTURE_GONE` after a newer capture or the close |
+| `analyse` | `name` (design\|inspect\|assets\|capture), `ref`, `properties` (inspect), `kinds` (assets), `parts` and `images` (capture), `maxFileBytes` (assets, capture: one file at most, ≤ `RENDER_ASSET_MAX_FILE_BYTES`) | see below |
+| `pageSnapshot` | `maxBytes` (≤ `RENDER_CAPTURE_STORE_BYTES`) | see "Page snapshot" |
+| `assets` | `kinds` (image\|background\|svg\|icon\|stylesheet\|font\|media\|document\|data), `cursor`, `limit` (50, ≤ 200) | see "Assets" |
+| `saveAssets` | `ids[]` (`a<n>`, ≤ 20) or `ref`, `form` (source\|svg\|png), `maxFileBytes` | see "Assets" |
+| `logo` | `ref` (narrows the search), `candidate` (1–5: save that one), `maxFileBytes` | see "Logo" |
+| `files` | `captureId`, `fileIds[]` (≤ 5,000) | `files[{fileId, size, content (base64)}]` of at most 8 MB (one larger file goes alone), `remaining[]` for the next call, `missing[]` (not held); `CAPTURE_GONE` after a newer capture of the same kind, the delivery of a download, or the close |
 | `log` | `since` (event number) | `events[{seq, time, type, …}]`, `nextSeq`, `navigations`, `transferBytes` |
 | `close` | — | `reason: CLOSED` |
 
@@ -141,7 +146,9 @@ Text the model typed leaves the browser only with the operator's yes:
 
 **Fields refused for typing:** password fields, `autocomplete` cc-*/current-password/new-password/one-time-code,
 fields named or labelled like a password, PIN, TAN, card number, CVC or IBAN, and any field inside a payment
-provider's frame: `FIELD_REFUSED`. Downloads, file choosers, dialogs (dismissed) and permissions are refused and logged.
+provider's frame: `FIELD_REFUSED`. File choosers, dialogs (dismissed) and permissions are refused and logged; downloads
+are refused unless the session was opened with `acceptClickDownloads` ("Click downloads"), and a refusal is named in
+the answer.
 
 ### Analyses (fixed scripts, no code from the caller)
 
@@ -161,7 +168,10 @@ provider's frame: `FIELD_REFUSED`. Downloads, file choosers, dialogs (dismissed)
     backgroundRadius, lightDrawing, type, url, width, height, alt, linksToStartPage, declaredAs}`: the file names are those
     `assets` (kind `logo`) delivers. `logoBackground` is the surface the logo sits on in the page (a wrapper's
     background, e.g. a pill); `onDarkFile` exists when the drawing itself is light; `declaredAs` (`schema.org`,
-    `og:logo` or null) when the picture is the one the site declares as its logo; `icons`, `ogImage`, `jsonLdLogo`, `ogLogo`;
+    `og:logo` or null) when the picture is the one the site declares as its logo, `source` (the place of the logo
+    ranking); `logo` is null unless the best candidate is an element and clearly ahead; `logoCandidates[{candidate,
+    source, type, url, width, height, score, confidence}]`, `logoDecision` (clear, unsure, none); `icons`, `ogImage`,
+    `jsonLdLogo`, `ogLogo`;
   - `customProperties`: `:root` custom properties resolved, with how often stylesheets read them (top 40);
   - `source {url, title, fetchedAt, viewport}`.
 - **`inspect`** (`ref`, optional `properties`) → `element`, `styles` (computed, defaults left out), `box`, `rules[]`
@@ -170,22 +180,21 @@ provider's frame: `FIELD_REFUSED`. Downloads, file choosers, dialogs (dismissed)
 - **`assets`** (`kinds`: stylesheets, logo, screenshots, fonts; default the first three) → `files[{kind, name,
   mimeType, sourceUrl, size, content (base64), …}]`, `skipped[]`, and for fonts a licence `note`. Bytes come from what
   the page already loaded (the tab's network buffer, stylesheet texts over CSS), otherwise from a guarded fetch (every
-  hop checked, the connect pinned to the checked public address, 25 MB per file, 60 MB per call). The logo is exported as it is seen: `logo.svg` is
+  hop checked, the connect pinned to the checked public address, `RENDER_ASSET_MAX_FILE_BYTES` (25 MB) or the request's
+  `maxFileBytes` per file, 60 MB per call). The logo is exported as it is seen: `logo.svg` is
   self-contained (computed fill, stroke, opacity and fonts written per element, so `currentColor`, `var()` and classes
   are resolved; hidden elements dropped; the surface of a wrapper as `<rect rx>` behind the drawing; scripts, handlers
   and external references removed); `logo-on-dark.svg` is the light drawing without its surface; `logo.png` is drawn on
-  a transparent canvas at 2× (RGBA, rounded corners transparent, no page pixels around it). The logo element is chosen
-  by score: in the header, linking to the start page, its own `alt` / `class` / `id` / `aria-label` / file name naming
-  a logo or brand (words of its link or wrapper count less), the picture the site declares (schema.org Organization
-  logo, `og:logo`); a generic icon (`icon-*` without a logo word) and a GIF lose points, a wrapper whose background
-  holds images of its own yields to them. Beside `logo.png` only the same logo: `logo.svg` when an `<img>` logo is
+  a transparent canvas at 2× (RGBA, rounded corners transparent, no page pixels around it). The logo is the best
+  candidate of the logo ranking ("Logo" below) when it is clearly ahead; otherwise `skipped` `UNSURE` with the
+  candidates. Beside `logo.png` only the same logo: `logo.svg` when an `<img>` logo is
   served as SVG, `logo-original.<ext>`: the very file `logo.png` was rendered from (the logo element's served
   picture, which `logo.png` draws at twice its size on the page), kept in its served format and size only when it is
   larger: `logo.png` was drawn from it (not the element screenshot fallback), a PNG, GIF, JPEG or WebP by its bytes, a
   still picture (never an animated GIF, PNG or WebP), at most 2 MB (2,000,000 bytes), more than twice as wide as the
-  logo on the page, same aspect ratio within 4 %. No logo element on the page: the declared logo (schema.org,
-  `og:logo`, the largest `apple-touch-icon`; from the page's network buffer, else through the guarded fetch) as
-  `logo.<ext>` with `declared`, if it is an SVG or a still picture of at most 2 MB; else `skipped` `NOT_FOUND`. Other names: `stylesheet-NN-<name>.css`, `screenshot-viewport.png`, `screenshot-page.jpg` (up to 8,000 px),
+  logo on the page, same aspect ratio within 4 %. A declared picture or icon as the best candidate (from the page's network buffer, else
+  through the guarded fetch) becomes `logo.<ext>` with `declared`, if it is an SVG or a still picture of at most 2 MB
+  (else the next candidate is decided); no candidate: `skipped` `NOT_FOUND`. Other names: `stylesheet-NN-<name>.css`, `screenshot-viewport.png`, `screenshot-page.jpg` (up to 8,000 px),
   `font-<name>`. The caller determines types from the bytes; the renderer's `mimeType` is a hint.
 - **`capture`** (`parts`: text, html, images, screenshots, logo, stylesheets, fonts, media, all; default the first
   four; `images`: content (default) or all) → the page as files for a download, answered **without bytes**: scrolls
@@ -204,6 +213,144 @@ provider's frame: `FIELD_REFUSED`. Downloads, file choosers, dialogs (dismissed)
     `RENDER_CAPTURE_STORE_BYTES` per session; the caller takes them with `files`. A file that is not held is fetched
     by its `sourceUrl` with `POST /browser/fetch`. A made file that does not fit is `skipped` (`CAPTURE_STORE_FULL`).
     One capture per session: the next one replaces it, the close drops it.
+
+### Capture store
+
+Every action that makes files for the caller answers **without bytes**: `captureId` plus `files[{fileId, …, held}]`;
+the caller takes the bytes with `files`. One store of `RENDER_CAPTURE_STORE_BYTES` (96,000,000) per session holds every
+capture together. Kinds: `page` (`analyse capture`, `pageSnapshot`: a new one replaces the last), `save` (`saveAssets`,
+`logo`: a new one replaces the last), `download` (one per click download, released once `files` delivered it).
+
+### Page snapshot (`pageSnapshot`)
+
+The whole rendered page as the files of one folder (`lib/analysis/page-snapshot.mjs`, pure parts in
+`lib/analysis/snapshot-select.mjs`). Scrolls once for lazy pictures, then:
+
+| Path | Content |
+|---|---|
+| `index.html` | the rendered DOM; references to stored files rewritten to local relative paths (`src`, `srcset`, `href`, `poster`, `style`, `<style>`), all others absolute; inert: a `Content-Security-Policy` meta without scripts, every `<script>` `type="text/plain"` (the original in `data-snapshot-type`), every `on…` attribute renamed `data-snapshot-on…`, `javascript:` links `#`, no `<base>`, no refresh |
+| `screenshot.png` | the full page (above 16,000 px: `screenshot-01.png`, … ; at most `RENDER_CAPTURE_MAX_SCREENSHOT_HEIGHT`) |
+| `css/`, `img/`, `fonts/`, `js/`, `data/`, `media/`, `html/`, `other/` | every body of the tab's network buffer under its file name (`-2`, `-3` for a second file of the same name); stylesheets with their references rewritten (`rewritten: true`); the served document as `source.html` |
+| `svg/svg-NNN.svg` | every inline SVG (top level), sanitized |
+| `manifest.json` | `{manifestVersion: 1, page {url, title, statusCode}, viewport, capturedAt, capBytes, storedBytes, files[{path, url, mime, size, status, role, usedBy[{selector, as, ref, assetId}], sha256}], skipped[{…, skipped: "cap"\|"notBuffered"}], notes[]}` |
+
+The cap is `min(maxBytes, the store's free bytes)`. Within it the files are stored in this order: DOM, screenshot,
+stylesheets, pictures (images and SVGs), fonts, scripts and data, everything else (stable page order within a role).
+What does not fit is `skipped` with reason `cap`, a body the buffer no longer holds `notBuffered`; both are listed in
+the answer and in the manifest, nothing is cut silently. No request leaves the renderer. Answer:
+
+```json
+{ "reason": "OK", "tab": "t1", "url": "…", "captureId": "c4", "page": { "url": "…", "title": "…", "statusCode": 200 },
+  "files": [{ "fileId": "f1", "path": "index.html", "role": "dom", "mimeType": "text/html", "size": 48211, "sha256": "…",
+              "sourceUrl": "…", "status": 200, "held": true }],
+  "skipped": [{ "path": "js/app.js", "role": "script", "sourceUrl": "…", "mimeType": "text/javascript", "size": 812345,
+                "status": 200, "reason": "cap" }],
+  "heldBytes": 9123456, "capBytes": 96000000 }
+```
+
+Roles: `dom`, `screenshot`, `stylesheet`, `image`, `svg`, `font`, `script`, `data`, `html`, `media`, `other`,
+`manifest`. Deadline 180 s.
+
+### Assets (`assets`, `saveAssets`)
+
+`assets` lists the page's assets one by one (`lib/analysis/asset-list.mjs`), kinds in this order: `image` (img, input
+image, video poster), `background` (computed `background-image` of every element and of `::before` / `::after`),
+`svg` (inline, top level), `icon`, `stylesheet`, `font`, `media`, `document` (linked PDF and office files, and loaded
+ones), `data` (fetch / XHR). One entry per file or inline SVG:
+
+```json
+{ "reason": "OK", "assets": [{ "id": "a3", "kind": "image", "region": "main", "url": "https://…/photo-1600.png",
+  "mime": "image/png", "size": 48211, "status": 200, "width": 400, "height": 200, "naturalWidth": 1600,
+  "naturalHeight": 800, "alt": "Foto", "selector": "html > body > …", "pseudo": null, "ref": "e14", "buffered": true,
+  "uses": 1, "largestUrl": "…" }],
+  "total": 23, "nextCursor": 20, "counts": { "image": 4, "background": 2, "svg": 1, "icon": 1, "stylesheet": 1, "font": 1, "media": 0, "document": 1, "data": 1 } }
+```
+
+`region`: header, nav, footer, aside, main, top (first 200 px), page; null for files without an element. `size`: the
+decoded body as the page loaded it (null when unknown), `buffered`: the tab's network buffer holds it (a save as
+`source` needs it). Ids (`a<n>`) live per tab and page and are reset by a navigation; a text snapshot names the id of
+each picture (`![alt] [asset=a3]`), so a picture seen in the snapshot is saved without a list.
+
+`saveAssets` (`ids[]` or `ref`; `form`):
+
+| Form | Bytes |
+|---|---|
+| `source` | the served bytes: for a picture the largest `srcset` candidate (also of the `<source>` elements of its `<picture>`) that the page loaded, else the one it shows (`largestNotLoaded`); a background's file; any listed file; an inline SVG's markup. SVG bytes sanitized |
+| `svg` | self-contained: an inline SVG with its computed fill, stroke, opacity and fonts written in (as the logo export); a served SVG file sanitized; else `NO_SVG` |
+| `png` | the element as painted (transparent where the page shows through); a file without an element: `NOT_AN_ELEMENT` |
+
+A ref on an element without a picture of its own (a link around a logo) stands for its first img or svg. Bytes only
+from the network buffer or made here: a file the page did not load is `NOT_BUFFERED` (fetch it by its address through
+the guarded fetch instead). Answer:
+
+```json
+{ "reason": "OK", "captureId": "c5", "files": [{ "fileId": "f1", "assetId": "a3", "ref": null, "form": "source",
+  "name": "a3-photo-1600.png", "mimeType": "image/png", "sourceUrl": "…", "selector": "…", "size": 48211, "sha256": "…",
+  "width": 1600, "height": 800, "held": true }],
+  "skipped": [{ "assetId": "a9", "ref": null, "form": "source", "reason": "NOT_BUFFERED", "message": "…" }] }
+```
+
+Skip reasons: `NOT_FOUND` (unknown id, page changed), `STALE_REF`, `NOT_BUFFERED`, `NO_SOURCE`, `NO_SVG`,
+`NOT_AN_ELEMENT`, `NOT_VISIBLE`, `TOO_LARGE` (over `maxFileBytes`), `CAPTURE_STORE_FULL`, `ACTION_FAILED`.
+
+### Logo (`logo`)
+
+The logo ranking (`lib/analysis/logo-candidates-page.mjs` reads the facts in the page, `lib/analysis/logo-select.mjs`
+`rankLogoCandidates()` ranks them; the `assets` logo export, the `logo` part of a capture and `design` use the same
+ranking):
+
+1. **home link**: an img, inline svg or CSS background (computed from any stylesheet, also `::before` / `::after`) in a
+   link to the start page that sits in a `nav`, `[role=navigation]` or the top 200 px — not "the first `<header>`"
+   (a hero can be one); next to it an element in the nav or the top 200 px whose own words name a logo or brand;
+2. **declared**: the schema.org `Organization.logo` and `og:logo`, each a candidate of its own (an element that shows
+   the declared file gains instead); then a **footer** logo;
+3. the largest **apple-touch-icon**;
+4. the largest **favicon**.
+
+Words match whole words only (`logo`, `brand`: "marketing" does not). Penalties always apply, a logo word never waives
+them: a generic icon (the word `icon`, e.g. `icon-ai.gif`) and a GIF lose. Each candidate has a `confidence` (0–1:
+its share of the top candidates, lowered for weak places). The decision is `clear` when the best has at least 50
+points and leads the next by 15; otherwise `unsure` (or `none`). Only a `clear` best is stored without a choice: the
+`assets` export and the `logo` part of a capture then skip `{kind: "logo", reason: "UNSURE", candidates[]}` instead of
+storing a guess.
+
+`logo` without `candidate`: the top 5 and a contact sheet `logo-candidates.png` (a tile per candidate with number,
+confidence and place); with `candidate` (1–5, the number of the list): that candidate's files (`logo.svg`, `logo.png`,
+`logo-on-dark.svg`, `logo-original.<ext>`, or a declared picture as `logo.<ext>`, as `assets` names them). `ref`
+narrows the search to that element's subtree (also for `design`). Answer:
+
+```json
+{ "reason": "OK", "candidates": [{ "candidate": 1, "key": "html > body > nav:nth-child(1) > a:nth-child(1) > div:nth-child(1)",
+  "source": "homeLink", "type": "background", "url": "https://…/logo.svg", "selector": "html > body > …", "pseudo": null,
+  "width": 210, "height": 35, "alt": "Logo", "score": 116, "confidence": 1, "declaredAs": null,
+  "reasons": ["homeLink", "own logo word", "logo size"] }],
+  "decision": "clear", "margin": 71, "chosen": null, "captureId": "c6",
+  "files": [{ "fileId": "f1", "name": "logo-candidates.png", "mimeType": "image/png", "size": 9120, "sha256": "…", "held": true, "preview": true }],
+  "skipped": [] }
+```
+
+`chosen` (with `candidate`) is that candidate as listed; a caller compares its `key` with the one it showed (the page
+may have changed). `source`: homeLink, topLogo, declared, footer, appleTouchIcon, favicon; `type`: img, svg,
+background, declared, icon.
+
+### Click downloads
+
+Off by default: the context denies downloads, and the answer of the `act` (or `navigate`) that started one names it:
+`downloads[{tab, state: "refused", reason: "CLICK_DOWNLOADS_OFF", message, url, suggestedFilename}]`. With
+`acceptClickDownloads: true` on `open` (or a `navigate` that opens) a download goes to a temporary file, watched while
+it arrives: over the cap per download (`maxDownloadBytes`, ≤ `RENDER_DOWNLOAD_MAX_BYTES`, 50 MiB) or over what the
+session may still download (`RENDER_DOWNLOAD_SESSION_BYTES`, 150 MB) it is cancelled. Its final URL passes the address
+guard (every hop already did, as every request). Then it is read into the capture store (kind `download`) and the
+temporary file deleted; never opened, never executed. The click waits up to 30 s for it (deadline of `act`: 45 s):
+
+```json
+"downloads": [{ "tab": "t1", "state": "stored", "captureId": "c7", "fileId": "f1", "name": "preisliste.pdf",
+  "size": 48211, "sha256": "…", "url": "https://…/preisliste.pdf", "suggestedFilename": "preisliste.pdf" }]
+```
+
+Refusal reasons: `CLICK_DOWNLOADS_OFF`, `BLOCKED`, `UNRESOLVABLE`, `TOO_LARGE`, `SESSION_DOWNLOAD_LIMIT`,
+`CAPTURE_STORE_FULL`, `TIMEOUT`, `FAILED`; each with a `message`. `name` and `suggestedFilename` come from the site:
+the caller sanitises the name and takes the type from the bytes.
 
 ## File fetch (`POST /browser/fetch`, every role)
 
@@ -230,7 +377,11 @@ other outcome is the usual JSON `{"status":200,"data":{"reason":"BLOCKED"|"UNRES
 | `RENDER_CAMOUFOX` | on | `0` disables the screenshot fallback |
 | `RENDER_BLOCKED_ADDRESSES` | — | further IPs/CIDRs the guard refuses (the cluster's own public addresses) |
 | `RENDER_MAX_FETCHES_<CLASS>` | 4 (`…prod`), 2 | parallel transfers of `/browser/fetch` per class |
-| `RENDER_CAPTURE_STORE_BYTES` | 96,000,000 | bytes a session's capture holds for `files` |
+| `RENDER_CAPTURE_STORE_BYTES` | 96,000,000 | bytes a session's captures hold together for `files` (page capture, snapshot, saves, downloads); `pageSnapshot` `maxBytes` may ask for less |
+| `RENDER_ASSET_MAX_FILE_BYTES` | 25,000,000 | one file of the `assets` export, the logo, a saved asset and the guarded plain fetch; `maxFileBytes` of a request may ask for less |
+| `RENDER_MAX_TYPED_CHARS` | 200 | one text `act type` takes; named in the session's `limits` (`maxTypedChars`) |
+| `RENDER_DOWNLOAD_MAX_BYTES` | 52,428,800 | one click download; `maxDownloadBytes` of `open` may ask for less |
+| `RENDER_DOWNLOAD_SESSION_BYTES` | 150,000,000 | every click download of one session together |
 | `RENDER_CAPTURE_MAX_SCREENSHOT_HEIGHT` | 200,000 | page height the screenshot parts of a capture cover |
 | `RENDER_FETCH_IDLE_TIMEOUT_MS` | 30,000 | a transfer without progress for this long is cut off |
 | `RENDER_SESSION_IDLE_SECONDS` | 300 | idle close of a session (at least 30); with a waiting release `max(idle, 900)` |

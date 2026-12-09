@@ -434,6 +434,32 @@ contract only grows: the renderer is deployed first, then the PHP release that r
   - `log` `{since?}` → `{events[{seq, time, type, …}], nextSeq}`
   - `close` → `{reason: "CLOSED"}`
 
+- **Web tooling routes (renderer first; the PHP tools follow).** The renderer image of the next release adds these
+  session routes and fields; each is gated by a `features` entry of `/healthz`, so PHP offers a tool only when the
+  answering renderer names it. Exact request and answer JSON: renderer/README.md › "Capture store", "Page snapshot",
+  "Assets", "Logo", "Click downloads".
+
+  | Feature | Route / field | Request | Answer (without bytes; bytes via `files`) |
+  |---|---|---|---|
+  | `pageSnapshot` | `POST /browser/session/pageSnapshot` | `{sessionKey, tab?, maxBytes?}` | `{captureId, page, files[{fileId, path, role, mimeType, size, sha256, sourceUrl, status, held}], skipped[{path, role, sourceUrl, mimeType, size, status, reason: cap\|notBuffered}], heldBytes, capBytes}`; `path` is the file's path in the snapshot folder (`index.html`, `screenshot.png`, `css/…`, `img/…`, `svg/svg-001.svg`, `manifest.json`) |
+  | `assetList` | `POST /browser/session/assets` | `{sessionKey, tab?, kinds?[], cursor?, limit?}` | `{assets[{id, kind, region, url, mime, size, status, width, height, naturalWidth, naturalHeight, alt, selector, pseudo, ref, buffered, uses, largestUrl?}], total, nextCursor, counts}` |
+  | `assetList` | `POST /browser/session/saveAssets` | `{sessionKey, tab?, ids?[] \| ref?, form: source\|svg\|png, maxFileBytes?}` | `{captureId, files[{fileId, assetId, ref, form, name, mimeType, sourceUrl, selector, size, sha256, width, height, held}], skipped[{assetId, ref, form, reason, message}]}` |
+  | `assetList` | `snapshot` mode `text` | — | a picture's line carries its id: `![alt] [asset=a3]` |
+  | `logoCandidates` | `POST /browser/session/logo` | `{sessionKey, tab?, ref?, candidate? (1–5), maxFileBytes?}` | `{candidates[{candidate, key, source, type, url, selector, pseudo, width, height, alt, score, confidence, declaredAs, reasons[]}], decision: clear\|unsure\|none, margin, chosen, captureId, files[…], skipped[]}`: without `candidate` `logo-candidates.png`, with it the candidate's logo files |
+  | `clickDownloads` | `open` / `navigate` without key | `acceptClickDownloads` (false), `maxDownloadBytes?` | `act` and `navigate` answer `downloads[{tab, state: stored\|refused, captureId?, fileId?, name?, size?, sha256?, url, suggestedFilename, reason?, message?}]` |
+  | `requestCaps` | `analyse` `assets` / `capture`, `logo`, `saveAssets` | `maxFileBytes?` | capped by the renderer's `RENDER_ASSET_MAX_FILE_BYTES`; `/healthz` and the session's `limits` name `assetMaxFileBytes`, `captureStoreBytes`, `maxTypedChars`, `downloadMaxBytes`, `downloadSessionBytes` |
+
+  What the PHP side sends (part of the next release, not yet built): `maxFileBytes` = `AI.Browser.files.maxFileBytes`
+  on `analyse assets` / `capture`, `logo` and `saveAssets`; `acceptClickDownloads` =
+  `AI.Browser.downloads.acceptClickDownloads` and `maxDownloadBytes` = `AI.Browser.files.maxFileBytes` on the call
+  that opens a session (`open`, or `navigate` without `sessionKey`); `maxBytes` of `pageSnapshot` only to ask for less
+  than the renderer's store. It reads `limits.maxTypedChars` of the opening answer for its own typed-text check, and
+  new constants beside `FEATURE_PAGE_CAPTURE`: the four routes (`pageSnapshot`, `assets`, `saveAssets`, `logo`) and
+  the features `pageSnapshot`, `assetList`, `clickDownloads`, `logoCandidates`, `requestCaps`. A renderer of the same
+  major without a feature still serves the PHP release (the tool is not offered), so `MINIMUM_CONTRACT_VERSION` stays.
+  `analyse assets` (`kinds: logo`) and the `logo` part of a capture skip `{kind: "logo", reason: "UNSURE",
+  candidates[]}` when no candidate is clearly ahead: a skip reason PHP passes on.
+
 ## Console
 
 | Command | |

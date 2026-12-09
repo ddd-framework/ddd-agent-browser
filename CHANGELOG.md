@@ -1,5 +1,56 @@
 # Changelog
 
+## Unreleased
+
+Renderer image first: everything below is the renderer (`renderer/`); the PHP tools that use it come later in the same
+release line. Deploy the renderer image of the release before the PHP, as always. PHP alone keeps working with an
+older renderer; a tool is only offered for a feature the renderer names in `/healthz`.
+
+- feat(renderer): page snapshot (`POST /browser/session/pageSnapshot`, feature `pageSnapshot`). The whole rendered
+  page as the files of one folder: `index.html` (the rendered DOM, references to stored files rewritten to local
+  relative paths, inert: a policy without scripts, scripts as `text/plain`, no event attributes), every body of the
+  tab's network buffer (`css/`, `img/`, `fonts/`, `js/`, `data/`, …; stylesheets rewritten to the local files),
+  inline SVGs as `svg/svg-NNN.svg`, a full-page `screenshot.png` and `manifest.json` (per file path, url, mime, size,
+  status, used by selector / ref / asset id). Within the cap (`RENDER_CAPTURE_STORE_BYTES`, 96 MB, or the request's
+  `maxBytes`) the order is DOM, screenshot, CSS, pictures, fonts, scripts and data; what is left out is listed as
+  `skipped: "cap"` (or `notBuffered`), never cut silently. Bytes only from the buffer or made here; HTML and scripts
+  are stored, never executed. — renderer/README.md › "Page snapshot".
+- feat(renderer): asset list and single saves (`assets`, `saveAssets`, feature `assetList`). Images, computed
+  backgrounds (also `::before` / `::after`), inline SVGs, icons, stylesheets, fonts, media, documents and fetch / XHR
+  data, each with an id `a<n>`, region, size, mime and url, paged. A text snapshot names the id of each picture
+  (`![alt] [asset=a3]`). Save by id or ref as `source` (the largest srcset candidate, also of `<source>`, served bytes
+  from the buffer), `svg` (self-contained, styles written in) or `png` (the element as painted). No new address leaves
+  the renderer. — renderer/README.md › "Assets".
+- feat(renderer): click downloads (feature `clickDownloads`). `open` takes `acceptClickDownloads` (default false) and
+  `maxDownloadBytes`. On, a download a click (or a navigation) starts is stored in the capture store, cancelled while it
+  arrives when it passes the cap per download (`RENDER_DOWNLOAD_MAX_BYTES`, 50 MiB) or the session's total
+  (`RENDER_DOWNLOAD_SESSION_BYTES`, 150 MB), its final URL checked by the address guard; the click's answer names the
+  stored file (`downloads[{state: "stored", captureId, fileId, name, size, …}]`). Off or refused, the answer says so
+  and why (`state: "refused"`, `reason` such as `CLICK_DOWNLOADS_OFF`, `TOO_LARGE`, `BLOCKED`) instead of the silent
+  cancel before. — renderer/README.md › "Click downloads".
+- feat(renderer): logo ranking rebuilt, with candidates (`POST /browser/session/logo`, feature `logoCandidates`).
+  Candidates from computed styles (a stylesheet `background-image` on the element or its `::before` / `::after`
+  counts as an `<img>`). Places in this order: an img / svg / background in a home link in `nav`,
+  `[role=navigation]` or the top 200 px (no longer "the first `<header>`", which can be a hero); the schema.org
+  `Organization.logo` and `og:logo` as candidates of their own; a footer logo; the apple-touch-icon; the favicon.
+  Whole words only (`logo`, `brand`: "marketing" no longer counts; `marke` dropped); the icon and GIF penalties are
+  never waived. The answer names the top 5 with a confidence and a contact sheet `logo-candidates.png`; `candidate`
+  saves a chosen one, `ref` narrows the search (also for `design`). The `assets` logo export and the `logo` part of a
+  capture store the best candidate only when it is clearly ahead, otherwise they skip `{reason: "UNSURE",
+  candidates[]}`. A page whose first `<header>` is a hero with an animated `icon-ai.gif` while the logo is an empty
+  div painted by a stylesheet background in the nav's home link now yields that div (fixed fixture test).
+  Design tokens add `logoCandidates` and `logoDecision`; `logo` is null when no element is clearly the logo.
+  — renderer/README.md › "Logo".
+- feat(renderer): caps from the environment and per request (feature `requestCaps`). `RENDER_ASSET_MAX_FILE_BYTES`
+  (25,000,000, was hard-coded) caps one file of the asset export, the logo and a saved asset; `maxFileBytes` on
+  `analyse assets` / `capture`, `logo` and `saveAssets` asks for less, so a host's `AI.Browser.files.maxFileBytes`
+  can take effect. `RENDER_MAX_TYPED_CHARS` (200, was hard-coded) caps a typed text. `/healthz` and the session's
+  `limits` name the caps in force (`assetMaxFileBytes`, `captureStoreBytes`, `maxTypedChars`, `downloadMaxBytes`,
+  `downloadSessionBytes`, and per session `acceptClickDownloads`, `maxDownloadBytes`).
+- The capture store holds several captures together (one cap): kinds `page` (capture, snapshot), `save` (saves, logo)
+  and `download` (released once delivered). A `files` call for a page capture answers `CAPTURE_GONE` after a newer
+  page capture, as before. — README › "Renderer contract" › "Web tooling routes" lists what the PHP side sends.
+
 ## 0.9.5
 
 - fix(renderer): `app:agent-browser:check-renderer` names each failure with its own message. Before, any problem ended
