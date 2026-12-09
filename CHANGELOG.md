@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+Renderer image and PHP: deploy the renderer image of this release first, then the PHP.
+
+- fix(renderer): the guarded fetch verifies TLS certificates. `fetchFile` / `saveWebFile`, the guarded fetch of a
+  click-navigated file (inline PDF), logo pictures and assets connected with `rejectUnauthorized: false` and so
+  accepted any certificate. Every hop now verifies the server's certificate like a browser; a server whose certificate
+  is expired, self-signed, has an incomplete chain or names another host is refused `TLS_INVALID` with its cause
+  (`tls CERT_HAS_EXPIRED …`; renderer `CERTIFICATE_ERROR_CODES`, `isCertificateError()`). No switch and no fallback
+  without the check. PHP: `BrowserRendererContract::REASON_TLS_INVALID` with its tool sentence; a click download names
+  it as refusal reason `TLS_INVALID`.
+
 ## 0.10.5
 
 Renderer image only (PHP unchanged): deploy the renderer image of this release.

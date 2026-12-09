@@ -42,7 +42,7 @@ class BrowserClickDownload extends ValueObject
 
     public ?string $suggestedFilename = null;
 
-    /** @var string|null `CLICK_DOWNLOADS_OFF`, `BLOCKED`, `UNRESOLVABLE`, `TOO_LARGE`, `SESSION_DOWNLOAD_LIMIT`, `CAPTURE_STORE_FULL`, `TIMEOUT`, `FAILED`, `SIZE_UNWATCHABLE` */
+    /** @var string|null `CLICK_DOWNLOADS_OFF`, `BLOCKED`, `UNRESOLVABLE`, `TLS_INVALID`, `TOO_LARGE`, `SESSION_DOWNLOAD_LIMIT`, `CAPTURE_STORE_FULL`, `TIMEOUT`, `FAILED`, `SIZE_UNWATCHABLE` */
     public ?string $reason = null;
 
     public ?string $message = null;

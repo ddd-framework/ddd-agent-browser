@@ -382,7 +382,8 @@ deleted; never opened, never executed. The click waits up to 30 s for it (deadli
   "size": 48211, "sha256": "…", "url": "https://…/preisliste.pdf", "suggestedFilename": "preisliste.pdf" }]
 ```
 
-Refusal reasons: `CLICK_DOWNLOADS_OFF`, `BLOCKED`, `UNRESOLVABLE`, `TOO_LARGE`, `SESSION_DOWNLOAD_LIMIT`,
+Refusal reasons: `CLICK_DOWNLOADS_OFF`, `BLOCKED`, `UNRESOLVABLE`, `TLS_INVALID` (a click-navigated file the guarded
+fetch takes, from a server whose certificate does not verify), `TOO_LARGE`, `SESSION_DOWNLOAD_LIMIT`,
 `CAPTURE_STORE_FULL`, `TIMEOUT`, `FAILED`, `SIZE_UNWATCHABLE`; each with a `message`. `name` and `suggestedFilename` come from the site:
 the caller sanitises the name and takes the type from the bytes.
 
@@ -500,7 +501,13 @@ asks the server for the rest (`Range`); a server that answers the whole file has
 the renderer, so the stream always starts at `offset`. A transfer without progress for `RENDER_FETCH_IDLE_TIMEOUT_MS`
 is cut off (the caller continues at its offset). Every other outcome is the usual JSON
 `{"status":200,"data":{"reason":"BLOCKED"|"UNRESOLVABLE"|"HTTP_ERROR"|"OUT_OF_RANGE"|"TIMEOUT"|"TOO_MANY_REDIRECTS"|
-"FETCH_FAILED"|"TOO_LARGE", url, finalUrl, statusCode}}`.
+"FETCH_FAILED"|"TLS_INVALID"|"TOO_LARGE", url, finalUrl, statusCode}}`.
+
+**TLS.** Every hop verifies the server's certificate against the system's trust store, like a browser (since 0.10.6;
+before, certificates were not checked). A server whose certificate is expired, self-signed, has an incomplete chain or
+names another host is refused `TLS_INVALID` with its `cause` (`tls CERT_HAS_EXPIRED …`, `CERTIFICATE_ERROR_CODES` in
+`lib/fetch.mjs`); there is no switch and no fetch without the check. The same holds for the guarded fetch of a
+click-navigated file (inline PDF), logo pictures and assets.
 
 **Byte cap.** The cap is the request's `maxBytes`, at most `RENDER_FETCH_MAX_BYTES` (50 MiB; it holds also when a
 caller sends none), counted for the whole file (an `offset` counts as received). Fail closed:
@@ -526,7 +533,7 @@ no browser's (and also when none is sent): a request that loses its connection i
 (`ECONNRESET`) is asked once more under the renderer's own name (log field `userAgentRepeated`). The same holds for
 the guarded fetch of a click-navigated file, logo pictures and assets.
 
-**Cause of a failure.** `FETCH_FAILED` and `TIMEOUT` carry `cause`
+**Cause of a failure.** `FETCH_FAILED`, `TIMEOUT` and `TLS_INVALID` carry `cause`
 `{"phase":"dns"|"connect"|"tls"|"http","code":"ENETUNREACH","family":"IPv6","address":"2001:db8::1","tried":2}`
 (`tried` only when several addresses were tried; for a connect that failed on every address, the last one). The log
 line `fetch` names it (`"cause":"connect ENETUNREACH IPv6 [2001:db8::1]"`), a click download refused `FAILED` carries

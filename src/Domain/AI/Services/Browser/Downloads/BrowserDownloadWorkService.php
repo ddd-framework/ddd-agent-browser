@@ -988,6 +988,7 @@ class BrowserDownloadWorkService extends Service
             BrowserRendererContract::REASON_BLOCKED => 'BLOCKED: the address is not a public web address',
             BrowserRendererContract::REASON_BOT_CHALLENGE => 'BOT_CHALLENGE: the site answered with a bot check the browser does not pass',
             BrowserRendererContract::REASON_UNRESOLVABLE => 'UNRESOLVABLE: the host name does not resolve',
+            BrowserRendererContract::REASON_TLS_INVALID => 'TLS_INVALID: the server\'s TLS certificate is not valid',
             BrowserRendererContract::REASON_TIMEOUT => 'TIMEOUT: the page did not load in time',
             default => (string)($browserSessionAnswer->reason ?? 'the renderer gave no answer'),
         };

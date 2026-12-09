@@ -4,8 +4,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import https from 'node:https';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { AddressGuard, createPublicOnlyLookup, orderAddressesForConnect } from '../lib/guard.mjs';
-import { RENDERER_USER_AGENT, formatCause, guardedFetch, guardedStream, withUserAgent } from '../lib/fetch.mjs';
+import { RENDERER_USER_AGENT, formatCause, guardedFetch, guardedStream, isCertificateError, withUserAgent } from '../lib/fetch.mjs';
 
 const CHROME_USER_AGENT = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36';
 /** The codes a connect to an address without a listener (or without an IPv6 stack) fails with */
@@ -195,5 +200,53 @@ test('download stream cap: an announced size over the cap is refused before the 
   } finally {
     server.closeAllConnections();
     server.close();
+  }
+});
+
+/** A self-signed certificate for 127.0.0.1, made with openssl for the test; null where openssl is missing */
+const makeSelfSignedCertificate = () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'renderer-tls-'));
+  try {
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=127.0.0.1',
+      '-keyout', path.join(directory, 'key.pem'), '-out', path.join(directory, 'cert.pem')], { stdio: 'ignore' });
+    return { key: fs.readFileSync(path.join(directory, 'key.pem')), cert: fs.readFileSync(path.join(directory, 'cert.pem')) };
+  } catch {
+    return null;
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+};
+
+test('a server whose certificate does not verify is refused TLS_INVALID with its cause, by the fetch and the stream', async t => {
+  const certificate = makeSelfSignedCertificate();
+  if (certificate === null) {
+    t.skip('openssl is not available');
+    return;
+  }
+  let requests = 0;
+  const server = https.createServer(certificate, (request, response) => { requests++; response.end('secret'); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  try {
+    const fetched = await guardedFetch(`https://${nextHost()}:${port}/file.bin`, { guard: publicGuard(), lookup: lookupOf([{ address: '127.0.0.1', family: 4 }]) });
+    assert.equal(fetched.reason, 'TLS_INVALID');
+    assert.equal(fetched.body, undefined, 'no byte of the body');
+    assert.equal(fetched.cause.phase, 'tls');
+    assert.ok(isCertificateError({ code: fetched.cause.code }), `a certificate code: ${fetched.cause.code}`);
+    const streamed = await guardedStream(`https://${nextHost()}:${port}/file.bin`, { guard: publicGuard(), lookup: lookupOf([{ address: '127.0.0.1', family: 4 }]) });
+    assert.equal(streamed.reason, 'TLS_INVALID');
+    assert.equal(streamed.stream, undefined);
+    assert.equal(requests, 0, 'the request never reached the server');
+  } finally {
+    server.close();
+  }
+});
+
+test('certificate errors are recognised by their code; other errors are not', () => {
+  for (const code of ['CERT_HAS_EXPIRED', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'ERR_TLS_CERT_ALTNAME_INVALID', 'SELF_SIGNED_CERT_IN_CHAIN']) {
+    assert.equal(isCertificateError({ code }), true, code);
+  }
+  for (const code of ['ECONNRESET', 'ETIMEDOUT', 'EPROTO', undefined]) {
+    assert.equal(isCertificateError({ code }), false, String(code));
   }
 });

@@ -155,6 +155,8 @@ class BrowserRendererContract
     public const string REASON_UNRESOLVABLE = 'UNRESOLVABLE';
     public const string REASON_TOO_MANY_REDIRECTS = 'TOO_MANY_REDIRECTS';
     public const string REASON_FETCH_FAILED = 'FETCH_FAILED';
+    /** @var string The guarded fetch refused a server whose TLS certificate does not verify (expired, self-signed, incomplete chain, other host) */
+    public const string REASON_TLS_INVALID = 'TLS_INVALID';
     public const string REASON_NOT_A_FIELD = 'NOT_A_FIELD';
     public const string REASON_INVALID_OPTION = 'INVALID_OPTION';
     public const string REASON_RELEASE_INVALID = 'RELEASE_INVALID';

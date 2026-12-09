@@ -177,6 +177,11 @@ test('the file a navigation answered: by the guarded fetch with the cap, fail cl
   assert.equal(sessionFull.reason, 'SESSION_DOWNLOAD_LIMIT');
   const blocked = await takeNavigatedFile({ ...base, store: new CaptureStore(10_000), fetchFile: async () => ({ reason: 'BLOCKED' }) });
   assert.equal(blocked.reason, 'BLOCKED');
+  const tlsCause = { phase: 'tls', code: 'CERT_HAS_EXPIRED', family: 'IPv4', address: '93.184.215.14' };
+  const tlsInvalid = await takeNavigatedFile({ ...base, store: new CaptureStore(10_000), fetchFile: async () => ({ reason: 'TLS_INVALID', cause: tlsCause }) });
+  assert.equal(tlsInvalid.reason, 'TLS_INVALID', 'a broken certificate is its own refusal, never FAILED');
+  assert.match(tlsInvalid.message, /TLS certificate is not valid/);
+  assert.deepEqual(tlsInvalid.cause, tlsCause);
   const httpError = await takeNavigatedFile({ ...base, store: new CaptureStore(10_000), fetchFile: async () => ({ reason: 'HTTP_ERROR' }) });
   assert.equal(httpError.reason, 'FAILED');
   const cause = { phase: 'connect', code: 'ENETUNREACH', family: 'IPv6', address: '2001:db8::1' };

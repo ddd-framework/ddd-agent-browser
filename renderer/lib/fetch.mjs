@@ -156,10 +156,32 @@ const askHop = async (ask, hopHeaders) => {
 export const MAX_FETCH_BYTES = SETTINGS.assetMaxFileBytes;
 
 /** The request options every hop shares: the guarded lookup, every checked address tried (IPv4 first), no cert check */
-const hopRequestOptions = lookup => ({ lookup, autoSelectFamily: true, rejectUnauthorized: false });
+const hopRequestOptions = lookup => ({ lookup, autoSelectFamily: true, rejectUnauthorized: true });
 
 /** The reason of a request error that is no plain failure */
-const reasonOfRequestError = error => (error?.code === 'EBLOCKED' ? 'BLOCKED' : (error?.code === 'ENOTFOUND' || error?.code === 'ENODATA' ? 'UNRESOLVABLE' : 'FETCH_FAILED'));
+const reasonOfRequestError = error => {
+  if (error?.code === 'EBLOCKED') return 'BLOCKED';
+  if (error?.code === 'ENOTFOUND' || error?.code === 'ENODATA') return 'UNRESOLVABLE';
+  return isCertificateError(error) ? 'TLS_INVALID' : 'FETCH_FAILED';
+};
+
+/**
+ * The errors of a server certificate Node refuses (expired, self-signed, an incomplete chain, another host's name).
+ * The guarded fetch verifies every certificate, like a browser: such a server is refused as TLS_INVALID, never fetched
+ * without the check.
+ */
+export const CERTIFICATE_ERROR_CODES = new Set([
+  'CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID', 'CERT_REVOKED', 'CERT_UNTRUSTED', 'CERT_REJECTED', 'CERT_SIGNATURE_FAILURE',
+  'DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'UNABLE_TO_DECRYPT_CERT_SIGNATURE',
+  'INVALID_CA', 'PATH_LENGTH_EXCEEDED', 'INVALID_PURPOSE', 'HOSTNAME_MISMATCH', 'ERR_TLS_CERT_ALTNAME_INVALID',
+]);
+
+/** @param {Error & {code?: string}} error */
+export const isCertificateError = error => CERTIFICATE_ERROR_CODES.has(String(error?.code ?? ''));
+
+/** The outcomes of a guarded fetch that name their cause (phase, code, family, address) */
+const OUTCOMES_WITH_CAUSE = new Set(['FETCH_FAILED', 'TIMEOUT', 'TLS_INVALID']);
 
 /**
  * @param {string} url
@@ -167,7 +189,7 @@ const reasonOfRequestError = error => (error?.code === 'EBLOCKED' ? 'BLOCKED' : 
  *   lookup?: Function}} options lookup: the connect's DNS lookup (tests only; the default connects to public addresses only)
  * @returns {Promise<{reason: string, url: string, finalUrl?: string, statusCode?: number, contentType?: string, body?: Buffer,
  *   cause?: {phase: string, code: string, family: string|null, address: string|null}, userAgentRepeated?: boolean}>}
- *   cause: why a FETCH_FAILED or TIMEOUT failed
+ *   cause: why a FETCH_FAILED, TIMEOUT or TLS_INVALID failed (TLS_INVALID: the server's certificate did not verify)
  */
 export const guardedFetch = async (url, { maxBytes = MAX_FETCH_BYTES, timeoutMs = SETTINGS.fetchTimeoutMs, maxRedirects = SETTINGS.fetchMaxRedirects, headers = {}, guard = new AddressGuard(), lookup = publicOnlyLookup } = {}) => {
   const deadline = Date.now() + timeoutMs;
@@ -236,7 +258,7 @@ const requestOnce = (url, { maxBytes, headers, remainingMs, lookup }) => new Pro
   });
   request.on('error', error => {
     const reason = reasonOfRequestError(error);
-    resolve({ reason, ...(reason === 'FETCH_FAILED' ? { cause: describeFailure(error, progress) } : {}) });
+    resolve({ reason, ...(OUTCOMES_WITH_CAUSE.has(reason) ? { cause: describeFailure(error, progress) } : {}) });
   });
   request.end();
 });
@@ -382,7 +404,7 @@ const openStream = (url, { offset, headers, idleTimeoutMs, lookup }) => new Prom
   });
   request.on('error', error => {
     const reason = error.code === 'ETIMEDOUT' ? 'TIMEOUT' : reasonOfRequestError(error);
-    resolve({ reason, ...(reason === 'FETCH_FAILED' || reason === 'TIMEOUT' ? { cause: describeFailure(error, progress) } : {}) });
+    resolve({ reason, ...(OUTCOMES_WITH_CAUSE.has(reason) ? { cause: describeFailure(error, progress) } : {}) });
   });
   request.end();
 });

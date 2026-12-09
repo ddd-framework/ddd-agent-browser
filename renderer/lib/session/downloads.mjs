@@ -196,7 +196,7 @@ export const fileNameOfResponse = (url, disposition) => {
 export const NAVIGATED_FILE_FETCH_FAILED_MESSAGE = 'the renderer could not fetch the file the click opened';
 
 /** The refusal reason of a guarded fetch's answer, as a click download names it */
-const FETCH_REFUSALS = { BLOCKED: 'BLOCKED', UNRESOLVABLE: 'UNRESOLVABLE', TIMEOUT: 'TIMEOUT' };
+const FETCH_REFUSALS = { BLOCKED: 'BLOCKED', UNRESOLVABLE: 'UNRESOLVABLE', TIMEOUT: 'TIMEOUT', TLS_INVALID: 'TLS_INVALID' };
 
 /**
  * Takes the file a click's navigation answered (a file response the browser shows instead of downloading it) by the
@@ -440,6 +440,7 @@ export const DOWNLOAD_REFUSAL_MESSAGES = {
   CLICK_DOWNLOADS_OFF: 'click downloads are off for this session (the host has not switched them on): the file was not downloaded',
   BLOCKED: 'the download address is not public: refused',
   UNRESOLVABLE: 'the download address does not resolve',
+  TLS_INVALID: 'the download server\'s TLS certificate is not valid (expired, self-signed, an incomplete chain or another host\'s name): refused',
   TOO_LARGE: 'the file is larger than the cap per download',
   SESSION_DOWNLOAD_LIMIT: 'this session has downloaded as much as it may',
   CAPTURE_STORE_FULL: 'the session holds too many bytes: take earlier files first',

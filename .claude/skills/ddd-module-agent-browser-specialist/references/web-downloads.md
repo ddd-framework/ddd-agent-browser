@@ -199,7 +199,10 @@ retry and no second transfer. Before 0.10.4 a file over the cap was streamed who
 handed to the worker (`BrowserDownloadWorkService::handFileToWorker()`: the bytes lie on the tool call's disk, the
 worker starts again at offset 0), which streamed it whole a second time; only the drive refused it.
 
-A failed fetch names its cause: `FETCH_FAILED` and `TIMEOUT` carry `BrowserFetchedFile::$cause`
+A server whose TLS certificate does not verify (expired, self-signed, incomplete chain, another host's name) is refused
+`TLS_INVALID` (`BrowserRendererContract::REASON_TLS_INVALID`, since renderer 0.10.6; before, the guarded fetch did not
+check certificates): no switch, no fetch without the check. A failed fetch names its cause: `FETCH_FAILED`, `TIMEOUT`
+and `TLS_INVALID` carry `BrowserFetchedFile::$cause`
 (`BrowserFetchFailureCause`: `phase` dns / connect / tls / http, `code`, `family`, `address`, `triedAddressCount`,
 read by `BrowserFetchFailureCause::fromRendererData()`, which keeps only values of the expected shape). The file row's
 reason is `BrowserFetchedFile::describeFailure()`: `FETCH_FAILED: connect ENETUNREACH IPv6 [2001:db8::1]`. The
@@ -459,6 +462,7 @@ mounts the two routes and adds them to its navigation and route classification (
 | a slice's drive write is refused | the slice writes as the job's operator (USER context, the drive checks that account's rights since ddd-clouddrive 0.10): the operator lacks rights on the target folder or space |
 | a file failed `TOO_LARGE (the file is larger than the cap per download)` | over `AI.Browser.downloads.maxDownloadBytes`: raise it together with the renderer's `RENDER_FETCH_MAX_BYTES` ([Size cap and fetch failures](#size-cap-and-fetch-failures)) |
 | a click download over the cap wrote tens of MB into the renderer's downloads directory before `TOO_LARGE`, the renderer log has no `click download` line | a renderer image before 0.10.5 (the size watch looked every 200 ms, nothing refused at the headers): deploy the renderer of the release ([Size cap and fetch failures](#size-cap-and-fetch-failures)) |
+| a file failed `TLS_INVALID: tls <code> …` | the site's certificate does not verify (`CERT_HAS_EXPIRED`, `DEPTH_ZERO_SELF_SIGNED_CERT`, `UNABLE_TO_VERIFY_LEAF_SIGNATURE` for an incomplete chain, `ERR_TLS_CERT_ALTNAME_INVALID`); the renderer refuses it like a browser, there is no switch; tell the owner the site's certificate is broken |
 | a file failed `FETCH_FAILED: <phase> <code> …` | the cause names where the fetch broke: `dns` (the host does not resolve from the renderer), `connect` with `ENETUNREACH` / `EHOSTUNREACH` (the pod has no route to that address; every checked address was tried, IPv4 first), `tls`, `http` `ECONNRESET` (the server cut the connection after the request, also under the renderer's own name); the renderer's log line `fetch` has the same cause |
 | files `locked` | larger than the drive scanner's limit: raise the scanner limit, the drive's maintenance rescans |
 | files stay `scanPending` | the drive's malware scan did not decide yet (scanner reachable?) |
