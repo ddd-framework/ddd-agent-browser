@@ -8,6 +8,8 @@ use DDD\Domain\AI\Entities\Browser\BrowserAccountRights;
 use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownload;
 use DDD\Domain\AI\Entities\Browser\Renderer\BrowserRendererContract;
 use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserLogoCandidates;
+use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSession;
+use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSessionAnswer;
 use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSessionRequest;
 use DDD\Domain\AI\Entities\Conversations\Agent\AgentToolCallProvenance;
 use DDD\Domain\AI\Entities\Conversations\Widgets\ImageGalleryConversationWidget;
@@ -57,6 +59,9 @@ class AgentWebLogoMCPPackage extends AgentWebSavesMCPPackage
     /** @var string Guidance beside a saved candidate */
     public const string SAVED_GUIDANCE = 'Look at logo.png with viewImages before you tell the operator it is the logo; if it is not, call browserFindLogo without a candidate and pick another one.';
 
+    /** @var string Guidance beside a logo saved at once by `saveIfClear` */
+    public const string DIRECT_SAVE_GUIDANCE = 'Saved at once because the ranking was clear; no look at the picture is needed. Go on with the next item; name in your summary only the logos you had doubts about.';
+
     public static function isAvailable(): bool
     {
         return static::isOfferedWithSessionFeature(BrowserRendererContract::FEATURE_LOGO_CANDIDATES);
@@ -67,9 +72,11 @@ class AgentWebLogoMCPPackage extends AgentWebSavesMCPPackage
      * size, confidence, address) and the decision (clear: one is clearly ahead; unsure: ask the operator; none) plus a
      * contact sheet of all candidates, numbered, shown to the operator as a gallery; nothing is saved as the logo. With
      * `candidate` (the number of that list): saves that candidate's logo files (logo.svg, logo.png, …) into
-     * <web root>/<domain>/. `ref` searches only inside one element.
+     * <web root>/<domain>/. `saveIfClear` (a bulk task): saves the best candidate at once when the ranking is clear,
+     * with no contact sheet stored or shown; otherwise the list. `ref` searches only inside one element.
      *
      * @example {}
+     * @example {"saveIfClear": true}
      * @example {"candidate": 2}
      * @example {"ref": "e3"}
      */
@@ -78,7 +85,7 @@ class AgentWebLogoMCPPackage extends AgentWebSavesMCPPackage
     #[MCPToolReturnsUntrustedContent('pictures and addresses of a third-party web page')]
     #[MCPToolRefreshesState('the ranking reads the page as it is now')]
     #[MCPToolExecutionTimeout(150, 'one renderer ranking or save (≤ 60 s) plus the detach window of the job')]
-    #[MCPToolSummary('Logo of the browser session\'s page: candidates with confidence and a contact sheet shown to the operator (nothing saved); candidate N saves that one.')]
+    #[MCPToolSummary('Logo of the browser session\'s page: candidates with confidence and a contact sheet shown to the operator (nothing saved); candidate N saves that one; saveIfClear saves a clear best at once.')]
     public function browserFindLogo(
         LogoFindRequestDto $requestDto,
         BrowserAgentSessionsService $browserAgentSessionsService,
@@ -102,6 +109,13 @@ class AgentWebLogoMCPPackage extends AgentWebSavesMCPPackage
         $refusalText = $browserAgentAnswersService->buildRefusalText($browserSessionAnswer);
         if ($refusalText !== null) {
             throw new BadRequestException($refusalText);
+        }
+        $directSaveCandidate = $requestDto->candidate === null && $requestDto->saveIfClear === true
+            ? ($browserSessionAnswer->logoCandidates ?? new BrowserLogoCandidates())->findDirectSaveCandidate($browserSessionAnswer->logoDecision)
+            : null;
+        if ($directSaveCandidate !== null) {
+            // a clear best in a bulk task: saved at once; the ranking's contact sheet is neither stored nor shown
+            $browserSessionAnswer = $this->runCandidateSave($browserAgentSessionsService, $browserAgentAnswersService, $browserSession, $ref, (int)$directSaveCandidate->candidate);
         }
         $pageUrl = $browserSessionAnswer->capture?->page?->url ?? $browserSessionAnswer->finalUrl ?? $browserSession->currentUrl;
         $browserLogoCandidates = $browserSessionAnswer->logoCandidates ?? new BrowserLogoCandidates();
@@ -127,10 +141,11 @@ class AgentWebLogoMCPPackage extends AgentWebSavesMCPPackage
         );
         $agentBackgroundJob = $this->detachIntoBackgroundJob($browserDownload, $callProvenance);
         $heldFilesAnswer = $browserDownloadAnswersService->buildHeldFilesAnswer($browserDownload, $agentBackgroundJob);
-        if ($requestDto->candidate !== null) {
-            $chosenLine = $browserSessionAnswer->chosenLogoCandidate !== null ? 'Chosen candidate: ' . $browserSessionAnswer->chosenLogoCandidate->describe() : 'Chosen candidate: ' . $requestDto->candidate;
+        if ($requestDto->candidate !== null || $directSaveCandidate !== null) {
+            $chosenLine = ($directSaveCandidate !== null ? 'Saved at once (clear ranking). ' : '')
+                . ($browserSessionAnswer->chosenLogoCandidate !== null ? 'Chosen candidate: ' . $browserSessionAnswer->chosenLogoCandidate->describe() : 'Chosen candidate: ' . ($requestDto->candidate ?? $directSaveCandidate->candidate));
             $webDownloadMcpResponseDto = $this->buildDownloadResponse($browserDownload, $heldFilesAnswer . "\n" . $chosenLine, $browserDownloadAnswersService, null, $agentBackgroundJob);
-            $webDownloadMcpResponseDto->addGuidanceLine(static::SAVED_GUIDANCE);
+            $webDownloadMcpResponseDto->addGuidanceLine($directSaveCandidate !== null ? static::DIRECT_SAVE_GUIDANCE : static::SAVED_GUIDANCE);
             return $webDownloadMcpResponseDto;
         }
         // a list: only the contact sheet is stored; the result must never read as a saved logo
@@ -148,6 +163,29 @@ class AgentWebLogoMCPPackage extends AgentWebSavesMCPPackage
         $webDownloadMcpResponseDto = $this->buildDownloadResponse($browserDownload, implode("\n", $answerLines), $browserDownloadAnswersService, null, $agentBackgroundJob);
         $webDownloadMcpResponseDto->addGuidanceLine(static::CANDIDATES_GUIDANCE);
         return $webDownloadMcpResponseDto;
+    }
+
+    /**
+     * The renderer's save of one candidate of the ranking just answered (the same request as `candidate`).
+     *
+     * @throws BadRequestException
+     */
+    protected function runCandidateSave(
+        BrowserAgentSessionsService $browserAgentSessionsService,
+        BrowserAgentAnswersService $browserAgentAnswersService,
+        BrowserSession $browserSession,
+        ?string $ref,
+        int $candidate
+    ): BrowserSessionAnswer {
+        $browserSessionRequest = BrowserSessionRequest::forAction(BrowserRendererContract::SESSION_ACTION_LOGO, $browserSession->sessionKey);
+        $browserSessionRequest->ref = $ref;
+        $browserSessionRequest->candidate = $candidate;
+        $browserSessionAnswer = $browserAgentSessionsService->runAction($browserSession, $browserSessionRequest, 'browserFindLogo');
+        $refusalText = $browserAgentAnswersService->buildRefusalText($browserSessionAnswer);
+        if ($refusalText !== null) {
+            throw new BadRequestException($refusalText);
+        }
+        return $browserSessionAnswer;
     }
 
     /**

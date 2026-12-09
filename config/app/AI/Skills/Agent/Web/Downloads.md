@@ -36,16 +36,23 @@ page": `browserSavePageSnapshot` (one folder, `index.html` with local links, `ma
 named `cap`).
 
 **Many items, one thing each** (40 companies from a list: website, short description, logo<!-- ifToolOffered: describeStorage -->;
-call `describeStorage` once first to know where the files land and how long they stay<!-- endif -->). Per item: find
+call `describeStorage` once first to know where the files land and how long they stay<!-- endif -->). Run it in your
+own turn, item after item: never hand browser work to sub-agents (they may not open a site without the owner's yes);
+sub-agents only for work without a browser. Per item: find
 the site, read what you need (`getWebPageAsMarkdown`), then fetch only the one thing the task needs: the logo with
-`browserFindLogo` (decision clear: save that candidate at once; unsure: go on and ask the owner once at the end for all
-unsure ones), one picture with `browserListAssets` + `browserSaveAssets`. Never `saveWebPage` or `saveWebSite` to get
-a logo or a description. What must stay goes into its record (the logo onto the record it belongs to) or is moved to a
-lasting folder the owner names; the rest stays in the web folder. At the end tell the owner where the material is and
-how long it stays.
+`browserFindLogo` and `saveIfClear: true`, one picture with `browserListAssets` + `browserSaveAssets`. A clear logo is
+saved by that one call (the renderer's decision `clear`: score at least 50 and 15 points ahead of the next, no generic
+icon; or the site's header logo, home link or top logo, as SVG with confidence 0.5 or more): take it without
+`viewImages` and go on. Only when the answer lists candidates (close or unsure) look at the contact sheet, pick one
+when it is plain, otherwise go on; name every logo you doubted in the summary and ask the owner once at the end. Never
+`saveWebPage` or `saveWebSite` to get a logo or a description. What must stay goes into its record (the logo onto the
+record it belongs to) or is moved to a lasting folder the owner names; the rest stays in the web folder. Your own
+intermediate files of this conversation (contact sheets, snapshots, test renders) you may delete yourself once nothing
+depends on them any more, never a contact sheet the owner is still choosing from; say in one line what you removed. At the end tell the owner where the material is and how long it stays.
 
 **The logo.** `browserFindLogo` lists the candidates with confidence and shows the operator a numbered contact sheet;
-`candidate: N` saves that one. Before you call a picture the logo, look at it with `viewImages`. `viewImages` shows it
+`candidate: N` saves that one. Before you call a picture the logo, look at it with `viewImages` (not after a save by
+`saveIfClear`: that one was clear). `viewImages` shows it
 to you only, never to the operator: to show the operator a picture use `showImages` (or the gallery a tool writes).
 Logo wrong or missing (or a save answered `UNSURE`): list the candidates, never repeat the same save.
 

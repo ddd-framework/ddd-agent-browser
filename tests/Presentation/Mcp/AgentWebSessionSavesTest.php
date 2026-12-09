@@ -7,6 +7,7 @@ namespace DDD\Tests\Browser\Presentation\Mcp;
 use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownload;
 use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadParameters;
 use DDD\Domain\AI\Entities\Browser\Renderer\BrowserRendererContract;
+use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserLogoCandidates;
 use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSession;
 use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSessionAnswer;
 use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSessionRequest;
@@ -202,6 +203,81 @@ class AgentWebSessionSavesTest extends TestCase
         self::assertStringContainsString('logo.png: drive/801 (web/example.com/logo.png) · 240×80 px', $responseDto->text);
         self::assertStringContainsString('Chosen candidate: 2. topLogo svg', $responseDto->text);
         self::assertSame(2, $this->findRequests(BrowserRendererContract::SESSION_ACTION_LOGO)[0]->candidate);
+    }
+
+    /**
+     * In a bulk task a clear best logo is saved at once. The ranking is clear (the
+     * renderer's decision), so the same call saves candidate 1: no contact sheet stored, no gallery, the guidance says
+     * no look is needed.
+     */
+    public function testSaveIfClearSavesAClearBestAtOnceWithoutTheContactSheet(): void
+    {
+        $this->script(BrowserRendererContract::SESSION_ACTION_LOGO, (object)[
+            'reason' => 'OK', 'decision' => 'clear', 'captureId' => 'c9',
+            'candidates' => [
+                (object)['candidate' => 1, 'source' => 'homeLink', 'type' => 'img', 'url' => 'https://www.example.com/logo.png', 'width' => 210, 'height' => 35, 'confidence' => 0.82],
+                (object)['candidate' => 2, 'source' => 'favicon', 'type' => 'icon', 'url' => 'https://www.example.com/favicon.ico', 'width' => 32, 'height' => 32, 'confidence' => 0.08],
+            ],
+            'files' => [(object)['fileId' => 'f1', 'name' => 'logo-candidates.png', 'mimeType' => 'image/png', 'held' => true, 'preview' => true]],
+        ]);
+        $this->script(BrowserRendererContract::SESSION_ACTION_LOGO, (object)[
+            'reason' => 'OK', 'decision' => 'clear', 'captureId' => 'c10',
+            'chosen' => (object)['candidate' => 1, 'source' => 'homeLink', 'type' => 'img', 'width' => 210, 'height' => 35, 'confidence' => 0.82],
+            'files' => [(object)['fileId' => 'f1', 'name' => 'logo.png', 'mimeType' => 'image/png', 'width' => 420, 'height' => 70, 'held' => true]],
+        ]);
+        $this->scriptFilesPacket(['f1' => "\x89PNG\r\n\x1a\nlogo"]);
+        $requestDto = new LogoFindRequestDto();
+        $requestDto->saveIfClear = true;
+        $wiredAgentWebLogoMCPPackage = new WiredAgentWebLogoMCPPackage();
+        $responseDto = $wiredAgentWebLogoMCPPackage->browserFindLogo(
+            $requestDto, $this->browserAgentSessionsService, new BrowserAgentAnswersService(), $this->wiredBrowserDownloadsService,
+            $this->buildAnswersService(), $this->wiredBrowserDownloadsService->browserFileSinksService, $this->buildProvenance()
+        );
+
+        $logoRequests = $this->findRequests(BrowserRendererContract::SESSION_ACTION_LOGO);
+        self::assertCount(2, $logoRequests);
+        self::assertNull($logoRequests[0]->candidate, 'first the ranking');
+        self::assertSame(1, $logoRequests[1]->candidate, 'then the save of the clear best');
+        self::assertArrayHasKey('web/example.com/logo.png', $this->recordingDownloadFileSink->storedBytesByPath);
+        self::assertArrayNotHasKey('web/example.com/logo-candidates.png', $this->recordingDownloadFileSink->storedBytesByPath);
+        self::assertStringContainsString('Saved at once (clear ranking). Chosen candidate: 1. homeLink img', $responseDto->text);
+        self::assertSame([], $wiredAgentWebLogoMCPPackage->recordingAIConversationMessagesService->appendedWidgets, 'no gallery');
+        self::assertStringContainsString('no look at the picture is needed', (string)$responseDto->buildPlatformNoteForModel());
+    }
+
+    /** The site's header logo as SVG with confidence ≥ 0.5 is clear enough although the renderer said unsure. */
+    public function testSaveIfClearSavesTheHeaderSvgLogoAndListsCloseCandidates(): void
+    {
+        $browserLogoCandidates = BrowserLogoCandidates::fromRendererData([
+            (object)['candidate' => 1, 'source' => 'topLogo', 'type' => 'svg', 'confidence' => 0.6],
+            (object)['candidate' => 2, 'source' => 'declared', 'type' => 'img', 'confidence' => 0.3],
+        ]);
+        self::assertSame(1, $browserLogoCandidates->findDirectSaveCandidate(BrowserRendererContract::LOGO_DECISION_UNSURE)?->candidate);
+        $closeCandidates = BrowserLogoCandidates::fromRendererData([
+            (object)['candidate' => 1, 'source' => 'homeLink', 'type' => 'svg', 'confidence' => 0.45],
+            (object)['candidate' => 2, 'source' => 'topLogo', 'type' => 'svg', 'confidence' => 0.4],
+        ]);
+        self::assertNull($closeCandidates->findDirectSaveCandidate(BrowserRendererContract::LOGO_DECISION_UNSURE), 'close candidates: the list decides');
+        self::assertNull($closeCandidates->findDirectSaveCandidate(BrowserRendererContract::LOGO_DECISION_NONE));
+
+        // unsure and no header SVG: the list with the contact sheet, as without saveIfClear
+        $this->script(BrowserRendererContract::SESSION_ACTION_LOGO, (object)[
+            'reason' => 'OK', 'decision' => 'unsure', 'captureId' => 'c11',
+            'candidates' => [
+                (object)['candidate' => 1, 'source' => 'homeLink', 'type' => 'background', 'url' => 'https://www.example.com/logo.svg', 'width' => 210, 'height' => 35, 'confidence' => 0.55],
+                (object)['candidate' => 2, 'source' => 'topLogo', 'type' => 'img', 'url' => 'https://www.example.com/logo2.png', 'width' => 64, 'height' => 64, 'confidence' => 0.45],
+            ],
+            'files' => [(object)['fileId' => 'f1', 'name' => 'logo-candidates.png', 'mimeType' => 'image/png', 'held' => true, 'preview' => true]],
+        ]);
+        $this->scriptFilesPacket(['f1' => "\x89PNG\r\n\x1a\nsheet"]);
+        $requestDto = new LogoFindRequestDto();
+        $requestDto->saveIfClear = true;
+        $responseDto = (new WiredAgentWebLogoMCPPackage())->browserFindLogo(
+            $requestDto, $this->browserAgentSessionsService, new BrowserAgentAnswersService(), $this->wiredBrowserDownloadsService,
+            $this->buildAnswersService(), $this->wiredBrowserDownloadsService->browserFileSinksService, $this->buildProvenance()
+        );
+        self::assertCount(1, $this->findRequests(BrowserRendererContract::SESSION_ACTION_LOGO));
+        self::assertStringContainsString('no logo was saved', $responseDto->text);
     }
 
     public function testAClickDownloadIsSavedAndARefusalIsNamedWithItsReason(): void

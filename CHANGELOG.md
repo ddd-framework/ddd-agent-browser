@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- feat(logo): `browserFindLogo` `saveIfClear: true` (bulk tasks): a clear best candidate
+  is saved by the same call, without storing or showing the contact sheet; otherwise the list as before. Clear:
+  the renderer's `clear` (score ≥ 50, ≥ 15 points ahead, no generic icon or GIF) or the site's header logo
+  (`homeLink`/`topLogo`) as SVG with confidence ≥ 0.5 (`BrowserLogoCandidates::findDirectSaveCandidate()`). The renderer
+  still builds the sheet for the ranking (skipping it needs a renderer change). `Agent.Web.Downloads`: bulk web work
+  in the agent's own turn, never in sub-agents; a clear logo is taken without `viewImages`; doubts named in the
+  summary; own intermediate files deleted once nothing depends on them.
+
 ## 0.10.8
 
 PHP only (renderer unchanged; the image 0.10.8 equals 0.10.6).
