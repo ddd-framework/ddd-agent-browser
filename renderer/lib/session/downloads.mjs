@@ -48,6 +48,124 @@ export const DOWNLOAD_WAIT_MS = SETTINGS.downloadWaitMs;
 const POLL_MS = 200;
 
 /**
+ * How long a click with `expectDownload` waits for a download to START (`RENDER_CLICK_DOWNLOAD_WAIT_MS`, 15,000): a
+ * waiting page ("Downloading…, please wait") whose script starts the real download seconds later. Capped by the act
+ * deadline less CLICK_DOWNLOAD_RESERVE_MS (the snapshot and the download's own transfer still need time).
+ */
+export const CLICK_DOWNLOAD_WAIT_MS = SETTINGS.clickDownloadWaitMs;
+/** What a click download wait leaves of the act deadline for the rest of the answer */
+export const CLICK_DOWNLOAD_RESERVE_MS = 10_000;
+/** How often the wait looks for a download or a file response */
+export const CLICK_DOWNLOAD_POLL_MS = 250;
+
+/**
+ * The milliseconds a click may still wait for its download to start.
+ *
+ * @param {{configuredMs: number, actionStartedAt: number, actionDeadlineMs: number, now: number, reserveMs?: number}} input
+ * @returns {number}
+ */
+export const clickDownloadWaitMs = ({ configuredMs, actionStartedAt, actionDeadlineMs, now, reserveMs = CLICK_DOWNLOAD_RESERVE_MS }) =>
+  Math.max(0, Math.min(configuredMs, actionStartedAt + actionDeadlineMs - reserveMs - now));
+
+/** The extensions of addresses that name a file (documents, archives, office files, media) */
+export const FILE_URL_PATTERN = /\.(pdf|zip|rar|7z|gz|tgz|tar|docx?|xlsx?|pptx?|odt|ods|odp|rtf|csv|epub|mp3|mp4|m4a|m4v|mov|webm|wav|ogg|avi|mkv|exe|dmg|msi|apk|iso)$/i;
+
+/**
+ * Whether an http(s) address names a file by its path (`/wp-content/uploads/price.pdf`).
+ *
+ * @param {string} url
+ * @returns {boolean}
+ */
+export const looksLikeFileUrl = url => {
+  try {
+    const parsed = new URL(url);
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && FILE_URL_PATTERN.test(decodeURIComponent(parsed.pathname));
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Whether the response of a navigation (main frame or a frame) is a file and no page: `Content-Disposition:
+ * attachment`, or a successful answer whose type is no HTML (a PDF Chrome shows in its viewer instead of downloading).
+ *
+ * @param {{status: number, contentType?: string|null, disposition?: string|null}} response
+ * @returns {boolean}
+ */
+export const isFileResponse = ({ status, contentType, disposition }) => {
+  if (!(status >= 200 && status < 300)) return false;
+  if (isAttachmentResponse({ disposition })) return true;
+  const type = String(contentType ?? '').split(';')[0].trim().toLowerCase();
+  return type !== '' && type !== 'text/html' && type !== 'application/xhtml+xml';
+};
+
+/** Whether a response asks to be saved (`Content-Disposition: attachment`) */
+export const isAttachmentResponse = ({ disposition }) => /^\s*attachment\b/i.test(String(disposition ?? ''));
+
+/**
+ * The file name of a file response: the `filename` of its Content-Disposition, else the last segment of its path.
+ *
+ * @param {string} url
+ * @param {string|null} disposition
+ * @returns {string|null}
+ */
+export const fileNameOfResponse = (url, disposition) => {
+  const header = String(disposition ?? '');
+  const encoded = header.match(/filename\*\s*=\s*(?:UTF-8|utf-8)''([^;]+)/);
+  if (encoded) {
+    try {
+      return decodeURIComponent(encoded[1].trim()).slice(0, 200);
+    } catch {
+      // a broken encoding: the plain name below
+    }
+  }
+  const plain = header.match(/filename\s*=\s*"([^"]*)"|filename\s*=\s*([^;]+)/);
+  if (plain) return (plain[1] ?? plain[2]).trim().slice(0, 200) || null;
+  try {
+    const segment = new URL(url).pathname.split('/').filter(Boolean).pop();
+    return segment ? decodeURIComponent(segment).slice(0, 200) : null;
+  } catch {
+    return null;
+  }
+};
+
+/** The refusal reason of a guarded fetch's answer, as a click download names it */
+const FETCH_REFUSALS = { BLOCKED: 'BLOCKED', UNRESOLVABLE: 'UNRESOLVABLE', TIMEOUT: 'TIMEOUT' };
+
+/**
+ * Takes the file a click's navigation answered (a file response the browser shows instead of downloading it) by the
+ * guarded fetch: every hop checked by the address guard, no cookies, capped by the download caps, fail closed. Stored
+ * like a click download. Not from the tab's network buffer: for a PDF in Chrome's viewer the buffer holds the viewer's
+ * own document, not the file.
+ *
+ * @param {{url: string, disposition?: string|null, accept: boolean, maxDownloadBytes: number, sessionMaxBytes: number,
+ *   sessionUsedBytes: () => number, store: import('./capture-store.mjs').CaptureStore,
+ *   fetchFile: (url: string, maxBytes: number) => Promise<{reason: string, body?: Buffer}>}} input
+ * @returns {Promise<object>} the shape of takeDownload's answer
+ */
+export const takeNavigatedFile = async ({ url, disposition = null, accept, maxDownloadBytes, sessionMaxBytes, sessionUsedBytes, store, fetchFile }) => {
+  const suggestedFilename = fileNameOfResponse(url, disposition);
+  const refuse = (reason, extra = {}) => ({ state: 'refused', reason, message: DOWNLOAD_REFUSAL_MESSAGES[reason] ?? reason, url, suggestedFilename, ...extra });
+  if (!accept) return refuse('CLICK_DOWNLOADS_OFF');
+  const sessionLeft = Math.max(0, sessionMaxBytes - sessionUsedBytes());
+  const cap = Math.min(maxDownloadBytes, sessionLeft, store.freeBytes);
+  const capReason = cap === maxDownloadBytes ? 'TOO_LARGE' : (cap === sessionLeft ? 'SESSION_DOWNLOAD_LIMIT' : 'CAPTURE_STORE_FULL');
+  const fetched = await fetchFile(url, cap);
+  if (fetched.reason === 'TOO_LARGE') return refuse(capReason);
+  if (fetched.reason !== 'OK' || !fetched.body) return refuse(FETCH_REFUSALS[fetched.reason] ?? 'FAILED', { detail: fetched.reason });
+  const bytes = fetched.body;
+  const decision = decideDownload({ size: bytes.length, maxDownloadBytes, sessionUsedBytes: sessionUsedBytes(), sessionMaxBytes, storeFreeBytes: store.freeBytes });
+  if (!decision.store) return refuse(decision.reason, { size: bytes.length });
+  const captureId = store.begin('download');
+  const held = store.hold('f1', bytes, captureId);
+  if (!held.held) {
+    store.dropCapture(captureId);
+    return refuse('CAPTURE_STORE_FULL', { size: bytes.length });
+  }
+  return { state: 'stored', captureId, fileId: 'f1', name: safeDownloadName(suggestedFilename), size: held.size, sha256: held.sha256, url, suggestedFilename, via: 'navigation' };
+};
+
+/**
  * Whether a finished download may be stored.
  *
  * @param {{size: number, maxDownloadBytes: number, sessionUsedBytes: number, sessionMaxBytes: number, storeFreeBytes: number}} input

@@ -16,7 +16,7 @@ import { inspectElement } from '../analysis/inspect.mjs';
 import { exportAssets } from '../analysis/assets.mjs';
 import { capturePage, loadLazyContent } from '../analysis/capture.mjs';
 import { CaptureStore, CAPTURE_STORE_BYTES } from './capture-store.mjs';
-import { takeDownload } from './downloads.mjs';
+import { CLICK_DOWNLOAD_POLL_MS, CLICK_DOWNLOAD_WAIT_MS, DOWNLOAD_WAIT_MS, clickDownloadWaitMs, isAttachmentResponse, isFileResponse, looksLikeFileUrl, takeDownload, takeNavigatedFile } from './downloads.mjs';
 import { findNewOverlay, readCoveringLayer } from './overlay.mjs';
 import { snapshotPage } from '../analysis/page-snapshot.mjs';
 import { AssetRegistry, assetKeyOf, buildAssetList, collectAssetsInPage, pageAssetList } from '../analysis/asset-list.mjs';
@@ -45,6 +45,8 @@ const CONSENT_BUDGET_MS = SETTINGS.consentBudgetMs;
 const ACTION_TIMEOUT_MS = SETTINGS.elementActionTimeoutMs;
 const PAYMENT_HOSTS = /(^|\.)(stripe\.com|stripe\.network|adyen\.com|adyenpayments\.com|paypal\.com|paypalobjects\.com|braintreegateway\.com|klarna\.com|checkout\.com|mollie\.com|unzer\.com|computop\.com|worldpay\.com|payone\.com|sumup\.com)$/i;
 
+/** How long an attachment response waits for the browser's own download event before it is fetched instead */
+const ATTACHMENT_GRACE_MS = 2000;
 const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 const clip = (value, limit = 300) => {
   const text = String(value ?? '');
@@ -317,13 +319,96 @@ export class BrowserSession {
       download, accept: Boolean(this.options.acceptClickDownloads), maxDownloadBytes: this.maxDownloadBytes,
       sessionMaxBytes: SETTINGS.downloadSessionBytes, sessionUsedBytes: () => this.downloadBytes,
       classifyUrl: url => this.guard.classifyUrl(url), store: this.captureStore,
-    }).catch(error => ({ state: 'refused', reason: 'FAILED', message: String(error?.message ?? error).split('\n')[0], url: download.url(), suggestedFilename: null }))
+    });
+    (this.downloadsDuringAction ?? this.downloadsOutsideAction).push(this.recordDownload(tab, taking, download.url()));
+  }
+
+  /** A download's result counted against the session's bytes, logged, and shaped for the answer */
+  recordDownload(tab, taking, url) {
+    return taking
+      .catch(error => ({ state: 'refused', reason: 'FAILED', message: String(error?.message ?? error).split('\n')[0], url, suggestedFilename: null }))
       .then(result => {
         if (result.state === 'stored') this.downloadBytes += result.size;
-        this.event(result.state === 'stored' ? 'downloadStored' : 'downloadRefused', { tab: tab.id, url: clip(result.url), reason: result.reason ?? null, size: result.size ?? null });
+        this.event(result.state === 'stored' ? 'downloadStored' : 'downloadRefused', { tab: tab.id, url: clip(result.url), reason: result.reason ?? null, size: result.size ?? null, ...(result.via ? { via: result.via } : {}) });
         return { tab: tab.id, ...result, url: clip(result.url, 2048) };
       });
-    (this.downloadsDuringAction ?? this.downloadsOutsideAction).push(taking);
+  }
+
+  /**
+   * A click with `expectDownload` that started no download yet: waits (CLICK_DOWNLOAD_WAIT_MS, capped by the act
+   * deadline) until a download starts — from the tab, a frame or a popup — or a navigation of the click (main frame or
+   * a frame) answers a file instead of a page (attachment, or no HTML: a PDF the browser shows in its viewer); that file
+   * becomes the download (the guarded fetch; the download caps, fail closed). Stops early when the
+   * tab is closed. Nothing arrived: whether the page shows a waiting page (the click navigated or loaded a frame) and
+   * the address of a file the click's navigations or the new frames name (a file response, a file link, a meta refresh).
+   *
+   * @returns {Promise<{state: string, waitedMs: number, waitingPage?: boolean, fileUrl?: string|null}>}
+   *   state: `download` (a download started), `fileResponse` (a navigation answered a file), `none`
+   */
+  async waitForClickDownload(tab, { downloadsAtStart, navigationResponses, frameUrlsBefore, navigationBefore }) {
+    const startedAt = Date.now();
+    const waitMs = clickDownloadWaitMs({ configuredMs: CLICK_DOWNLOAD_WAIT_MS, actionStartedAt: this.actionStartedAt, actionDeadlineMs: SETTINGS.actionDeadlinesMs.act, now: startedAt });
+    const takenUrls = new Set();
+    for (;;) {
+      if ((this.downloadsDuringAction?.length ?? 0) > downloadsAtStart) return { state: 'download', waitedMs: Date.now() - startedAt };
+      // an attachment the browser downloads itself (its download event above); taken here only when none came
+      const fileResponse = navigationResponses.find(entry => isFileResponse(entry) && !takenUrls.has(entry.url)
+        && (!isAttachmentResponse(entry) || Date.now() - entry.at > ATTACHMENT_GRACE_MS));
+      if (fileResponse) {
+        takenUrls.add(fileResponse.url);
+        const owner = fileResponse.page ? (this.tabByPage(fileResponse.page) ?? tab) : tab;
+        const userAgent = await owner.page.evaluate(() => navigator.userAgent).catch(() => '');
+        const taking = takeNavigatedFile({
+          url: fileResponse.url, disposition: fileResponse.disposition, accept: Boolean(this.options.acceptClickDownloads),
+          maxDownloadBytes: this.maxDownloadBytes, sessionMaxBytes: SETTINGS.downloadSessionBytes, sessionUsedBytes: () => this.downloadBytes,
+          store: this.captureStore,
+          fetchFile: (url, maxBytes) => guardedFetch(url, { headers: { 'User-Agent': userAgent, 'Referer': fileResponse.referer ?? '' }, maxBytes, timeoutMs: DOWNLOAD_WAIT_MS }),
+        });
+        this.downloadsDuringAction?.push(this.recordDownload(owner, taking, fileResponse.url));
+        return { state: 'fileResponse', waitedMs: Date.now() - startedAt };
+      }
+      if (tab.page.isClosed() || Date.now() - startedAt >= waitMs) break;
+      await sleep(CLICK_DOWNLOAD_POLL_MS);
+    }
+    const newFrameUrls = this.frameUrlsOf(tab).filter(url => !frameUrlsBefore.has(url));
+    const waitingPage = tab.navigationId !== navigationBefore || newFrameUrls.length > 0;
+    const fileUrl = tab.page.isClosed() ? null : await this.findFileUrlOfWaitingPage(tab, navigationResponses, frameUrlsBefore);
+    this.event('clickDownloadWait', { tab: tab.id, waitedMs: Date.now() - startedAt, waitingPage, fileUrl: fileUrl ? clip(fileUrl) : null });
+    return { state: 'none', waitedMs: Date.now() - startedAt, waitingPage, fileUrl };
+  }
+
+  /** The http(s) addresses of the tab's frames other than the main frame */
+  frameUrlsOf(tab) {
+    if (tab.page.isClosed()) return [];
+    return tab.page.frames().filter(frame => frame !== tab.page.mainFrame()).map(frame => frame.url()).filter(url => /^https?:/i.test(url));
+  }
+
+  /**
+   * The address of the file a waiting page names: a navigation of the click whose address is a file's, else in the
+   * frames the click loaded (and the main frame when the click navigated it) a meta refresh or a link to a file.
+   *
+   * @returns {Promise<string|null>}
+   */
+  async findFileUrlOfWaitingPage(tab, navigationResponses, frameUrlsBefore) {
+    const navigated = navigationResponses.map(entry => entry.url).find(looksLikeFileUrl);
+    if (navigated) return navigated;
+    const frames = tab.page.frames().filter(frame => frame === tab.page.mainFrame() ? navigationResponses.some(entry => entry.page === tab.page && entry.mainFrame) : !frameUrlsBefore.has(frame.url()));
+    for (const frame of frames) {
+      const named = await frame.evaluate(() => {
+        const found = [];
+        const refresh = document.querySelector('meta[http-equiv="refresh" i]')?.getAttribute('content') ?? '';
+        const refreshUrl = refresh.match(/url\s*=\s*['"]?([^'"]+)/i)?.[1];
+        if (refreshUrl) found.push(new URL(refreshUrl.trim(), document.baseURI).href);
+        for (const anchor of document.querySelectorAll('a[href]')) {
+          found.push(anchor.href);
+          if (found.length > 200) break;
+        }
+        return found;
+      }).catch(() => []);
+      const fileUrl = named.find(looksLikeFileUrl);
+      if (fileUrl) return fileUrl;
+    }
+    return null;
   }
 
   /**
@@ -689,6 +774,35 @@ export class BrowserSession {
     }
     this.downloadsDuringAction = [...this.downloadsOutsideAction];
     this.downloadsOutsideAction = [];
+    // the frames before the action (frame addresses the action loaded go into the answer) and, for a click that should
+    // download, the navigations of the action (main frame and frames, every tab): a file response becomes the download
+    const frameUrlsBefore = new Set(this.frameUrlsOf(tab));
+    const expectDownload = request.action === 'click' && request.expectDownload === true;
+    const downloadsAtStart = this.downloadsDuringAction.length;
+    const navigationResponses = [];
+    const onNavigationResponse = response => {
+      try {
+        if (!response.request().isNavigationRequest()) return;
+        const frame = response.frame();
+        const headers = response.headers();
+        navigationResponses.push({
+          url: response.url(), status: response.status(), contentType: headers['content-type'] ?? null,
+          disposition: headers['content-disposition'] ?? null, page: frame.page(), mainFrame: frame === frame.page().mainFrame(),
+          referer: response.request().headers().referer ?? null, at: Date.now(),
+        });
+      } catch {
+        // a response without a frame (a worker's): no navigation
+      }
+    };
+    if (expectDownload) this.context.on('response', onNavigationResponse);
+    try {
+      return await this.actWithDownloadWatch(request, { tab, page, locator, before, urlBefore, navigationBefore, submissionsBefore, dialogsBefore, frameUrlsBefore, expectDownload, downloadsAtStart, navigationResponses });
+    } finally {
+      if (expectDownload) this.context.off('response', onNavigationResponse);
+    }
+  }
+
+  async actWithDownloadWatch(request, { tab, page, locator, before, urlBefore, navigationBefore, submissionsBefore, dialogsBefore, frameUrlsBefore, expectDownload, downloadsAtStart, navigationResponses }) {
     // a click that only opens an overlay (an ad interstitial) is named in the answer: the layer before, to compare
     const layerBefore = request.action === 'click' ? await readCoveringLayer(page) : null;
     try {
@@ -752,6 +866,8 @@ export class BrowserSession {
     }
     await this.settleAfterAction(tab, urlBefore, navigationBefore);
     this.disarmReleases();
+    // a click that should download: wait for the download to start (a waiting page), or take the file its navigation answered
+    const downloadWait = expectDownload ? await this.waitForClickDownload(tab, { downloadsAtStart, navigationResponses, frameUrlsBefore, navigationBefore }) : null;
     // a download the action started: stored or refused, never silently (each waits for its file, DOWNLOAD_WAIT_MS)
     const downloads = await Promise.all(this.downloadsDuringAction ?? []);
     this.downloadsDuringAction = null;
@@ -772,9 +888,13 @@ export class BrowserSession {
       changed = snapshot ? changedLines(navigated ? [] : before, snapshot.lines, 1500) : '';
     }
     const overlay = request.action === 'click' && !tab.page.isClosed() ? findNewOverlay(layerBefore, await readCoveringLayer(tab.page)) : null;
+    // the frames the action loaded (an iframe's waiting page): their addresses, so the caller can name them
+    const frameUrls = [...new Set(this.frameUrlsOf(tab).filter(url => !frameUrlsBefore.has(url)))].slice(0, 5).map(url => clip(url, 2048));
     const result = {
       tab: tab.id, url: facts.url, title: facts.title, navigated, changed,
       ...(overlay ? { overlay } : {}),
+      ...(frameUrls.length ? { frameUrls } : {}),
+      ...(downloadWait ? { downloadWait: { ...downloadWait, ...(downloadWait.fileUrl ? { fileUrl: clip(downloadWait.fileUrl, 2048) } : {}) } } : {}),
       newTabs: this.popupsDuringAction, dialogs: tab.dialogs.slice(dialogsBefore), released: this.releasedDuringAction, downloads,
       ...(fileChoosers.length || uploadsWereGiven ? { fileChoosers: fileChoosers.length ? fileChoosers : [{ state: 'none', message: 'the click opened no file chooser; nothing was chosen' }] } : {}),
       ...(request.releaseToken ? { releaseUsed: this.releasedDuringAction.length > 0 } : {}),

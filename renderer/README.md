@@ -101,7 +101,7 @@ answering, or refused the peer token) and `504` (it did not answer within 240 s)
 | `open` | `device` (desktop\|mobile), `viewportWidth` (1280, ≤ `RENDER_SESSION_VIEWPORT_MAX_WIDTH`), `viewportHeight` (800, ≤ `RENDER_SESSION_VIEWPORT_MAX_HEIGHT`), `cookieBanners` (reject\|hide\|off), `acceptClickDownloads` (false), `maxDownloadBytes` (≤ `RENDER_DOWNLOAD_MAX_BYTES`), `allowFileUploads` (false) | `limits` (also `maxTypedChars`, `captureStoreBytes`, `assetMaxFileBytes`, `acceptClickDownloads`, `maxDownloadBytes`, `downloadSessionBytes`, `allowFileUploads`, `uploadMaxBytes`, `uploadSessionBytes`, `uploadMaxFilesPerClick`, `snapshotMaxChars`), `tabs` |
 | `navigate` | `url`, `tab`, `newTab`; without `sessionKey` also the `open` fields | `tab`, `finalUrl`, `statusCode`, `title`, `redirects[]`, `consent {cmp, action}`, `snapshot {mode: outline, text, nextCursor}`; a new session also `limits` |
 | `snapshot` | `mode` (outline\|interactive\|text), `ref` (subtree), `find` (text filter, ≤ 100), `cursor`, `maxChars` (500–`RENDER_SNAPSHOT_MAX_CHARS` 60,000, default `RENDER_SNAPSHOT_DEFAULT_CHARS` 6,000) | `mode`, `text`, `nextCursor` (null at the end), `shown`, `total`, `items` (interactive) |
-| `act` | `action` (click\|type\|select\|press\|scroll), `ref`, `text` (type, ≤ `RENDER_MAX_TYPED_CHARS`, 200), `submit` (type: Enter after), `values` (select: values or labels the page offers), `key` (press), `direction` (scroll: up\|down\|top\|bottom), `releaseToken`, `uploadIds` (click: the files for a file chooser, File uploads) | `url`, `title`, `navigated`, `changed` (new lines of the snapshot, ≤ 1,500 characters; for scroll the elements now in view), `newTabs[]`, `dialogs[]`, `released[]`, `releaseUsed`, `downloads[]` (Click downloads), `fileChoosers[]` (File uploads), `overlay` (click: `{kind: iframe\|layer, tag, id}` when the click made a layer appear that covers ≥ 85 % of the viewport at its centre: an iframe, a fixed element, an open dialog or an `aria-modal` element, e.g. an ad interstitial; left out otherwise), and `submissions[]` with `CONSENT_REQUIRED` |
+| `act` | `action` (click\|type\|select\|press\|scroll), `ref`, `text` (type, ≤ `RENDER_MAX_TYPED_CHARS`, 200), `submit` (type: Enter after), `values` (select: values or labels the page offers), `key` (press), `direction` (scroll: up\|down\|top\|bottom), `releaseToken`, `uploadIds` (click: the files for a file chooser, File uploads), `expectDownload` (click: wait for the download to start, Click downloads › A click that should download) | `url`, `title`, `navigated`, `changed` (new lines of the snapshot, ≤ 1,500 characters; for scroll the elements now in view), `newTabs[]`, `dialogs[]`, `released[]`, `releaseUsed`, `downloads[]` (Click downloads), `fileChoosers[]` (File uploads), `overlay` (click: `{kind: iframe\|layer, tag, id}` when the click made a layer appear that covers ≥ 85 % of the viewport at its centre: an iframe, a fixed element, an open dialog or an `aria-modal` element, e.g. an ad interstitial; left out otherwise), `frameUrls[]` (the http(s) addresses of the frames the action loaded, at most 5; left out without one), `downloadWait` (click with `expectDownload`), and `submissions[]` with `CONSENT_REQUIRED` |
 | `upload` | `name`, `mimeType` (first part), `uploadId`, `offset` (later parts), `content` (base64, ≤ 45,000 bytes per call), `final` (true) | `uploadId` (`u1`), `name`, `size`, `complete`; `UPLOADS_OFF`, `TOO_LARGE`, `UPLOAD_OFFSET`, `UPLOAD_UNKNOWN` |
 | `screenshot` | `target` (viewport\|element\|fullPage), `ref`, `fromY`, `height` (≤ 20,000), `format` (png\|jpeg), `quality` | `content` (base64), `format`, `width`, `height`, `fromY`, `truncated`, `pageHeight` |
 | `tabs` | `action` (list\|open\|select\|close), `tab`, `url` (open) | `tabs[{tab, url, title, active}]` |
@@ -365,6 +365,40 @@ Refusal reasons: `CLICK_DOWNLOADS_OFF`, `BLOCKED`, `UNRESOLVABLE`, `TOO_LARGE`, 
 `CAPTURE_STORE_FULL`, `TIMEOUT`, `FAILED`, `SIZE_UNWATCHABLE`; each with a `message`. `name` and `suggestedFilename` come from the site:
 the caller sanitises the name and takes the type from the bytes.
 
+#### A click that should download (`expectDownload`)
+
+A download button often leads to a waiting page ("Downloading…, please wait", often in an iframe) whose script starts
+the real download seconds later, and a link to a PDF opens Chrome's PDF viewer instead of a download (Chrome runs
+headed in Xvfb, where the viewer is on). A click with `expectDownload: true` therefore, once the page settled and no
+download started yet, waits up to `RENDER_CLICK_DOWNLOAD_WAIT_MS` (15,000; never past the `act` deadline less 10 s for
+the rest of the answer), polling every 250 ms, for either
+
+- a download event: from the tab, any of its frames or a popup it opened (taken as above), or
+- a navigation of the click (main frame or a frame, every tab) whose response is a file and no page:
+  `Content-Disposition: attachment` (taken only when the browser did not download it itself within 2 s) or a
+  successful answer whose type is no HTML (a PDF the viewer shows). That file becomes the download by the guarded
+  fetch (the address guard on every hop, at most 5 redirects, no cookies; not from the tab's network buffer, which
+  holds the viewer's own document for a PDF) under the same caps (`maxDownloadBytes`, what the session may still
+  download, the capture store), fail closed; refused with `CLICK_DOWNLOADS_OFF` when the session has click downloads
+  off, `FAILED` when the site answers the fetch with an error (a file only a signed-in browser gets). The stored
+  entry carries `via: "navigation"`.
+
+The wait stops early only when the tab is closed. The answer names it:
+
+```json
+"downloadWait": { "state": "none", "waitedMs": 15000, "waitingPage": true, "fileUrl": "https://…/price.pdf" }
+```
+
+`state`: `download` (a download started), `fileResponse` (a navigation answered a file), `none` (nothing within the
+wait). With `none`: `waitingPage` (the click navigated or loaded a frame) and `fileUrl` (null unless known: an address
+of the click's navigations that names a file by its extension, else a meta refresh or a link to a file in the frames
+the click loaded; page text). A click without `expectDownload` neither waits nor fetches.
+
+Why no Chrome preference (`plugins.always_open_pdf_externally`): it lives in the profile's `Preferences` file, which a
+non-persistent launch cannot set without a persistent profile per session, and it would turn every PDF a session only
+reads (`navigate` to a PDF) into a download. Taking the navigated file only for a click that asked for a download
+keeps both.
+
 ### File uploads
 
 Off by default. With `allowFileUploads: true` on `open` (or a `navigate` that opens) the caller hands files in parts
@@ -457,6 +491,7 @@ transfer 500 MB (was 200 MB), snapshot 60,000 characters (was 20,000).
 | `RENDER_UPLOAD_SESSION_BYTES` | 52,428,800 | every upload of one session together |
 | `RENDER_UPLOAD_MAX_FILES_PER_CLICK` | 5 | files one click may choose |
 | `RENDER_DOWNLOAD_WAIT_MS` | 30,000 | how long a click waits for its download |
+| `RENDER_CLICK_DOWNLOAD_WAIT_MS` | 15,000 | how long a click with `expectDownload` waits for its download to start (a waiting page), capped by the `act` deadline less 10 s |
 | `RENDER_ELEMENT_ACTION_TIMEOUT_MS` | 10,000 | one click, fill, select or key press on an element |
 | `RENDER_CONSENT_BUDGET_MS` | 4000 | the cookie banner after a navigation |
 | `RENDER_NETWORK_IDLE_MS` | 500 | quiet network that counts as idle (stateless) |

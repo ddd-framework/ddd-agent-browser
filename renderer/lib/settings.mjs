@@ -86,6 +86,8 @@ export const readSettings = (env = process.env) => ({
   downloadSessionBytes: integerFromEnv('RENDER_DOWNLOAD_SESSION_BYTES', 150_000_000, env),
   // how long a click waits for its download to finish
   downloadWaitMs: integerFromEnv('RENDER_DOWNLOAD_WAIT_MS', 30_000, env),
+  // how long a click with expectDownload waits for its download to start (a waiting page), capped by the act deadline
+  clickDownloadWaitMs: integerFromEnv('RENDER_CLICK_DOWNLOAD_WAIT_MS', 15_000, env),
   // one file handed to a page's file chooser (only in a session opened with allowFileUploads)
   uploadMaxBytes: integerFromEnv('RENDER_UPLOAD_MAX_BYTES', 10_485_760, env),
   // every upload of one session together, and the files one click may choose

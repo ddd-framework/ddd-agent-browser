@@ -25,6 +25,8 @@ const VERSION = JSON.parse(fs.readFileSync(new URL('../../package.json', import.
 const PNG_SIGNATURE = '89504e470d0a1a0a';
 /** The cap of one upload in the test container: a three-part file fits, a fourth part does not. */
 const UPLOAD_MAX_BYTES = 120_000;
+/** How long a click with expectDownload waits in the test container: longer than the waiting page's 3 s */
+const CLICK_DOWNLOAD_WAIT_MS = 7000;
 
 let fixtures;
 let containerId;
@@ -107,7 +109,7 @@ before(async () => {
     '--add-host', 'fixtures.test:host-gateway', '--add-host', 'other.test:host-gateway',
     ...DOWNLOAD_HOSTS.flatMap(host => ['--add-host', `${host}:host-gateway`]),
     '-e', 'RENDER_ROLE=all', '-e', `RENDER_TOKENS_PROD=${TOKENS.prod}`, '-e', `RENDER_TOKENS_DEV=${TOKENS.dev}`,
-    '-e', 'RENDER_MAX_SESSIONS_PROD=2', '-e', 'RENDER_MAX_SESSIONS_DEV=1', '-e', `RENDER_UPLOAD_MAX_BYTES=${UPLOAD_MAX_BYTES}`,
+    '-e', 'RENDER_MAX_SESSIONS_PROD=2', '-e', 'RENDER_MAX_SESSIONS_DEV=1', '-e', `RENDER_UPLOAD_MAX_BYTES=${UPLOAD_MAX_BYTES}`, '-e', `RENDER_CLICK_DOWNLOAD_WAIT_MS=${CLICK_DOWNLOAD_WAIT_MS}`,
     '-e', `RENDER_TEST_FIXTURE_HOSTS=${['fixtures.test', 'other.test', ...DOWNLOAD_HOSTS].join(',')}`, '-e', 'RENDER_HOST_GAP_MS=0', '-e', 'RENDER_CAMOUFOX=0', IMAGE);
   endpoint = `http://${docker('port', containerId, '8080/tcp').split('\n')[0]}`;
   // the IPv4 address (`hosts` may answer the IPv6 one first)
@@ -641,6 +643,57 @@ test('click downloads: off by default and said so; on, the file is stored with i
 
   const large = await clickDownload({ acceptClickDownloads: true, maxDownloadBytes: 4096 }, 'Große Datei');
   assert.deepEqual(large.clicked.downloads.map(entry => [entry.state, entry.reason]), [['refused', 'TOO_LARGE']]);
+});
+
+test('click downloads: a click with expectDownload waits for the download a waiting page starts later (in an iframe)', async () => {
+  const opened = await session('navigate', { url: `${site}/tooling/delayed`, acceptClickDownloads: true, maxDownloadBytes: 4096 });
+  const interactive = await session('snapshot', { sessionKey: opened.sessionKey, mode: 'interactive' });
+  const clicked = await session('act', { sessionKey: opened.sessionKey, action: 'click', ref: refOf(interactive.text, 'Warteseite herunterladen'), expectDownload: true });
+  assert.equal(clicked.reason, 'OK', JSON.stringify(clicked));
+  assert.equal(clicked.downloadWait.state, 'download', JSON.stringify(clicked.downloadWait));
+  assert.ok(clicked.downloadWait.waitedMs >= 1500, `waited for the script: ${clicked.downloadWait.waitedMs}`);
+  const [stored] = clicked.downloads;
+  assert.equal(stored?.state, 'stored', JSON.stringify(clicked.downloads));
+  assert.equal(stored.suggestedFilename, 'preisliste.pdf');
+  const bytes = await takeFiles(opened.sessionKey, stored.captureId, [stored.fileId]);
+  assert.ok(bytes[stored.fileId].equals(PRICE_LIST_PDF));
+  assert.ok((clicked.frameUrls ?? []).some(url => url.endsWith('/tooling/waiting-frame')), `the waiting page's frame is named: ${JSON.stringify(clicked.frameUrls)}`);
+});
+
+test('click downloads: a click with expectDownload that navigates to a PDF the browser shows stores the PDF', async () => {
+  const opened = await session('navigate', { url: `${site}/tooling/delayed`, acceptClickDownloads: true, maxDownloadBytes: 4096 });
+  const interactive = await session('snapshot', { sessionKey: opened.sessionKey, mode: 'interactive' });
+  const clicked = await session('act', { sessionKey: opened.sessionKey, action: 'click', ref: refOf(interactive.text, 'PDF öffnen'), expectDownload: true });
+  assert.equal(clicked.reason, 'OK', JSON.stringify(clicked));
+  assert.equal(clicked.navigated, true);
+  assert.equal(clicked.downloadWait.state, 'fileResponse', JSON.stringify(clicked.downloadWait));
+  const [stored] = clicked.downloads;
+  assert.equal(stored?.state, 'stored', JSON.stringify(clicked.downloads));
+  assert.equal(stored.via, 'navigation');
+  assert.equal(stored.suggestedFilename, 'preisliste.pdf');
+  assert.ok(stored.url.endsWith('/tooling/preisliste.pdf'));
+  const bytes = await takeFiles(opened.sessionKey, stored.captureId, [stored.fileId]);
+  assert.ok(bytes[stored.fileId].equals(PRICE_LIST_PDF));
+
+  // without expectDownload the same click only navigates (the PDF stays in the viewer)
+  const again = await session('navigate', { sessionKey: opened.sessionKey, url: `${site}/tooling/delayed` });
+  const plain = await session('act', { sessionKey: opened.sessionKey, action: 'click', ref: refOf((await session('snapshot', { sessionKey: again.sessionKey, mode: 'interactive' })).text, 'PDF öffnen') });
+  assert.equal(plain.downloadWait, undefined);
+  assert.deepEqual(plain.downloads, []);
+});
+
+test('click downloads: a waiting page that never downloads answers after the wait and names the file it links', async () => {
+  const opened = await session('navigate', { url: `${site}/tooling/delayed`, acceptClickDownloads: true, maxDownloadBytes: 4096 });
+  const interactive = await session('snapshot', { sessionKey: opened.sessionKey, mode: 'interactive' });
+  const startedAt = Date.now();
+  const clicked = await session('act', { sessionKey: opened.sessionKey, action: 'click', ref: refOf(interactive.text, 'Warteseite ohne Download'), expectDownload: true });
+  assert.equal(clicked.reason, 'OK', JSON.stringify(clicked));
+  assert.deepEqual(clicked.downloads, []);
+  assert.equal(clicked.downloadWait.state, 'none', JSON.stringify(clicked.downloadWait));
+  assert.equal(clicked.downloadWait.waitingPage, true);
+  assert.ok(clicked.downloadWait.waitedMs >= CLICK_DOWNLOAD_WAIT_MS - 1500, `waited: ${clicked.downloadWait.waitedMs}`);
+  assert.ok(Date.now() - startedAt < CLICK_DOWNLOAD_WAIT_MS + 15_000, 'the wait is bounded');
+  assert.equal(clicked.downloadWait.fileUrl, `${site}/tooling/files/bericht.pdf`);
 });
 
 test('click downloads: a download that redirects into a private address is refused on every path (button, download link, new window)', async () => {

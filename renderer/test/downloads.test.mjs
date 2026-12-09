@@ -7,7 +7,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { CaptureStore } from '../lib/session/capture-store.mjs';
-import { prepareDownloadsDirectory, takeDownload } from '../lib/session/downloads.mjs';
+import { clickDownloadWaitMs, fileNameOfResponse, isAttachmentResponse, isFileResponse, looksLikeFileUrl, prepareDownloadsDirectory, takeDownload, takeNavigatedFile } from '../lib/session/downloads.mjs';
+import { validateSessionRequest } from '../lib/session/requests.mjs';
 
 const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 
@@ -130,4 +131,62 @@ test('downloads directory: a configured one is made private, an unusable one is 
   } finally {
     fs.rmSync(parent, { recursive: true, force: true });
   }
+});
+
+// ---- a click with expectDownload: the wait, file responses, the file a navigation answered
+
+test('click download wait: the configured time, capped by the act deadline less the reserve', () => {
+  assert.equal(clickDownloadWaitMs({ configuredMs: 15_000, actionStartedAt: 0, actionDeadlineMs: 45_000, now: 2000 }), 15_000);
+  assert.equal(clickDownloadWaitMs({ configuredMs: 15_000, actionStartedAt: 0, actionDeadlineMs: 45_000, now: 25_000 }), 10_000);
+  assert.equal(clickDownloadWaitMs({ configuredMs: 15_000, actionStartedAt: 0, actionDeadlineMs: 45_000, now: 40_000 }), 0);
+});
+
+test('file responses: an attachment or a successful answer that is no HTML; a page or an error is none', () => {
+  assert.equal(isFileResponse({ status: 200, contentType: 'application/pdf' }), true);
+  assert.equal(isFileResponse({ status: 200, contentType: 'text/html; charset=utf-8', disposition: 'attachment; filename="a.html"' }), true);
+  assert.equal(isFileResponse({ status: 200, contentType: 'text/html; charset=utf-8' }), false);
+  assert.equal(isFileResponse({ status: 200, contentType: 'application/xhtml+xml' }), false);
+  assert.equal(isFileResponse({ status: 404, contentType: 'application/pdf' }), false);
+  assert.equal(isFileResponse({ status: 200, contentType: null }), false);
+  assert.equal(isAttachmentResponse({ disposition: 'inline; filename="a.pdf"' }), false);
+  assert.equal(looksLikeFileUrl('https://example.com/wp-content/uploads/2026/price%20list.PDF'), true);
+  assert.equal(looksLikeFileUrl('https://example.com/download/?id=4'), false);
+  assert.equal(looksLikeFileUrl('javascript:void(0).pdf'), false);
+  assert.equal(fileNameOfResponse('https://example.com/a/b/price.pdf', null), 'price.pdf');
+  assert.equal(fileNameOfResponse('https://example.com/get', 'attachment; filename="report.pdf"'), 'report.pdf');
+  assert.equal(fileNameOfResponse('https://example.com/get', "attachment; filename*=UTF-8''Preis%C3%BCbersicht.pdf"), 'Preisübersicht.pdf');
+});
+
+test('the file a navigation answered: by the guarded fetch with the cap, fail closed', async () => {
+  const pdf = Buffer.from('%PDF-1.4 fixture');
+  const base = { url: 'https://files.example/price.pdf', accept: true, maxDownloadBytes: 1000, sessionMaxBytes: 5000, sessionUsedBytes: () => 0 };
+  const fetched = [];
+  const fetchFile = async (url, maxBytes) => { fetched.push(maxBytes); return { reason: 'OK', body: pdf }; };
+
+  const stored = await takeNavigatedFile({ ...base, store: new CaptureStore(10_000), fetchFile });
+  assert.equal(stored.state, 'stored');
+  assert.equal(stored.suggestedFilename, 'price.pdf');
+  assert.equal(stored.via, 'navigation');
+  assert.equal(stored.size, pdf.length);
+  assert.deepEqual(fetched, [1000], 'the fetch carries the cap');
+
+  const tooLarge = await takeNavigatedFile({ ...base, store: new CaptureStore(10_000), fetchFile: async () => ({ reason: 'TOO_LARGE' }) });
+  assert.equal(tooLarge.reason, 'TOO_LARGE');
+  const sessionFull = await takeNavigatedFile({ ...base, sessionUsedBytes: () => 4500, store: new CaptureStore(10_000), fetchFile: async () => ({ reason: 'TOO_LARGE' }) });
+  assert.equal(sessionFull.reason, 'SESSION_DOWNLOAD_LIMIT');
+  const blocked = await takeNavigatedFile({ ...base, store: new CaptureStore(10_000), fetchFile: async () => ({ reason: 'BLOCKED' }) });
+  assert.equal(blocked.reason, 'BLOCKED');
+  const httpError = await takeNavigatedFile({ ...base, store: new CaptureStore(10_000), fetchFile: async () => ({ reason: 'HTTP_ERROR' }) });
+  assert.equal(httpError.reason, 'FAILED');
+  const off = await takeNavigatedFile({ ...base, accept: false, store: new CaptureStore(10_000), fetchFile });
+  assert.equal(off.reason, 'CLICK_DOWNLOADS_OFF');
+  assert.deepEqual(fetched, [1000], 'off: nothing fetched');
+});
+
+const SESSION_KEY = `0123456789abcdef.${'a'.repeat(32)}`;
+
+test('act requests: expectDownload only with a click', () => {
+  assert.equal(validateSessionRequest('act', { sessionKey: SESSION_KEY, action: 'click', ref: 'e3', expectDownload: true }).expectDownload, true);
+  assert.equal(validateSessionRequest('act', { sessionKey: SESSION_KEY, action: 'click', ref: 'e3' }).expectDownload, false);
+  assert.throws(() => validateSessionRequest('act', { sessionKey: SESSION_KEY, action: 'press', key: 'Enter', expectDownload: true }), /expectDownload only goes with a click/);
 });

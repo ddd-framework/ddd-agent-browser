@@ -117,6 +117,10 @@ export const validateSessionRequest = (action, body) => {
         request.uploadIds = [...new Set(uploadIds)];
       }
       if ((kind === 'click' || kind === 'type' || kind === 'select') && !request.ref) throw badRequest(`ref is required for ${kind}`);
+      // a click that should download a file: the answer waits for the download to start (a waiting page) and takes a
+      // file the click's navigation answered (a PDF the browser shows) as the download
+      request.expectDownload = bool(body, 'expectDownload', false);
+      if (request.expectDownload && kind !== 'click') throw badRequest('expectDownload only goes with a click');
       if (kind === 'type') {
         if (typeof body.text !== 'string') throw badRequest('text is required for type');
         if (body.text.length > MAX_TYPED_CHARS) throw badRequest(`text must be at most ${MAX_TYPED_CHARS} characters`);
