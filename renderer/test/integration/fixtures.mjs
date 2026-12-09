@@ -10,6 +10,9 @@ import { PRICE_LIST_PDF, TOOLING_PAGES } from '../fixtures/tooling-pages.mjs';
 /** The size the large file of another host announces (Content-Length), above every click download cap (100 MiB) */
 export const CROSS_HOST_LARGE_FILE_BYTES = 100 * 1024 * 1024;
 
+/** The rate of the throttled file without a size: a fast real link (50 MB/s), not the loopback's GB/s */
+export const THROTTLED_FILE_BYTES_PER_SECOND = 50_000_000;
+
 /** The download sites of test/fixtures/build-download-sites.py, one folder per host name. */
 export const DOWNLOAD_SITE_FOLDERS = { 'shop.test': 'shop', 'kettenwerk.test': 'sponsor-a', 'sonnenrad.test': 'sponsor-b', 'pedalpost.test': 'sponsor-c' };
 
@@ -172,7 +175,7 @@ const pages = ({ port, privateHost }) => ({
         <p id="note">offen</p></main>`,
     }),
     // links to files of another host: a large octet-stream (Content-Length over every cap) directly, by a redirect and
-    // in a new window, and a PDF that checks the Referer (hotlink protection: 403 unless the page of this host linked it)
+    // in a new window, the same without an announced size (chunked), and a PDF that checks the Referer (hotlink protection: 403 unless the page of this host linked it)
     '/cross-host-download': () => html({
       title: 'Fremde Dateien',
       body: `<main><h1>Fremde Dateien</h1>
@@ -180,6 +183,8 @@ const pages = ({ port, privateHost }) => ({
         <a href="/go/gross">Umgeleitete große Datei</a>
         <a href="http://other.test:${port}/files/gross.bin" target="_blank">Große Datei im neuen Fenster</a>
         <a href="http://other.test:${port}/files/langsam.bin">Langsame große Datei</a>
+        <a href="http://other.test:${port}/files/ohne-laenge.bin">Große Datei ohne Länge</a>
+        <a href="http://other.test:${port}/files/ohne-laenge-gedrosselt.bin">Gedrosselte Datei ohne Länge</a>
         <a href="http://other.test:${port}/hotlink/bericht.pdf">Bericht mit Hotlink-Schutz</a></main>`,
     }),
     '/go/gross': () => ({ status: 302, location: `http://other.test:${port}/files/gross.bin` }),
@@ -208,6 +213,8 @@ const pages = ({ port, privateHost }) => ({
     '/files/langsam.bin': () => ({ type: 'application/octet-stream', size: CROSS_HOST_LARGE_FILE_BYTES, delayMs: 12_000 }),
     // the large file without an announced size (chunked): a cap can only stop it while it streams
     '/files/ohne-laenge.bin': () => ({ type: 'application/octet-stream', size: CROSS_HOST_LARGE_FILE_BYTES, chunked: true }),
+    // the same at the rate of a fast real link (50 MB/s) instead of the loopback's
+    '/files/ohne-laenge-gedrosselt.bin': () => ({ type: 'application/octet-stream', size: CROSS_HOST_LARGE_FILE_BYTES, chunked: true, bytesPerSecond: THROTTLED_FILE_BYTES_PER_SECOND }),
     // a file server that cuts the connection after a browser's User-Agent from a client that is no browser, and lets a
     // plainly named client through (the renderer's own name)
     '/files/nur-programme.bin': (query, request) => (String(request.headers['user-agent'] ?? '').includes('(compatible; ddd-agent-browser-renderer/')
@@ -269,8 +276,12 @@ export const startFixtureServer = async ({ port = 0, privateHost = '127.0.0.1', 
         response.writeHead(200, { 'Content-Type': answer.type, ...(answer.chunked ? {} : { 'Content-Length': answer.size }) });
         const chunk = Buffer.alloc(64 * 1024);
         let written = 0;
+        // throttled: never more than the rate allows since the body began (checked again every 5 ms)
+        let bodyStartedAt = null;
         const writeMore = () => {
+          bodyStartedAt ??= Date.now();
           while (written < answer.size && !response.destroyed) {
+            if (answer.bytesPerSecond && written >= (Date.now() - bodyStartedAt) / 1000 * answer.bytesPerSecond) return setTimeout(writeMore, 5);
             const part = written + chunk.length <= answer.size ? chunk : chunk.subarray(0, answer.size - written);
             written += part.length;
             if (!response.write(part)) return response.once('drain', writeMore);

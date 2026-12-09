@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { CaptureStore } from '../lib/session/capture-store.mjs';
-import { clickDownloadWaitMs, describeUnansweredClickNavigation, fileNameOfResponse, hasPendingMainFrameNavigation, isAttachmentResponse, isFileResponse, looksLikeFileUrl, navigatedFileFetchTimeoutMs, prepareDownloadsDirectory, takeDownload, takeNavigatedFile } from '../lib/session/downloads.mjs';
+import { DownloadProgressBook, announcedSizeOf, clickDownloadLogFields, clickDownloadWaitMs, describeUnansweredClickNavigation, downloadCapOf, fileNameOfResponse, hasPendingMainFrameNavigation, isAttachmentResponse, isDownloadResponse, isFileResponse, judgeDownloadResponse, looksLikeFileUrl, navigatedFileFetchTimeoutMs, prepareDownloadsDirectory, refuseDownloadBeforeBody, takeDownload, takeNavigatedFile } from '../lib/session/downloads.mjs';
 import { validateSessionRequest } from '../lib/session/requests.mjs';
 import { refererFor, refererHeader } from '../lib/referer.mjs';
 
@@ -245,4 +245,76 @@ test('a click whose download never began names the address that did not answer, 
     { url: 'https://files.example.net/page', mainFrame: true, state: 'failed', failure: 'net::ERR_BLOCKED_BY_CLIENT' },
     { url: 'https://files.example.net/page', mainFrame: true, state: 'answered' },
   ]), {}, 'the guarded repeat of a popup\'s first request replaced it');
+});
+
+test('headers: a download announced over the cap is refused before its body; no size, a shown type or a redirect goes on', () => {
+  const headers = (fields) => Object.entries(fields).map(([name, value]) => ({ name, value }));
+  const over = judgeDownloadResponse({ status: 200, headers: headers({ 'Content-Type': 'application/octet-stream', 'Content-Length': '104857600' }), cap: 4096 });
+  assert.deepEqual(over, { refuse: true, totalBytes: 104_857_600, disposition: null });
+  assert.equal(judgeDownloadResponse({ status: 200, headers: headers({ 'Content-Type': 'application/octet-stream', 'Content-Length': '4096' }), cap: 4096 }).refuse, false, 'at the cap');
+  assert.equal(judgeDownloadResponse({ status: 200, headers: headers({ 'Content-Type': 'application/octet-stream' }), cap: 4096 }).refuse, false, 'no size: the watch takes it');
+  assert.equal(judgeDownloadResponse({ status: 200, headers: headers({ 'Content-Type': 'text/html', 'Content-Length': '9000000' }), cap: 4096 }).refuse, false, 'a page');
+  assert.equal(judgeDownloadResponse({ status: 200, headers: headers({ 'Content-Type': 'application/pdf', 'Content-Length': '9000000' }), cap: 4096 }).refuse, false, 'a PDF the viewer shows');
+  assert.equal(judgeDownloadResponse({ status: 200, headers: headers({ 'Content-Type': 'application/pdf', 'Content-Disposition': 'attachment; filename="a.pdf"', 'Content-Length': '9000000' }), cap: 4096 }).refuse, true, 'an attached PDF');
+  assert.equal(judgeDownloadResponse({ status: 302, headers: headers({ 'Content-Type': 'application/zip', 'Content-Length': '9000000' }), cap: 4096 }).refuse, false, 'a redirect');
+  assert.equal(announcedSizeOf({ 'content-range': 'bytes 0-99/5000' }), 5000);
+  assert.equal(announcedSizeOf({}), null);
+  assert.equal(isDownloadResponse({ status: 200, contentType: 'application/zip' }), true);
+  assert.equal(isDownloadResponse({ status: 200, contentType: 'image/png' }), false);
+  assert.deepEqual(downloadCapOf({ maxDownloadBytes: 4096, sessionMaxBytes: 10_000, sessionUsedBytes: 0 }), { cap: 4096, reason: 'TOO_LARGE' });
+  assert.deepEqual(downloadCapOf({ maxDownloadBytes: 4096, sessionMaxBytes: 10_000, sessionUsedBytes: 8000 }), { cap: 2000, reason: 'SESSION_DOWNLOAD_LIMIT' });
+  const refusal = refuseDownloadBeforeBody({ url: 'https://files.example/gross.bin?token=x', reason: 'TOO_LARGE', totalBytes: 104_857_600 });
+  assert.equal(refusal.state, 'refused');
+  assert.equal(refusal.suggestedFilename, 'gross.bin');
+  assert.deepEqual(refusal.transfer, { totalBytes: 104_857_600, receivedBytes: 0 });
+});
+
+test('size watch: a size Chrome announces over the cap cancels the download at once, before a byte is on disk', async () => {
+  const directory = temporaryDirectory();
+  try {
+    const book = new DownloadProgressBook();
+    const download = fakeDownload({ temporaryPath: path.join(directory, 'announced-guid') });
+    const taking = takeDownload({ download, ...baseInput(new CaptureStore()), pollMs: 10_000, progress: book.watch(download.url()) });
+    book.begin({ guid: 'g1', url: download.url() });
+    book.update({ guid: 'g1', totalBytes: 104_857_600, receivedBytes: 0, state: 'inProgress' });
+    const result = await taking;
+    assert.equal(result.reason, 'TOO_LARGE');
+    assert.equal(result.size, 104_857_600);
+    assert.equal(download.cancelled, true);
+    assert.deepEqual(result.transfer, { totalBytes: 104_857_600, receivedBytes: 0 });
+    assert.equal(book.entries.size, 0, 'released');
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('size watch: a progress event over the cap cancels without waiting for the next look at the disk', async () => {
+  const book = new DownloadProgressBook();
+  const download = fakeDownload({ temporaryPath: path.join(os.tmpdir(), 'never-written-guid') });
+  book.begin({ guid: 'g2', url: download.url() });
+  const taking = takeDownload({ download, ...baseInput(new CaptureStore()), pollMs: 10_000, progress: book.watch(download.url()) });
+  await sleep(20);
+  assert.equal(download.cancelled, false, 'no size yet');
+  book.update({ guid: 'g2', totalBytes: 0, receivedBytes: 5000, state: 'inProgress' });
+  const result = await taking;
+  assert.equal(result.reason, 'TOO_LARGE');
+  assert.deepEqual(result.transfer, { totalBytes: null, receivedBytes: 5000 });
+});
+
+test('log line: host only, sizes, outcome and duration of every click download', () => {
+  const url = 'https://files.example:8443/private/gross.bin?token=geheim#teil';
+  const tooLarge = clickDownloadLogFields({ url, result: { state: 'refused', reason: 'TOO_LARGE', via: 'headers', transfer: { totalBytes: 104_857_600, receivedBytes: 0 } }, durationMs: 12.4 });
+  assert.deepEqual(tooLarge, { host: 'files.example', totalBytes: 104_857_600, receivedBytes: 0, outcome: 'TOO_LARGE', via: 'headers', durationMs: 12 });
+  assert.ok(!JSON.stringify(tooLarge).includes('geheim') && !JSON.stringify(tooLarge).includes('private'), 'no path, no query');
+  assert.deepEqual(clickDownloadLogFields({ url, result: { state: 'stored', size: 3000, transfer: { totalBytes: 3000, receivedBytes: 3000 } }, durationMs: 80 }),
+    { host: 'files.example', totalBytes: 3000, receivedBytes: 3000, outcome: 'STORED', durationMs: 80 });
+  assert.equal(clickDownloadLogFields({ url, result: { state: 'refused', reason: 'TIMEOUT' }, durationMs: 1 }).outcome, 'CANCELLED');
+  assert.equal(clickDownloadLogFields({ url, result: { state: 'refused', reason: 'TIMEOUT' }, durationMs: 1 }).reason, 'TIMEOUT');
+  assert.equal(clickDownloadLogFields({ url, result: { state: 'refused', reason: 'SESSION_DOWNLOAD_LIMIT' }, durationMs: 1 }).outcome, 'CANCELLED');
+  assert.equal(clickDownloadLogFields({ url, result: { state: 'refused', reason: 'FAILED' }, durationMs: 1 }).outcome, 'FAILED');
+  assert.equal(clickDownloadLogFields({ url, result: { state: 'refused', reason: 'SIZE_UNWATCHABLE' }, durationMs: 1 }).outcome, 'SIZE_UNWATCHABLE');
+  const noTransfer = clickDownloadLogFields({ url: 'not a url', result: { state: 'refused', reason: 'FAILED' }, durationMs: 1 });
+  assert.equal(noTransfer.host, null);
+  assert.equal(noTransfer.totalBytes, null);
+  assert.equal(noTransfer.receivedBytes, null);
 });

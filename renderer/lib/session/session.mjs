@@ -16,7 +16,7 @@ import { inspectElement } from '../analysis/inspect.mjs';
 import { exportAssets } from '../analysis/assets.mjs';
 import { capturePage, loadLazyContent } from '../analysis/capture.mjs';
 import { CaptureStore, CAPTURE_STORE_BYTES } from './capture-store.mjs';
-import { CLICK_DOWNLOAD_POLL_MS, CLICK_DOWNLOAD_WAIT_MS, clickDownloadWaitMs, describeUnansweredClickNavigation, hasPendingMainFrameNavigation, isAttachmentResponse, isFileResponse, looksLikeFileUrl, navigatedFileFetchTimeoutMs, takeDownload, takeNavigatedFile } from './downloads.mjs';
+import { CLICK_DOWNLOAD_POLL_MS, CLICK_DOWNLOAD_WAIT_MS, DownloadProgressBook, clickDownloadLogFields, clickDownloadWaitMs, describeUnansweredClickNavigation, downloadCapOf, hasPendingMainFrameNavigation, isAttachmentResponse, isFileResponse, judgeDownloadResponse, looksLikeFileUrl, navigatedFileFetchTimeoutMs, refuseDownloadBeforeBody, takeDownload, takeNavigatedFile } from './downloads.mjs';
 import { refererHeader } from '../referer.mjs';
 import { findNewOverlay, readCoveringLayer } from './overlay.mjs';
 import { snapshotPage } from '../analysis/page-snapshot.mjs';
@@ -264,7 +264,7 @@ export class BrowserSession {
     if (this.options.device === 'mobile') await cdp.send('Network.setUserAgentOverride', buildMobileUserAgent(this.browser.version()));
     const tab = {
       id, page, cdp, mainFrameId: null, guarded: false, navigationId: 0, snapshot: null, dialogs: [], responses: new Map(),
-      responseByRequestId: new Map(), assets: new AssetRegistry(),
+      responseByRequestId: new Map(), assets: new AssetRegistry(), downloadProgress: new DownloadProgressBook(),
       nav: { blocked: false, unresolvable: false, hops: 0, tooManyRedirects: false },
     };
     // a network buffer, so exported assets come from what the page loaded instead of new requests
@@ -286,7 +286,18 @@ export class BrowserSession {
       }
     });
     tab.mainFrameId = (await cdp.send('Page.getFrameTree')).frameTree.frame.id;
-    await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
+    // with click downloads on: Chrome's progress of the tab's downloads (the announced size, the bytes so far) and every
+    // document response paused at its headers, so a download announced over the cap is refused before its body
+    const acceptClickDownloads = Boolean(this.options.acceptClickDownloads);
+    if (acceptClickDownloads) {
+      cdp.on('Page.downloadWillBegin', event => tab.downloadProgress.begin(event));
+      cdp.on('Page.downloadProgress', event => tab.downloadProgress.update(event));
+      await cdp.send('Page.enable');
+    }
+    await cdp.send('Fetch.enable', { patterns: [
+      { urlPattern: '*', requestStage: 'Request' },
+      ...(acceptClickDownloads ? [{ urlPattern: '*', resourceType: 'Document', requestStage: 'Response' }] : []),
+    ] });
     cdp.on('Fetch.requestPaused', event => { void this.onRequestPaused(tab, event); });
     page.on('framenavigated', frame => {
       if (frame !== page.mainFrame()) return;
@@ -319,23 +330,46 @@ export class BrowserSession {
    * caused it (a download outside an action in the next one).
    */
   onDownload(tab, download) {
+    const startedAt = Date.now();
     const taking = takeDownload({
       download, accept: Boolean(this.options.acceptClickDownloads), maxDownloadBytes: this.maxDownloadBytes,
       sessionMaxBytes: SETTINGS.downloadSessionBytes, sessionUsedBytes: () => this.downloadBytes,
-      classifyUrl: url => this.guard.classifyUrl(url), store: this.captureStore,
+      classifyUrl: url => this.guard.classifyUrl(url), store: this.captureStore, progress: tab.downloadProgress.watch(download.url()),
     });
-    (this.downloadsDuringAction ?? this.downloadsOutsideAction).push(this.recordDownload(tab, taking, download.url()));
+    (this.downloadsDuringAction ?? this.downloadsOutsideAction).push(this.recordDownload(tab, taking, download.url(), startedAt));
   }
 
-  /** A download's result counted against the session's bytes, logged, and shaped for the answer */
-  recordDownload(tab, taking, url) {
+  /**
+   * A download's result counted against the session's bytes, logged (session log and one `click download` line in the
+   * renderer log: host only, sizes, outcome, duration), and shaped for the answer (without its transfer).
+   */
+  recordDownload(tab, taking, url, startedAt = Date.now()) {
     return taking
       .catch(error => ({ state: 'refused', reason: 'FAILED', message: String(error?.message ?? error).split('\n')[0], url, suggestedFilename: null }))
-      .then(result => {
+      .then(({ transfer, ...result }) => {
         if (result.state === 'stored') this.downloadBytes += result.size;
         this.event(result.state === 'stored' ? 'downloadStored' : 'downloadRefused', { tab: tab.id, url: clip(result.url), reason: result.reason ?? null, size: result.size ?? null, ...(result.via ? { via: result.via } : {}), ...(result.cause ? { cause: formatCause(result.cause) } : {}) });
+        this.log('info', 'click download', { callerClass: this.callerClass, ...clickDownloadLogFields({ url: result.url ?? url, result: { ...result, transfer }, durationMs: Date.now() - startedAt }) });
         return { tab: tab.id, ...result, url: clip(result.url, 2048) };
       });
+  }
+
+  /**
+   * A document response paused at its headers (click downloads on): one the browser would download whose announced
+   * size is over the cap is failed before its body and reported as the download refused (TOO_LARGE, or the session's
+   * limit); every other response goes on.
+   */
+  async onResponsePaused(tab, event) {
+    const { requestId, request, responseStatusCode, responseHeaders } = event;
+    const proceed = () => tab.cdp.send('Fetch.continueRequest', { requestId }).catch(() => {});
+    if (event.responseErrorReason || !Number.isFinite(responseStatusCode)) return proceed();
+    const { cap, reason } = downloadCapOf({ maxDownloadBytes: this.maxDownloadBytes, sessionMaxBytes: SETTINGS.downloadSessionBytes, sessionUsedBytes: this.downloadBytes });
+    const judgement = judgeDownloadResponse({ status: responseStatusCode, headers: responseHeaders ?? [], cap });
+    if (!judgement.refuse) return proceed();
+    await tab.cdp.send('Fetch.failRequest', { requestId, errorReason: 'Aborted' }).catch(() => {});
+    const refusal = refuseDownloadBeforeBody({ url: request.url, reason, totalBytes: judgement.totalBytes, disposition: judgement.disposition });
+    (this.downloadsDuringAction ?? this.downloadsOutsideAction).push(this.recordDownload(tab, Promise.resolve(refusal), request.url));
+    return undefined;
   }
 
   /**
@@ -520,6 +554,8 @@ export class BrowserSession {
 
   /** The tab's CDP layer: address guard on every request and hop, redirect limit, submission rule. */
   async onRequestPaused(tab, event) {
+    // a document response paused at its headers (the request stage below ran for it before)
+    if (event.responseStatusCode !== undefined || event.responseErrorReason !== undefined) return this.onResponsePaused(tab, event);
     const { request, resourceType, frameId, requestId } = event;
     const proceed = () => tab.cdp.send('Fetch.continueRequest', { requestId }).catch(() => {});
     const refuse = () => tab.cdp.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }).catch(() => {});

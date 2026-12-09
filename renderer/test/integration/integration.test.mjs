@@ -15,7 +15,7 @@ import zlib from 'node:zlib';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { DOWNLOAD_SITE_FOLDERS, startFixtureServer } from './fixtures.mjs';
+import { CROSS_HOST_LARGE_FILE_BYTES, DOWNLOAD_SITE_FOLDERS, THROTTLED_FILE_BYTES_PER_SECOND, startFixtureServer } from './fixtures.mjs';
 import { NAV_LOGO_SVG } from '../fixtures/logo-pictures.mjs';
 import { PHOTO_LARGE, PRICE_LIST_PDF } from '../fixtures/tooling-pages.mjs';
 
@@ -27,6 +27,22 @@ const PNG_SIGNATURE = '89504e470d0a1a0a';
 const UPLOAD_MAX_BYTES = 120_000;
 /** How long a click with expectDownload waits in the test container: longer than the waiting page's 3 s */
 const CLICK_DOWNLOAD_WAIT_MS = 7000;
+/** The downloads directory of the test container (RENDER_DOWNLOADS_DIR): the on-disk peak of a click download is read there */
+const CONTAINER_DOWNLOADS_DIR = '/tmp/renderer-downloads';
+/**
+ * Runs inside the container: sums the sizes of the files in the downloads directory every 2 ms and writes the largest
+ * sum to its output file, until a `.stop` file appears (or 60 s pass). argv: directory, output file.
+ */
+const DOWNLOADS_PEAK_WATCHER = `
+const fs = require('node:fs'); const path = require('node:path');
+const [directory, output] = process.argv.slice(1);
+let peak = 0; const startedAt = Date.now();
+const total = () => { let sum = 0; try { for (const name of fs.readdirSync(directory)) { try { sum += fs.statSync(path.join(directory, name)).size; } catch {} } } catch {} return sum; };
+fs.writeFileSync(output, '0');
+const timer = setInterval(() => {
+  peak = Math.max(peak, total());
+  if (fs.existsSync(output + '.stop') || Date.now() - startedAt > 60000) { clearInterval(timer); fs.writeFileSync(output, String(peak)); fs.writeFileSync(output + '.done', ''); }
+}, 2);`;
 
 let fixtures;
 let containerId;
@@ -94,6 +110,32 @@ const readPng = buffer => {
   return { width, height, colourType, pixel };
 };
 
+/**
+ * Watches the bytes in the container's downloads directory while `work` runs; answers the largest sum seen.
+ *
+ * @param {string} name
+ * @param {() => Promise<object>} work
+ * @returns {Promise<{result: object, peakBytes: number}>}
+ */
+const measureDownloadsPeak = async (name, work) => {
+  const output = `/tmp/downloads-peak-${name}`;
+  docker('exec', '-d', containerId, 'node', '-e', DOWNLOADS_PEAK_WATCHER, CONTAINER_DOWNLOADS_DIR, output);
+  for (let attempt = 0; attempt < 100; attempt++) {
+    try { docker('exec', containerId, 'test', '-f', output); break; } catch { await sleep(50); }
+  }
+  const result = await work();
+  // the cancelled file may still grow for a moment after the answer: keep watching
+  await sleep(1000);
+  docker('exec', containerId, 'touch', `${output}.stop`);
+  for (let attempt = 0; attempt < 100; attempt++) {
+    try { docker('exec', containerId, 'test', '-f', `${output}.done`); break; } catch { await sleep(50); }
+  }
+  return { result, peakBytes: Number(docker('exec', containerId, 'cat', output)) };
+};
+/** The `click download` lines of the renderer log so far */
+const clickDownloadLogLines = () => execFileSync('docker', ['logs', containerId], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }).split('\n')
+  .filter(line => line.includes('"click download"')).map(line => JSON.parse(line));
+
 const hitsFor = prefix => fixtures.hits.filter(hit => hit.path.startsWith(prefix));
 const refOf = (text, pattern) => {
   const match = text.match(new RegExp(`${pattern}[^\\n]*\\[ref=((?:f\\d+)?e\\d+)\\]`));
@@ -109,7 +151,7 @@ before(async () => {
     '--add-host', 'fixtures.test:host-gateway', '--add-host', 'other.test:host-gateway',
     ...DOWNLOAD_HOSTS.flatMap(host => ['--add-host', `${host}:host-gateway`]),
     '-e', 'RENDER_ROLE=all', '-e', `RENDER_TOKENS_PROD=${TOKENS.prod}`, '-e', `RENDER_TOKENS_DEV=${TOKENS.dev}`,
-    '-e', 'RENDER_MAX_SESSIONS_PROD=2', '-e', 'RENDER_MAX_SESSIONS_DEV=1', '-e', `RENDER_UPLOAD_MAX_BYTES=${UPLOAD_MAX_BYTES}`, '-e', `RENDER_CLICK_DOWNLOAD_WAIT_MS=${CLICK_DOWNLOAD_WAIT_MS}`,
+    '-e', `RENDER_DOWNLOADS_DIR=${CONTAINER_DOWNLOADS_DIR}`, '-e', 'RENDER_MAX_SESSIONS_PROD=2', '-e', 'RENDER_MAX_SESSIONS_DEV=1', '-e', `RENDER_UPLOAD_MAX_BYTES=${UPLOAD_MAX_BYTES}`, '-e', `RENDER_CLICK_DOWNLOAD_WAIT_MS=${CLICK_DOWNLOAD_WAIT_MS}`,
     '-e', `RENDER_TEST_FIXTURE_HOSTS=${['fixtures.test', 'other.test', ...DOWNLOAD_HOSTS].join(',')}`, '-e', 'RENDER_HOST_GAP_MS=0', '-e', 'RENDER_CAMOUFOX=0', IMAGE);
   endpoint = `http://${docker('port', containerId, '8080/tcp').split('\n')[0]}`;
   // the IPv4 address (`hosts` may answer the IPv6 one first)
@@ -791,6 +833,63 @@ test('click downloads: a large octet-stream of another host (Content-Length over
     assert.deepEqual(clicked.downloads.map(entry => [entry.state, entry.reason, entry.url]), [['refused', 'TOO_LARGE', fileUrl]], `${name}: ${JSON.stringify(clicked.downloads)}`);
     assert.equal(clicked.downloadWait.state, 'download', `${name}: the download listener saw it`);
   }
+});
+
+/** The cap of the size tests: 5 MiB, so a stream without a size runs a while before it reaches it */
+const SIZE_TEST_CAP_BYTES = 5 * 1024 * 1024;
+/**
+ * How far a stream without a size may run over the cap on disk before the watch cancels it, at the rate of a fast real
+ * link (THROTTLED_FILE_BYTES_PER_SECOND): what arrives in 40 ms (one look every 20 ms, the cancel's round trip)
+ */
+const SIZE_TEST_MARGIN_BYTES = 2 * 1024 * 1024;
+
+test('click downloads: a Content-Length over the cap is refused at its headers, before its body: no byte on disk, one log line', async () => {
+  const opened = await session('navigate', { url: `${site}/cross-host-download`, acceptClickDownloads: true, maxDownloadBytes: SIZE_TEST_CAP_BYTES });
+  const interactive = await session('snapshot', { sessionKey: opened.sessionKey, mode: 'interactive' });
+  const logLinesBefore = clickDownloadLogLines().length;
+  const { result: clicked, peakBytes } = await measureDownloadsPeak('announced', () => session('act', { sessionKey: opened.sessionKey, action: 'click', ref: refOf(interactive.text, 'Große Datei anderswo'), expectDownload: true }));
+  assert.equal(clicked.reason, 'OK', JSON.stringify(clicked));
+  assert.deepEqual(clicked.downloads.map(entry => [entry.state, entry.reason, entry.via, entry.size]), [['refused', 'TOO_LARGE', 'headers', 100 * 1024 * 1024]], JSON.stringify(clicked.downloads));
+  assert.equal(clicked.downloads[0].transfer, undefined, 'the transfer stays in the log');
+  console.log(`on-disk peak, Content-Length over the cap: ${peakBytes} bytes`);
+  assert.equal(peakBytes, 0, 'not a byte reached the downloads directory');
+  const lines = clickDownloadLogLines().slice(logLinesBefore);
+  assert.equal(lines.length, 1, JSON.stringify(lines));
+  assert.equal(lines[0].host, 'other.test');
+  assert.equal(lines[0].outcome, 'TOO_LARGE');
+  assert.equal(lines[0].totalBytes, 100 * 1024 * 1024);
+  assert.equal(lines[0].receivedBytes, 0);
+  assert.ok(Number.isFinite(lines[0].durationMs));
+  assert.ok(!JSON.stringify(lines[0]).includes('/files/'), 'no path in the log');
+});
+
+/** A click on a chunked file of the cross-host page under the size-test cap: its answer, on-disk peak and log line */
+const clickChunkedFile = async (name, linkName) => {
+  const opened = await session('navigate', { url: `${site}/cross-host-download`, acceptClickDownloads: true, maxDownloadBytes: SIZE_TEST_CAP_BYTES });
+  const interactive = await session('snapshot', { sessionKey: opened.sessionKey, mode: 'interactive' });
+  const logLinesBefore = clickDownloadLogLines().length;
+  const { result: clicked, peakBytes } = await measureDownloadsPeak(name, () => session('act', { sessionKey: opened.sessionKey, action: 'click', ref: refOf(interactive.text, linkName), expectDownload: true }));
+  assert.equal(clicked.reason, 'OK', JSON.stringify(clicked));
+  assert.deepEqual(clicked.downloads.map(entry => [entry.state, entry.reason]), [['refused', 'TOO_LARGE']], JSON.stringify(clicked.downloads));
+  const lines = clickDownloadLogLines().slice(logLinesBefore);
+  assert.equal(lines.length, 1, JSON.stringify(lines));
+  assert.equal(lines[0].host, 'other.test');
+  assert.equal(lines[0].outcome, 'TOO_LARGE');
+  assert.equal(lines[0].totalBytes, null);
+  assert.ok(lines[0].receivedBytes > SIZE_TEST_CAP_BYTES, JSON.stringify(lines[0]));
+  return { peakBytes, line: lines[0] };
+};
+
+test('click downloads: a chunked file over the cap is cancelled while it arrives, within a small margin over the cap on disk', async () => {
+  const { peakBytes, line } = await clickChunkedFile('chunked-throttled', 'Gedrosselte Datei ohne Länge');
+  console.log(`on-disk peak, chunked at ${THROTTLED_FILE_BYTES_PER_SECOND / 1e6} MB/s over the cap: ${peakBytes} bytes (cap ${SIZE_TEST_CAP_BYTES}, watch saw ${line.receivedBytes} after ${line.durationMs} ms)`);
+  assert.ok(peakBytes <= SIZE_TEST_CAP_BYTES + SIZE_TEST_MARGIN_BYTES, `on-disk peak ${peakBytes} within ${SIZE_TEST_MARGIN_BYTES} over the cap ${SIZE_TEST_CAP_BYTES}`);
+
+  // the loopback delivers in the order of GB/s: what passes during the cancel's round trip is larger there, the file is
+  // still cancelled far below its 100 MiB
+  const loopback = await clickChunkedFile('chunked-loopback', 'Große Datei ohne Länge');
+  console.log(`on-disk peak, chunked at loopback speed over the cap: ${loopback.peakBytes} bytes (cap ${SIZE_TEST_CAP_BYTES}, watch saw ${loopback.line.receivedBytes} after ${loopback.line.durationMs} ms)`);
+  assert.ok(loopback.peakBytes < CROSS_HOST_LARGE_FILE_BYTES / 2, `cancelled long before the end: ${loopback.peakBytes}`);
 });
 
 test('click downloads: a file whose server answers after the wait is still the click\'s download (the wait goes on while the navigation is pending)', async () => {
