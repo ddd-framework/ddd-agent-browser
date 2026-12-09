@@ -164,7 +164,7 @@ sink sets `BrowserStoredFile::$reference`; the path otherwise) and, for a pictur
 links of the page's own site to files (pdf, zip, office, media) as full addresses
 (`BrowserAgentAnswersService::expandFileLinks()`). `browserFindLogo` without `candidate` stores only the contact sheet
 (`logo-candidates.png`) and shows it to the operator as ddd-agents' `ImageGallery` widget (one tile, numbered
-candidates; only with a drive reference); its answer never claims a saved logo. With `saveIfClear: true` (bulk tasks) a clear best candidate (the renderer's decision `clear`, or the site's header logo as SVG with confidence of at least 0.5) is saved by the same call instead, without a contact sheet. `saveWebPage` (part `logo`) and
+candidates; only with a drive reference); its answer never claims a saved logo. With `saveIfClear: true` (bulk tasks) a clear best candidate (the renderer's decision `clear`, or the site's header logo as SVG with confidence of at least 0.5) is saved by the same call instead, without a contact sheet. A number the operator chooses after the session closed (idle time) is saved with `saveWebFile` and the candidate's address from the list, without a new navigation and ranking. `saveWebPage` (part `logo`) and
 `browserExportAssets` pass the renderer's `UNSURE` skip on with the candidates and a platform note to use
 `browserFindLogo`.
 

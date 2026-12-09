@@ -47,7 +47,12 @@ server.
   SVG with confidence ≥ `BrowserLogoCandidates::DIRECT_SAVE_HEADER_SVG_MINIMUM_CONFIDENCE` (0.5). The tool then runs a
   second renderer call with that `candidate` (`AgentWebLogoMCPPackage::runCandidateSave()`), answers "Saved at once
   (clear ranking)" with `AgentWebLogoMCPPackage::DIRECT_SAVE_GUIDANCE` and stores no contact sheet; close or unsure
-  candidates answer the list and the sheet as before. The renderer still renders the sheet for the ranking (skipping it
+  candidates answer the list and the sheet as before. The list's guidance (`AgentWebLogoMCPPackage::CANDIDATES_GUIDANCE`)
+  ends with `AgentWebLogoMCPPackage::LATER_CHOICE_GUIDANCE` (0.10.10): the session closes after a few idle minutes, so
+  a number the operator chooses later is saved with `saveWebFile` and the candidate's address from the list (shown in
+  full in a result, so a known origin; no new navigation and ranking); only a candidate without an address needs the
+  page again. `AgentWebLogoMCPPackage::SAVED_GUIDANCE` asks for a `viewImages` look only when the agent chose the
+  candidate itself; a number the operator chose needs none. The renderer still renders the sheet for the ranking (skipping it
   needs a renderer change; no image change in 0.10.9). A logo the export or a capture skipped because no
   candidate is clearly ahead: reason `BrowserRendererContract::SKIP_REASON_UNSURE`,
   `BrowserCaptureSkippedFile::isUnsureLogo()`, `BrowserDownloadAnswersService::hasUnsureLogo()`, guidance
