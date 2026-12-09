@@ -261,6 +261,47 @@ class AgentWebSessionSavesTest extends TestCase
         self::assertNull(BrowserAgentAnswersService::findFragmentOnlyChange('https://www.example.com/a', 'https://www.example.com/b#x'));
     }
 
+    /**
+     * The live case: the download button loads a waiting page ("Downloading…, please wait") into an iframe whose script
+     * starts the download later. The click asks the renderer to wait (`expectDownload`); nothing came within the wait:
+     * the answer says the download may still start, names the frame the click loaded and the file's address as page text.
+     */
+    public function testAClickOnAWaitingPageAsksTheRendererToWaitAndNamesTheFile(): void
+    {
+        $this->script(BrowserRendererContract::SESSION_ACTION_ACT, (object)[
+            'reason' => 'OK', 'url' => static::PAGE_URL, 'navigated' => false, 'downloads' => [],
+            'frameUrls' => ['https://www.example.com/download-redirect/?file=42', 'javascript:alert(1)'],
+            'downloadWait' => (object)['state' => 'none', 'waitedMs' => 15000, 'waitingPage' => true, 'fileUrl' => 'https://www.example.com/wp-content/uploads/2026/12/price.pdf'],
+        ]);
+        $responseDto = $this->clickForDownload();
+
+        self::assertTrue($this->findRequests(BrowserRendererContract::SESSION_ACTION_ACT)[0]->expectDownload, 'the click asks the renderer to wait');
+        self::assertStringContainsString(BrowserAgentAnswersService::NO_DOWNLOAD_YET_WAITING_PAGE_TEXT, $responseDto->text);
+        self::assertStringContainsString('The file\'s address appears to be <untrusted-content source="' . BrowserAgentAnswersService::UNTRUSTED_SOURCE . '">https://www.example.com/wp-content/uploads/2026/12/price.pdf</untrusted-content> — save it with saveWebFile.', $responseDto->text);
+        self::assertStringContainsString('Frames loaded: <untrusted-content source="' . BrowserAgentAnswersService::UNTRUSTED_SOURCE . '">https://www.example.com/download-redirect/?file=42</untrusted-content>', $responseDto->text);
+        self::assertStringNotContainsString('javascript:', $responseDto->text, 'only http(s) frame addresses');
+        self::assertStringNotContainsString(BrowserAgentAnswersService::NO_CLICK_DOWNLOAD_TEXT, $responseDto->text);
+
+        $this->script(BrowserRendererContract::SESSION_ACTION_ACT, (object)[
+            'reason' => 'OK', 'url' => static::PAGE_URL, 'navigated' => false, 'downloads' => [],
+            'downloadWait' => (object)['state' => 'none', 'waitedMs' => 14600, 'waitingPage' => false],
+        ]);
+        $quietResponseDto = $this->clickForDownload();
+        self::assertStringContainsString(sprintf(BrowserAgentAnswersService::NO_DOWNLOAD_WITHIN_WAIT_TEXT, 15), $quietResponseDto->text);
+        self::assertStringNotContainsString('appears to be', $quietResponseDto->text, 'no address without a known file');
+
+        $requestDto = new BrowserClickRequestDto();
+        $requestDto->ref = 'e31';
+        $this->script(BrowserRendererContract::SESSION_ACTION_ACT, (object)['reason' => 'OK', 'url' => static::PAGE_URL, 'navigated' => false]);
+        (new WiredAgentWebBrowserMCPPackage())->browserClick(
+            $requestDto, $this->browserAgentSessionsService, new BrowserAgentAnswersService(), $this->wiredBrowserDownloadsService,
+            $this->buildAnswersService(), $this->wiredBrowserDownloadsService->browserFileSinksService, $this->buildProvenance()
+        );
+        $actRequests = $this->findRequests(BrowserRendererContract::SESSION_ACTION_ACT);
+        self::assertNull(end($actRequests)->expectDownload, 'a plain click does not wait');
+        self::assertArrayNotHasKey('expectDownload', end($actRequests)->toRendererBody());
+    }
+
     protected function clickForDownload(): BrowserGuidedMcpResponseDto
     {
         $requestDto = new BrowserClickRequestDto();

@@ -155,7 +155,10 @@ endpoint when the source throws.
 
 `browserClick` takes `download: true` (and `folder`): a file the click downloads (feature `clickDownloads`, host
 setting `AI.Browser.downloads.acceptClickDownloads`) is saved into the drive as a job; the answer names it, or the
-renderer's refusal and its reason (`CLICK_DOWNLOADS_OFF`, `TOO_LARGE`, `BLOCKED`, …). Every save answer starts with
+renderer's refusal and its reason (`CLICK_DOWNLOADS_OFF`, `TOO_LARGE`, `BLOCKED`, …). The renderer waits for a download that starts
+late (a waiting page, `RENDER_CLICK_DOWNLOAD_WAIT_MS`) and saves a PDF the click opened in the browser's viewer; when
+nothing came, the answer says "No download started yet: the page shows a waiting page; the download may start later."
+and names the file's address as page text when the page names one ("… save it with saveWebFile"). Every save answer starts with
 `Download dl-<n>: done.` (or the job's state) and names each file with its drive reference (`drive/<id>`, when the
 sink sets `BrowserStoredFile::$reference`; the path otherwise) and, for a picture, its pixel size. Snapshots name
 links of the page's own site to files (pdf, zip, office, media) as full addresses
@@ -442,11 +445,18 @@ contract only grows: the renderer is deployed first, then the PHP release that r
     consent: {cmp, action}, challengeVendor?, snapshot: {mode: "outline", text, …}}`
   - `snapshot` `{mode: outline|interactive|text, ref?, find?, cursor?, maxChars? (6000)}` → `{text, nextCursor|null,
     items}`; a ref of an older snapshot → `STALE_REF`.
-  - `act` `{action: click|type|select|press|scroll, ref, text?, submit?, values?, key?, direction?, releaseToken?}` →
+  - `act` `{action: click|type|select|press|scroll, ref, text?, submit?, values?, key?, direction?, releaseToken?, expectDownload?}` →
     `{url, title, navigated, changed (≤ 1,500 characters), newTabs[], dialogs[], released[], releaseUsed (when a
-    releaseToken was sent), submissions[], overlay?}`. `overlay {kind: iframe|layer, tag, id}` (click, renderer
+    releaseToken was sent), submissions[], overlay?, frameUrls?, downloadWait?}`. `overlay {kind: iframe|layer, tag, id}` (click, renderer
     0.10.1 and newer): the click made a layer appear that covers the viewport (an ad interstitial, a modal); an older
     renderer sends none and PHP falls back to the URL (a fragment-only change such as `#google_vignette`).
+    `expectDownload` (click, renderer 0.10.2 and newer; `browserClick` with `download: true` sends it
+    (`BrowserSessionRequest::$expectDownload`)): the renderer waits for a download that starts late (a waiting page)
+    and takes a file the click's navigation answered (a PDF the browser shows) as the download; the answer carries
+    `downloadWait {state: download|fileResponse|none, waitedMs, waitingPage, fileUrl}`
+    (`BrowserSessionAnswer::$clickDownloadWait`, `BrowserClickDownloadWait`) and `frameUrls[]` (frames the action
+    loaded, `BrowserSessionAnswer::$frameUrls`; `buildActText()` names them as page text). An older renderer ignores
+    the field and sends neither.
   - `CONSENT_REQUIRED`: `submissions[{kind, method, target (origin + path), url, resourceType, frame, fields[{name,
     value, typed}], typed[], releaseToken, expiresAt}]`. `kind: submission` is releasable: PHP asks the operator and,
     after the yes, repeats the same act with `releaseToken`, which lets exactly one matching request through, once

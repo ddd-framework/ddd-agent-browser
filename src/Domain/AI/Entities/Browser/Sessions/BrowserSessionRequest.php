@@ -81,6 +81,13 @@ class BrowserSessionRequest extends ValueObject
     /** @var int|null Bytes of one click download (the renderer caps it at its own limit) */
     public ?int $maxDownloadBytes = null;
 
+    // act click: a click that should download a file
+    /**
+     * @var bool|null Whether the click waits for its download to start (a waiting page whose script starts it later)
+     *      and takes a file its navigation answers (a PDF the browser shows) as the download (`downloadWait` of the answer)
+     */
+    public ?bool $expectDownload = null;
+
     // analyse assets/capture, saveAssets, logo (feature `requestCaps`)
     /** @var int|null Bytes of one file (the renderer caps it at its own limit) */
     public ?int $maxFileBytes = null;
@@ -199,6 +206,7 @@ class BrowserSessionRequest extends ValueObject
             'candidate' => $this->candidate,
             'allowFileUploads' => $this->allowFileUploads,
             'uploadIds' => $this->uploadIds,
+            'expectDownload' => $this->expectDownload,
             'uploadId' => $this->uploadId,
             'name' => $this->action === BrowserRendererContract::SESSION_ACTION_UPLOAD ? $this->fileName : null,
             'mimeType' => $this->mimeType,

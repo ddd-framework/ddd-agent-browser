@@ -65,6 +65,11 @@ server.
   host has none (`BrowserOriginRulesService::extractHost()`: a backslash, a control character, user info). The rule
   is consent, not transport: ignoring the scheme only spares the operator's question; the fetch keeps its http(s)
   rules and the address guard checks every hop.
+  The results are read as the model saw them (`BrowserAgentSessionsService::readShownTextsOfToolResult()`): ddd-agents
+  stores a result as the JSON of its MCP response, where an address is JSON-escaped (`https:\/\/…`) and followed by
+  `\n`, so before 0.10.2 no address of a stored result matched as shown in full. Every address a result names in full
+  counts: the `navigated to` target and page address of a click or navigate answer, `Frames loaded:` (the frames an
+  action loaded, `BrowserSessionAnswer::$frameUrls`), download addresses, the file address of a waiting page, links.
 
 ## Click downloads
 
@@ -90,6 +95,19 @@ covering ≥ 85 % of the viewport at its centre; `BrowserSessionAnswer::$overlay
 click opened an overlay (likely an ad interstitial); close it (Escape or its close button) and click again, or save
 the file with `saveWebFile` and the link's ref. Otherwise `BrowserAgentAnswersService::NO_CLICK_DOWNLOAD_TEXT`. Page
 strings (fragment, element) stand in the untrusted marks. Nothing site-specific beyond naming the fragment.
+
+A click with `download: true` sends `BrowserSessionRequest::$expectDownload` (renderer ≥ 0.10.2): the renderer waits
+up to `RENDER_CLICK_DOWNLOAD_WAIT_MS` (15 s, capped by the act deadline) for a download that starts late — a waiting
+page ("Downloading…, please wait", often in an iframe) whose script starts it seconds later, from a frame or a popup —
+and takes a file the click's navigation answered (attachment, or no HTML: a PDF Chrome shows in its viewer, since it
+runs headed) as the download, by the guarded fetch (no cookies) under the same caps
+(renderer/README.md › Click downloads › A click that should download). The answer's
+`BrowserSessionAnswer::$clickDownloadWait` (`BrowserClickDownloadWait`: `state` download / fileResponse / none,
+`waitedMs`, `waitingPage`, `fileUrl`): with `BrowserClickDownloadWait::startedNoDownload()` and no overlay, the line is
+`BrowserAgentAnswersService::NO_DOWNLOAD_YET_WAITING_PAGE_TEXT` (a waiting page) or
+`BrowserAgentAnswersService::NO_DOWNLOAD_WITHIN_WAIT_TEXT`, followed by
+`BrowserAgentAnswersService::FILE_ADDRESS_OF_WAITING_PAGE_TEXT` when the renderer named the file's address (in the
+untrusted marks; a result that shows it in full makes it known for `saveWebFile`).
 
 ## Uploads into a web form
 

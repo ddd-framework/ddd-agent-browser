@@ -1,5 +1,40 @@
 # Changelog
 
+## Unreleased
+
+Renderer image first (as always): the wait for a late download, the PDF of a click navigation and `frameUrls` need
+the renderer image of this release; an older renderer ignores `expectDownload` and answers as before.
+
+- fix(renderer): a click with `download: true` waits for a download that starts late. A download button that led to
+  a waiting page ("Downloading…, please wait", in an iframe) whose script starts the download seconds later answered
+  at once with no download and no hint. `act` takes `expectDownload` (sent by `browserClick` with `download: true`,
+  `BrowserSessionRequest::$expectDownload`): once the click settled without a download, the renderer waits up to
+  `RENDER_CLICK_DOWNLOAD_WAIT_MS` (new, 15,000; capped by the `act` deadline less 10 s), polling every 250 ms, for a
+  download event (the tab, its frames, a popup) or a navigation of the click whose response is a file
+  (`Content-Disposition: attachment`, or no HTML). The answer names `downloadWait {state, waitedMs, waitingPage,
+  fileUrl}` (`BrowserSessionAnswer::$clickDownloadWait`, `BrowserClickDownloadWait`).
+- fix(renderer): a click with `download: true` that navigates to a PDF stores the PDF. Chrome runs headed and showed
+  the PDF in its viewer: the answer said "navigated to …file.pdf" and nothing was downloaded. The file a click's
+  navigation answered becomes the download by the guarded fetch (address guard on every hop, no cookies; the tab's
+  network buffer holds the viewer's document, not the file), under the download caps, fail closed
+  (`via: "navigation"`). No Chrome preference
+  (`plugins.always_open_pdf_externally`): it needs a persistent profile per session and would turn every PDF a session
+  only reads into a download.
+- feat: when nothing came within the wait, the answer says "No download started yet: the page shows a waiting page;
+  the download may start later." and, when the page names the file (an address of the click's navigations, a meta
+  refresh or a file link in the frames it loaded), "The file's address appears to be <address> — save it with
+  saveWebFile." (the address as page text; `BrowserAgentAnswersService::NO_DOWNLOAD_YET_WAITING_PAGE_TEXT`,
+  `NO_DOWNLOAD_WITHIN_WAIT_TEXT`, `FILE_ADDRESS_OF_WAITING_PAGE_TEXT`).
+- feat(renderer): `act` names the frames an action loaded (`frameUrls[]`, at most 5, http(s) only;
+  `BrowserSessionAnswer::$frameUrls`); the click answer shows them as `Frames loaded: …` in the untrusted marks.
+- fix: an address a result showed in full counts as shown for the known-address rule. ddd-agents stores a tool result
+  as the JSON of its MCP response, where an address is JSON-escaped (`https:\/\/…`) and followed by `\n`: neither the
+  full-address rule nor the named-host rule of 0.10.1 matched, so `saveWebFile` on exactly the address a click answer
+  named as its navigation target, on the host the operator named, still asked the operator. The results are read as
+  the model saw them (`BrowserAgentSessionsService::readShownTextsOfToolResult()`: the text parts and the structured
+  content, beside the stored text). The 0.10.1 protections stay: same host as named (`www.` or not), same port, no
+  host for an address with a backslash, user info or a control character.
+
 ## 0.10.1
 
 Renderer image first (as always): the overlay of a click needs the renderer image of this release; without it the

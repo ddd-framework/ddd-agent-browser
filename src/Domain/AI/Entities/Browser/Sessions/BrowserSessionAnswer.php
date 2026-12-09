@@ -24,6 +24,7 @@ use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserAssetFile;
 use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserAssetFiles;
 use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserClickDownload;
 use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserClickDownloads;
+use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserClickDownloadWait;
 use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserFileChooserOutcome;
 use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserFileChooserOutcomes;
 use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserLogoCandidate;
@@ -158,6 +159,15 @@ class BrowserSessionAnswer extends ValueObject
     /** @var BrowserClickDownloads|null `act` and `navigate`: the downloads the action started, stored or refused */
     public ?BrowserClickDownloads $clickDownloads = null;
 
+    /**
+     * @var BrowserClickDownloadWait|null `act` click with `expectDownload`: how the click waited for its download; null
+     *      without `expectDownload` or from a renderer before 0.10.2
+     */
+    public ?BrowserClickDownloadWait $clickDownloadWait = null;
+
+    /** @var string[] `act`: the addresses of the frames the action loaded (an iframe's waiting page; at most 5, page text) */
+    public array $frameUrls = [];
+
     /** @var BrowserFileChooserOutcomes|null The file choosers a click opened (`fileChoosers[]`; only when it had uploads or opened one) */
     public ?BrowserFileChooserOutcomes $fileChooserOutcomes = null;
 
@@ -291,6 +301,16 @@ class BrowserSessionAnswer extends ValueObject
         }
         $this->sessionLimits = BrowserSessionLimits::fromRendererData($data->limits ?? null);
         $this->clickDownloads = static::readClickDownloads($data);
+        $this->frameUrls = array_slice(array_values(array_filter(static::readStringList($data, 'frameUrls'), static fn (string $frameUrl): bool => preg_match('~^https?://~i', $frameUrl) === 1)), 0, 5);
+        if (isset($data->downloadWait) && is_object($data->downloadWait)) {
+            $browserClickDownloadWait = new BrowserClickDownloadWait();
+            $browserClickDownloadWait->state = static::readString($data->downloadWait, 'state');
+            $browserClickDownloadWait->waitedMs = static::readInteger($data->downloadWait, 'waitedMs');
+            $browserClickDownloadWait->waitingPage = is_bool($data->downloadWait->waitingPage ?? null) ? $data->downloadWait->waitingPage : null;
+            $fileUrl = static::readString($data->downloadWait, 'fileUrl');
+            $browserClickDownloadWait->fileUrl = $fileUrl !== null && preg_match('~^https?://~i', $fileUrl) === 1 ? mb_substr($fileUrl, 0, 2048) : null;
+            $this->clickDownloadWait = $browserClickDownloadWait;
+        }
         $this->fileChooserOutcomes = static::readFileChooserOutcomes($data);
         if (isset($data->overlay) && is_object($data->overlay)) {
             $overlayKind = static::readString($data->overlay, 'kind');

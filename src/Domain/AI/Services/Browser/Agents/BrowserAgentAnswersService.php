@@ -171,6 +171,12 @@ class BrowserAgentAnswersService extends Service
         if ($browserSessionAnswer->title !== null && $browserSessionAnswer->navigated === true) {
             $lines[] = 'Title: ' . ToolResultUntrustedSegments::wrapSingleLine(static::UNTRUSTED_SOURCE, $browserSessionAnswer->title);
         }
+        if ($browserSessionAnswer->frameUrls !== []) {
+            $lines[] = 'Frames loaded: ' . implode(', ', array_map(
+                static fn (string $frameUrl): string => ToolResultUntrustedSegments::wrapSingleLine(static::UNTRUSTED_SOURCE, $frameUrl),
+                $browserSessionAnswer->frameUrls
+            ));
+        }
         $lines[] = $browserSessionAnswer->changed !== null
             ? 'Changed:' . "\n" . $this->wrapPageText($this->expandFileLinks($browserSessionAnswer->changed, $browserSessionAnswer->finalUrl))
             : 'Nothing visible changed.';
@@ -227,10 +233,21 @@ class BrowserAgentAnswersService extends Service
      */
     public const string CLICK_OPENED_OVERLAY_TEXT = 'No download started: the page opened an overlay (%s), likely an ad interstitial. Close it (e.g. browserPressKey Escape, or click its close button) and click again, or save the file with saveWebFile and the link\'s ref.';
 
+    /** @var string A click with `download: true` after which the renderer waited and the page shows a waiting page */
+    public const string NO_DOWNLOAD_YET_WAITING_PAGE_TEXT = 'No download started yet: the page shows a waiting page; the download may start later.';
+
+    /** @var string A click with `download: true` after which the renderer waited and nothing changed (`%d` = seconds) */
+    public const string NO_DOWNLOAD_WITHIN_WAIT_TEXT = 'No download started within %d s of the click.';
+
+    /** @var string The address of the file a waiting page names (`%s` = the address, as page text) */
+    public const string FILE_ADDRESS_OF_WAITING_PAGE_TEXT = 'The file\'s address appears to be %s — save it with saveWebFile.';
+
     /**
      * The line of a click with `download: true` that started no download. When the page only changed the fragment of its
      * address (`#google_vignette`) or a layer appeared over the whole viewport (the renderer's `overlay`), the click
-     * opened an overlay (an ad interstitial) instead of the download: the line says so and names the next move.
+     * opened an overlay (an ad interstitial) instead of the download: the line says so and names the next move. When
+     * the renderer waited for the download (`downloadWait` `none`), the line says that no download started yet — on a
+     * waiting page it may start later — and names the file's address when the page names one.
      */
     public function buildNoClickDownloadText(BrowserSessionAnswer $browserSessionAnswer, ?string $urlBeforeClick): string
     {
@@ -244,7 +261,17 @@ class BrowserAgentAnswersService extends Service
                 . ' now covers the page' . ($browserSessionAnswer->overlayElement !== null ? ' (' . ToolResultUntrustedSegments::wrapSingleLine(static::UNTRUSTED_SOURCE, $browserSessionAnswer->overlayElement) . ')' : '');
         }
         if ($overlayParts === []) {
-            return static::NO_CLICK_DOWNLOAD_TEXT;
+            $browserClickDownloadWait = $browserSessionAnswer->clickDownloadWait;
+            if ($browserClickDownloadWait === null || !$browserClickDownloadWait->startedNoDownload()) {
+                return static::NO_CLICK_DOWNLOAD_TEXT;
+            }
+            $waitText = $browserClickDownloadWait->waitingPage === true
+                ? static::NO_DOWNLOAD_YET_WAITING_PAGE_TEXT
+                : sprintf(static::NO_DOWNLOAD_WITHIN_WAIT_TEXT, (int)round(($browserClickDownloadWait->waitedMs ?? 0) / 1000));
+            if ($browserClickDownloadWait->fileUrl !== null) {
+                $waitText .= ' ' . sprintf(static::FILE_ADDRESS_OF_WAITING_PAGE_TEXT, ToolResultUntrustedSegments::wrapSingleLine(static::UNTRUSTED_SOURCE, $browserClickDownloadWait->fileUrl));
+            }
+            return $waitText;
         }
         return sprintf(static::CLICK_OPENED_OVERLAY_TEXT, implode('; ', $overlayParts));
     }

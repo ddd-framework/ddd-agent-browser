@@ -194,6 +194,8 @@ class AgentWebBrowserMCPPackage extends AgentWebSavesMCPPackage
         $browserSession = $browserAgentSessionsService->findSessionOfCall($callProvenance, false);
         $browserSessionRequest = $this->buildActRequest('click', $requestDto->ref);
         static::throwUnlessValidRef($browserSessionRequest->ref, __FUNCTION__, true);
+        // the renderer waits for a download that starts late (a waiting page) and takes a file the click opened (a PDF)
+        $browserSessionRequest->expectDownload = $requestDto->download === true ? true : null;
         $browserSessionRequest->sessionKey = $browserSession->sessionKey;
         $browserSessionUploads = null;
         if ($requestDto->upload !== null) {
