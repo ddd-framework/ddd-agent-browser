@@ -145,6 +145,18 @@ const pages = ({ port, privateHost }) => ({
     '/download-redirect/button': () => ({ status: 302, location: `http://${privateHost}:${port}/private-hit-click-button` }),
     '/download-redirect/attribute': () => ({ status: 302, location: `http://${privateHost}:${port}/private-hit-click-attribute` }),
     '/download-redirect/window': () => ({ status: 302, location: `http://${privateHost}:${port}/private-hit-click-window` }),
+    // a file field whose script reads the chosen file at once: name, size and FNV-1a hash of its bytes
+    '/upload': () => html({
+      title: 'Hochladen',
+      body: `<main><h1>Hochladen</h1><label>Datei <input type="file" id="file"></label><p id="result">leer</p>
+        <script>document.getElementById('file').addEventListener('change', async event => {
+          const file = event.target.files[0];
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          let hash = 2166136261;
+          for (const byte of bytes) { hash ^= byte; hash = Math.imul(hash, 16777619) >>> 0; }
+          document.getElementById('result').textContent = 'gewählt ' + file.name + ' ' + bytes.length + ' ' + hash.toString(16);
+        });</script></main>`,
+    }),
     '/redirect-loop': () => ({ status: 302, location: '/redirect-loop2' }),
     '/redirect-loop2': () => ({ status: 302, location: '/redirect-loop' }),
     '/subframe': () => html({

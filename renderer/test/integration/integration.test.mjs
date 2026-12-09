@@ -23,6 +23,8 @@ const IMAGE = process.env.RENDER_IMAGE ?? 'ddd-browser-renderer:test';
 const TOKENS = { prod: 'integration-prod-token', dev: 'integration-dev-token' };
 const VERSION = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
 const PNG_SIGNATURE = '89504e470d0a1a0a';
+/** The cap of one upload in the test container: a three-part file fits, a fourth part does not. */
+const UPLOAD_MAX_BYTES = 120_000;
 
 let fixtures;
 let containerId;
@@ -105,7 +107,7 @@ before(async () => {
     '--add-host', 'fixtures.test:host-gateway', '--add-host', 'other.test:host-gateway',
     ...DOWNLOAD_HOSTS.flatMap(host => ['--add-host', `${host}:host-gateway`]),
     '-e', 'RENDER_ROLE=all', '-e', `RENDER_TOKENS_PROD=${TOKENS.prod}`, '-e', `RENDER_TOKENS_DEV=${TOKENS.dev}`,
-    '-e', 'RENDER_MAX_SESSIONS_PROD=2', '-e', 'RENDER_MAX_SESSIONS_DEV=1',
+    '-e', 'RENDER_MAX_SESSIONS_PROD=2', '-e', 'RENDER_MAX_SESSIONS_DEV=1', '-e', `RENDER_UPLOAD_MAX_BYTES=${UPLOAD_MAX_BYTES}`,
     '-e', `RENDER_TEST_FIXTURE_HOSTS=${['fixtures.test', 'other.test', ...DOWNLOAD_HOSTS].join(',')}`, '-e', 'RENDER_HOST_GAP_MS=0', '-e', 'RENDER_CAMOUFOX=0', IMAGE);
   endpoint = `http://${docker('port', containerId, '8080/tcp').split('\n')[0]}`;
   // the IPv4 address (`hosts` may answer the IPv6 one first)
@@ -661,3 +663,70 @@ test('click downloads: a download that redirects into a private address is refus
   assert.ok(blocked.some(url => url.includes('/private-hit-click-button')), `button hop blocked: ${JSON.stringify(events.slice(-12))}`);
 });
 
+// ---- regression guards before the release: a plain navigate, uploads end to end, the web tooling routes once each
+
+test('navigate: a plain navigate answers 200 with OK (no upload involved)', async () => {
+  const { status, json } = await call('/browser/session/navigate', { url: `${site}/` });
+  assert.equal(status, 200, JSON.stringify(json));
+  assert.equal(json.data.reason, 'OK');
+  openSessions.set(json.data.sessionKey, TOKENS.prod);
+  assert.equal(json.data.title, 'Fixture Start');
+});
+
+/** The file in parts of 45,000 bytes (the renderer's part size), as the PHP side sends it. */
+const uploadInParts = async (sessionKey, name, bytes) => {
+  let uploadId = null;
+  let answer = null;
+  for (let offset = 0; offset < bytes.length; offset += 45_000) {
+    const part = bytes.subarray(offset, offset + 45_000);
+    const final = offset + part.length >= bytes.length;
+    answer = await session('upload', uploadId
+      ? { sessionKey, uploadId, offset, content: part.toString('base64'), final }
+      : { sessionKey, name, mimeType: 'application/octet-stream', content: part.toString('base64'), final });
+    if (answer.reason !== 'OK') return answer;
+    uploadId = answer.uploadId;
+  }
+  return answer;
+};
+const fnv1a = bytes => {
+  let hash = 2166136261;
+  for (const byte of bytes) hash = Math.imul(hash ^ byte, 16777619) >>> 0;
+  return hash.toString(16);
+};
+
+test('uploads: a click with uploadIds fills the chooser with exactly the file sent in parts; switched off and over the cap are refused', async () => {
+  const bytes = Buffer.from(Array.from({ length: 100_000 }, (_, index) => (index * 7 + 3) % 256));
+  const opened = await session('navigate', { url: `${site}/upload`, allowFileUploads: true });
+  assert.equal(opened.reason, 'OK');
+  const uploaded = await uploadInParts(opened.sessionKey, 'messwerte.bin', bytes);
+  assert.equal(uploaded.reason, 'OK', JSON.stringify(uploaded));
+  assert.equal(uploaded.complete, true);
+  assert.equal(uploaded.size, bytes.length);
+  const interactive = await session('snapshot', { sessionKey: opened.sessionKey, mode: 'interactive' });
+  const clicked = await session('act', { sessionKey: opened.sessionKey, action: 'click', ref: refOf(interactive.text, 'Datei'), uploadIds: [uploaded.uploadId] });
+  assert.equal(clicked.reason, 'OK', JSON.stringify(clicked));
+  assert.deepEqual(clicked.fileChoosers, [{ state: 'filled', files: [{ name: 'messwerte.bin', size: bytes.length }] }]);
+  let shown = '';
+  for (let attempt = 0; attempt < 20 && !/gewählt/.test(shown); attempt++) {
+    shown = (await session('snapshot', { sessionKey: opened.sessionKey, mode: 'text' })).text;
+    if (!/gewählt/.test(shown)) await sleep(250);
+  }
+  assert.match(shown, new RegExp(`gewählt messwerte\\.bin ${bytes.length} ${fnv1a(bytes)}`), 'the page read exactly the bytes sent');
+
+  // over the cap of one upload (RENDER_UPLOAD_MAX_BYTES): the part that crosses it is refused and the upload dropped
+  const tooLarge = await uploadInParts(opened.sessionKey, 'zu-gross.bin', Buffer.alloc(UPLOAD_MAX_BYTES + 15_000, 1));
+  assert.equal(tooLarge.reason, 'TOO_LARGE', JSON.stringify(tooLarge));
+  const dropped = await session('act', { sessionKey: opened.sessionKey, action: 'click', ref: refOf(interactive.text, 'Datei'), uploadIds: [tooLarge.uploadId] });
+  assert.equal(dropped.reason, 'UPLOAD_UNKNOWN', 'a refused upload cannot be chosen');
+
+  // switched off: the upload and a click naming an upload are refused, a chooser the click opens stays empty
+  const off = await session('navigate', { url: `${site}/upload` });
+  const offUpload = await session('upload', { sessionKey: off.sessionKey, name: 'a.bin', content: Buffer.from('abc').toString('base64') });
+  assert.equal(offUpload.reason, 'UPLOADS_OFF');
+  const offInteractive = await session('snapshot', { sessionKey: off.sessionKey, mode: 'interactive' });
+  const offClick = await session('act', { sessionKey: off.sessionKey, action: 'click', ref: refOf(offInteractive.text, 'Datei'), uploadIds: ['u1'] });
+  assert.equal(offClick.reason, 'UPLOADS_OFF');
+  const plainClick = await session('act', { sessionKey: off.sessionKey, action: 'click', ref: refOf(offInteractive.text, 'Datei') });
+  assert.deepEqual(plainClick.fileChoosers.map(entry => [entry.state, entry.reason]), [['refused', 'UPLOADS_OFF']]);
+  assert.match((await session('snapshot', { sessionKey: off.sessionKey, mode: 'text' })).text, /leer/);
+});
