@@ -257,6 +257,16 @@ a segment with a leading dot and falls back to `<web root>/<domain>` (every file
 subfolders lost). Nothing in an answer, a tool description or the skill names `web/` literally; the answers name the
 real folders.
 
+**Storage facts (`describeStorage`).** Beside ddd-agents ≥ 0.45.0 (port `AgentStorageFactsProvider`, tag
+`ai.agent_storage_facts_provider`) `Agents\Storage\BrowserStorageFactsProviderService` states one place: the web root
+`<web root>/<domain>/` (what lands there, `FETCH_ONLY_WHAT_IS_NEEDED_NOTE`), with `drivePathPrefix` and
+`lifetimeFromDrivePath` set to the web root, so its lifetime, scan and visibility are those the drive's provider states
+for that folder (ddd-clouddrive: a system folder such as `.agent` with its `expiryDays`, a normal folder kept until
+deleted). It registers only while the port exists (namespace gated by `AgentBrowserModule::STORAGE_FACTS_PROVIDER_CLASS`;
+before, neither a service nor loaded) and states nothing without a file sink (`hasFileSink()`). The package names no
+lifetime anywhere: the skill `Agent.Web.Downloads` points at `describeStorage` (only when offered) and every answer
+carries `buildStoredUnderLine()` in its platform note.
+
 **Exact paths in every answer.** The slug of a page folder is made from the whole address path
 (`BrowserFileSinksService::buildPageSlug()`: `/de-de/funktionen` → `pages/de-de-funktionen`), so a path the model builds
 from the address misses. The answers name it: a page answer `Folder:` per page, `Manifest:` once the page is DONE or
@@ -303,6 +313,7 @@ the model beside the result and stays out of `ToolCall::$result`:
 | Guidance | When |
 |---|---|
 | `PATHS_SENTENCE` (where the paths are, how the shell reaches them) | every job |
+| `buildStoredUnderLine()`: `Stored under <folder>: lives …` from ddd-agents' `AgentStorageFactsService::describeStoredUnder()` (the lifetime the drive states for that folder, live) | every job with a folder, beside ddd-agents ≥ 0.45.0; no line beside an older ddd-agents or when no storage place covers the folder |
 | `EXACT_PATHS_SENTENCE`, `FOREIGN_NOTE` (use the paths as named; the pictures belong to the site) | page and site jobs |
 | `FILES_FOREIGN_NOTE` (never run or open the files) | file jobs |
 | `RUNNING_GUIDANCE` (no polling; getWebDownload for progress, stop) | a running job without a background job of this call |
