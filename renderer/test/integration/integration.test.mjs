@@ -730,3 +730,28 @@ test('uploads: a click with uploadIds fills the chooser with exactly the file se
   assert.deepEqual(plainClick.fileChoosers.map(entry => [entry.state, entry.reason]), [['refused', 'UPLOADS_OFF']]);
   assert.match((await session('snapshot', { sessionKey: off.sessionKey, mode: 'text' })).text, /leer/);
 });
+
+test('smoke: every web tooling route answers against the image (pageSnapshot, assets, saveAssets, logo, a click download)', async () => {
+  const opened = await session('navigate', { url: `${site}/tooling`, acceptClickDownloads: true, maxDownloadBytes: 4096 });
+  assert.equal(opened.reason, 'OK');
+  const key = opened.sessionKey;
+  const snapshot = await session('pageSnapshot', { sessionKey: key });
+  assert.equal(snapshot.reason, 'OK', JSON.stringify(snapshot).slice(0, 500));
+  assert.ok(snapshot.files.some(file => file.path === 'index.html'));
+  const listed = await session('assets', { sessionKey: key });
+  assert.equal(listed.reason, 'OK');
+  const photo = listed.assets.find(asset => asset.kind === 'image');
+  assert.ok(photo, JSON.stringify(listed.assets));
+  const saved = await session('saveAssets', { sessionKey: key, ids: [photo.id], form: 'source' });
+  assert.equal(saved.reason, 'OK', JSON.stringify(saved));
+  assert.equal(saved.files.length, 1);
+  const logo = await session('logo', { sessionKey: key });
+  assert.equal(logo.reason, 'OK', JSON.stringify(logo).slice(0, 500));
+  assert.ok(logo.candidates.length >= 1);
+  const interactive = await session('snapshot', { sessionKey: key, mode: 'interactive' });
+  const clicked = await session('act', { sessionKey: key, action: 'click', ref: refOf(interactive.text, 'Preisliste herunterladen') });
+  assert.deepEqual(clicked.downloads.map(entry => entry.state), ['stored'], JSON.stringify(clicked.downloads));
+  const bytes = await takeFiles(key, clicked.downloads[0].captureId, [clicked.downloads[0].fileId]);
+  assert.ok(bytes[clicked.downloads[0].fileId].equals(PRICE_LIST_PDF));
+});
+
