@@ -236,15 +236,15 @@ calls it detached itself (`ToolCall::holdsOnlyPlatformText()`), not for a packag
 with a result, so its texts that say what to do go into the platform note:
 
 - A job that goes on as a background job: the answers take the `AgentBackgroundJob` (`buildPagesAnswer()`,
-  `buildSiteAnswer()`, `buildFilesAnswer()`, `buildProgressAnswer()`) and the result states
-  `BACKGROUND_JOB_SENTENCE` ("It runs on in the background as download dl-N (limit S s); …",
-  `buildRunningLine()`); `buildGuidanceLines($browserDownload, $agentBackgroundJob)` carries ddd-agents' sentence
-  with the download's id (`DETACHED_GUIDANCE`: "… do not wait for it and do not check on it … Never report it as
+  `buildSiteAnswer()`, `buildFilesAnswer()`, `buildProgressAnswer()`) and the result states `BACKGROUND_JOB_SENTENCE`
+  ("It runs on in the background as download dl-N (limit S s); …", `buildRunningLine()`);
+  `buildGuidanceLines($browserDownload, $agentBackgroundJob)` carries ddd-agents' sentence with the download's id
+  (`BrowserDownloadAnswersService::DETACHED_GUIDANCE`: "… do not wait for it and do not check on it … Never report it as
   finished") and `STOP_GUIDANCE`. No answer, note or stop reason of the package names the number of a background job
-  (`#18`): the model would quote it instead of `dl-N` (`findDownloadKeyOfJob()`; the stop reason names the job by its
-  label). The end notification and the activity lines of ddd-agents carry the job's label, which holds `dl-N`. A string passed
-  there (the sentence itself, as callers did before 0.9.2) is never quoted: it counts as a job without id
-  (`RUNNING_SENTENCE`).
+  (`#18`): the model would quote it instead of `dl-N` (`BrowserDownloadAnswersService::findDownloadKeyOfJob()`; the stop
+  reason names the job by its label). The end notification and the activity lines of ddd-agents still show the job as
+  `#12 «label»` (ddd-agents' format); the label holds `dl-N`. A string passed there (the sentence itself, as callers did before 0.9.2) is never quoted: it
+  counts as a job without id (`RUNNING_SENTENCE`).
 - A refused background job: the reason stored on the download stays `REFUSAL_REASON_PREFIX` + ddd-agents' refusal text
   (`buildRefusalReason()`; the admin screens show it whole). The result's `Reason:` and the end report's marked reason
   state the fact `BrowserDownloadBackgroundJobsService::REFUSED_REASON` (`buildFactualReason()`); the refusal text goes
