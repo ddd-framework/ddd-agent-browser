@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.4
 
 Renderer image first (as always): the byte cap of `POST /browser/fetch`, the IPv4-first connect, the repeat under the
 renderer's own User-Agent and the failure cause need the renderer image of this release. PHP caps on its side too, so
