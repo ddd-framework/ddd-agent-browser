@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.5
 
 Renderer image only (PHP unchanged): deploy the renderer image of this release.
 
