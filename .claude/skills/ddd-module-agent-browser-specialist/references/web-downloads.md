@@ -179,7 +179,7 @@ Every file a job streams goes through `BrowserRendererService::fetchToFile()` wi
 |---|---|
 | size announced over the cap (`Content-Length`, a `Content-Range` total) | the renderer's JSON `TOO_LARGE` before a byte of the body is read |
 | no size announced, more bytes than the cap | the renderer delivers the bytes up to the cap and cuts the answer; `fetchToFile()` reads the cut stream at the cap as `TOO_LARGE` |
-| a renderer before 0.10.4 (no cap) | `BrowserFetchStreamWriter` stops writing past the cap (`$isOverCap`): `TOO_LARGE`, never more than the cap on disk |
+| a renderer before 0.10.4 (no cap) | `BrowserFetchStreamWriter` stops writing past the cap (`BrowserFetchStreamWriter::$isOverCap`): `TOO_LARGE`, never more than the cap on disk |
 
 `TOO_LARGE` (`BrowserFetchedFile::REASON_TOO_LARGE`) fails the file at once with `TOO_LARGE (the file is larger than
 the cap per download)` (`BrowserFetchedFile::TOO_LARGE_MESSAGE`, the sentence of a click download over its cap): no
