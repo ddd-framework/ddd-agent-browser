@@ -34,7 +34,7 @@ A route of the other role answers `404`. The roles `session` and `all` also open
 | Port | `PORT` (8080) |
 | `GET /healthz` | `200 {"status":"ok","contractVersion":"0.1.0","chromeVersion":"…","role":"session","features":["pageCapture","pageSnapshot","assetList","clickDownloads","logoCandidates","requestCaps","fileFetch"],"limits":{"assetMaxFileBytes":25000000,"captureStoreBytes":96000000,"maxTypedChars":200,"downloadMaxBytes":52428800,"downloadSessionBytes":150000000},"sessions":{"prod":1},"pod":{"incarnation":"0f1e2d3c4b5a6978"},"caps":{"prod":4},"draining":false,"peerService":null}` once Chrome runs, `503 {"status":"starting",…}` before; no auth. `pod`, `caps`, `draining`, `peerService` only in the session roles; with peers also `"peers":{"seen":2,"reachable":2,"checkedAt":"…","drainingPeers":[],"unreachablePeers":[]}` ("Several session pods" › Peer table) and 200 only once the first peer round has ended (whatever it found). It never asks DNS or a peer itself, a lost peer never changes it, and it stays 200 while draining |
 | Contract version | the `version` of `package.json`, which the release workflow sets to the release tag. Within one major the contract only grows |
-| Features | `features` in `/healthz`: `pageCapture` (the `capture` analysis and the `files` action, role `session` or `all`), `pageSnapshot` (the `pageSnapshot` action), `assetList` (`assets`, `saveAssets`, asset ids in text snapshots), `clickDownloads` (`acceptClickDownloads` of `open`, `downloads[]` of `act` and `navigate`), `logoCandidates` (the `logo` action and the rebuilt logo ranking), `requestCaps` (the per-request caps `maxFileBytes`, `maxBytes`, `maxDownloadBytes` and the session's `limits`), `fileFetch` (`POST /browser/fetch`, every role). A caller offers a tool only when the renderer names its feature |
+| Features | `features` in `/healthz`: `pageCapture` (the `capture` analysis and the `files` action, role `session` or `all`), `pageSnapshot` (the `pageSnapshot` action), `assetList` (`assets`, `saveAssets`, asset ids in text snapshots), `clickDownloads` (`acceptClickDownloads` of `open`, `downloads[]` of `act` and `navigate`), `logoCandidates` (the `logo` action and the rebuilt logo ranking), `requestCaps` (the per-request caps `maxFileBytes`, `maxBytes`, `maxDownloadBytes` and the session's `limits`), `fileFetch` (`POST /browser/fetch`, every role). A caller offers a tool only when the renderer names its feature. A session feature this pod cannot serve is left out and named with its reason in `unavailableFeatures` (`{"clickDownloads": "no downloads directory: …"}`) |
 | Limits | `limits` in `/healthz` (session roles too): the caps of the deployment (`assetMaxFileBytes`, `captureStoreBytes`, `maxTypedChars`, `downloadMaxBytes`, `downloadSessionBytes`, `uploadMaxBytes`, `uploadSessionBytes`, `uploadMaxFilesPerClick`, `maxTabs`, `maxNavigations`, `maxTransferBytes`, `snapshotMaxChars`, `screenshotMaxBytes`, `screenshotFormats`, `filesPacketBytes`; "Environment"). A request may ask for less (never more). Features `fileUploads` and `configurableLimits` name this release |
 | Auth | header `X-Render-Token`. Every `RENDER_TOKENS_<CLASS>` variable defines a caller class (comma-separated tokens): `RENDER_TOKENS_PROD`, `RENDER_TOKENS_DEV`, or named callers such as `RENDER_TOKENS_ACME_PROD` (class `acme-prod`). Unknown or missing token: `401`. Without any token variable auth is off and every caller is `dev` (local runs only) |
 | Limits per class | `RENDER_MAX_PAGES_<CLASS>` parallel screenshots, `RENDER_MAX_SESSIONS_<CLASS>` open sessions, `RENDER_MAX_FETCHES_<CLASS>` parallel transfers of `/browser/fetch`. Defaults 2 / 3 / 4 for a class whose name ends in `prod`, 1 / 1 / 2 otherwise. Full: `429` with `Retry-After` |
@@ -342,11 +342,19 @@ background, declared, icon.
 
 Off by default: the context denies downloads, and the answer of the `act` (or `navigate`) that started one names it:
 `downloads[{tab, state: "refused", reason: "CLICK_DOWNLOADS_OFF", message, url, suggestedFilename}]`. With
-`acceptClickDownloads: true` on `open` (or a `navigate` that opens) a download goes to a temporary file, watched while
-it arrives: over the cap per download (`maxDownloadBytes`, ≤ `RENDER_DOWNLOAD_MAX_BYTES`, 50 MiB) or over what the
-session may still download (`RENDER_DOWNLOAD_SESSION_BYTES`, 150 MB) it is cancelled. Its final URL passes the address
-guard (every hop already did, as every request). Then it is read into the capture store (kind `download`) and the
-temporary file deleted; never opened, never executed. The click waits up to 30 s for it (deadline of `act`: 45 s):
+`acceptClickDownloads: true` on `open` (or a `navigate` that opens) a download goes to a temporary file in the
+renderer's downloads directory (`RENDER_DOWNLOADS_DIR`, else a fresh private directory below the temp directory),
+watched while it arrives (every 200 ms): over the cap per download (`maxDownloadBytes`, ≤ `RENDER_DOWNLOAD_MAX_BYTES`,
+50 MiB) or over what the session may still download (`RENDER_DOWNLOAD_SESSION_BYTES`, 150 MB) it is cancelled. The
+watch finds the file by the path the browser library keeps or, without it, as the file that appeared in the downloads
+directory after the download began (while two downloads of the pod are not yet told apart, the larger counts). It
+fails closed: without either a download is refused (`SIZE_UNWATCHABLE`) before a byte is kept, and a renderer without
+a usable downloads directory leaves `clickDownloads` out of `features` in `/healthz` and names why in
+`unavailableFeatures.clickDownloads`. Every hop of a download passes the address guard as every request does: a
+navigation (a button, a link with `download`) through the tab's guard, a new window's first request is refused at the
+context and loaded again in its guarded tab, so a redirect into a private address never leaves the browser; the final
+URL is checked once more. Then the file is read into the capture store (kind `download`) and the temporary file
+deleted; never opened, never executed. The click waits up to 30 s for it (deadline of `act`: 45 s):
 
 ```json
 "downloads": [{ "tab": "t1", "state": "stored", "captureId": "c7", "fileId": "f1", "name": "preisliste.pdf",
@@ -354,7 +362,7 @@ temporary file deleted; never opened, never executed. The click waits up to 30 s
 ```
 
 Refusal reasons: `CLICK_DOWNLOADS_OFF`, `BLOCKED`, `UNRESOLVABLE`, `TOO_LARGE`, `SESSION_DOWNLOAD_LIMIT`,
-`CAPTURE_STORE_FULL`, `TIMEOUT`, `FAILED`; each with a `message`. `name` and `suggestedFilename` come from the site:
+`CAPTURE_STORE_FULL`, `TIMEOUT`, `FAILED`, `SIZE_UNWATCHABLE`; each with a `message`. `name` and `suggestedFilename` come from the site:
 the caller sanitises the name and takes the type from the bytes.
 
 ### File uploads
@@ -364,7 +372,11 @@ of at most 45,000 bytes (`upload`: inside the 64 KB JSON body), each upload at m
 (10 MiB), all of a session `RENDER_UPLOAD_SESSION_BYTES` (50 MiB). A later `act click` with `uploadIds` (at most
 `RENDER_UPLOAD_MAX_FILES_PER_CLICK`, 5) fills the file chooser the click opens with those files (only the first for a
 single-file field); the page never chooses a file itself. The names of chosen files count as typed text: a request
-that carries one needs the operator's release (a form post answers `CONSENT_REQUIRED` as for typed text). The click's
+that carries one needs the operator's release (a form post answers `CONSENT_REQUIRED` as for typed text). That release
+does not hold the file back: a page script can read a chosen file as soon as it is chosen (through the input's
+file list) and send it without a form, in any request the guard lets through, and the typed-text match of a request
+body does not see raw file bytes. So the operator's consent to an upload covers the target site (the page's host), not
+only one request. The click's
 answer names what happened: `fileChoosers[{state: "filled", files[{name, size}]}]`, `{state: "refused", reason:
 "UPLOADS_OFF"|"NO_FILES"|"CHOOSER_FAILED", message}`, or `{state: "none"}` when the click opened no chooser. Without
 `allowFileUploads` a chooser is refused (`UPLOADS_OFF`) and logged (`fileUploadRefused`), as before.
@@ -399,6 +411,7 @@ other outcome is the usual JSON `{"status":200,"data":{"reason":"BLOCKED"|"UNRES
 | `RENDER_MAX_TYPED_CHARS` | 200 | one text `act type` takes; named in the session's `limits` (`maxTypedChars`) |
 | `RENDER_DOWNLOAD_MAX_BYTES` | 52,428,800 | one click download; `maxDownloadBytes` of `open` may ask for less |
 | `RENDER_DOWNLOAD_SESSION_BYTES` | 150,000,000 | every click download of one session together |
+| `RENDER_DOWNLOADS_DIR` | a fresh private directory below the temp directory | where Chrome writes click downloads (the size watch's fallback looks there); not writable: click downloads are refused (`unavailableFeatures`) |
 | `RENDER_CAPTURE_MAX_SCREENSHOT_HEIGHT` | 200,000 | page height the screenshot parts of a capture cover |
 | `RENDER_FETCH_IDLE_TIMEOUT_MS` | 30,000 | a transfer without progress for this long is cut off |
 | `RENDER_SESSION_IDLE_SECONDS` | 300 | idle close of a session (at least 30); with a waiting release `max(idle, 900)` |

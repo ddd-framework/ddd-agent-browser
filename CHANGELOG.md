@@ -17,6 +17,19 @@ Fixes of the review before the release:
   file at once. Upload names drop every character of Core's `UnsafeNameCharacters` rule (tags, U+2028, U+061C too).
 - fix: a refused click download names the site's file name and address inside the untrusted marks, characters that
   reverse or hide text written visibly (`UnsafeNameCharacters::escapeUnsafeNameCharacters()`).
+- fix(renderer): a window a page opens sends its first request only once its tab is guarded. Before, the new
+  window's first navigation passed only the context route, which sees the first URL of a redirect chain: a link with
+  `target="_blank"` whose address redirected into a private address reached it (a click download among them). The
+  route now refuses a navigation whose page it does not know yet, and the adopted tab loads the URL again under its
+  CDP guard, which checks every hop. Click downloads by a button and by a link with `download`, `saveWebFile`
+  (`/browser/fetch`) and the asset and logo fetches already checked every hop; integration and unit tests pin all of it.
+- fix(renderer): the size cap of a click download no longer depends on a private field of the browser library alone.
+  Chrome writes downloads into the renderer's own directory (`RENDER_DOWNLOADS_DIR`, else a fresh private directory
+  below the temp directory); without the library's path the watch finds the file there. It fails closed: without
+  either a download is refused (`SIZE_UNWATCHABLE`, `BrowserClickDownload::REASON_SIZE_UNWATCHABLE`, answered with the
+  `saveWebFile` note) and `/healthz` leaves `clickDownloads` out of `features`, naming why in `unavailableFeatures`.
+- fix(renderer): `act click` with `uploadIds` filled no file chooser, and every `navigate` failed with HTTP 500
+  (`request is not defined`): the upload step of the click sat in the navigation.
 
 Limits and switches (configurable limits, file uploads, PDF page text, the access rule):
 

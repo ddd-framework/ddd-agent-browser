@@ -8,6 +8,9 @@ Since: v0.9.5
 - fix: a foreign SVG reaches the file sink only as Core's clean copy (`SvgSanitizer`; asset saves in the forms `svg` and `source`, the snapshot's `svg/`, logo files, a page's SVG files); an SVG the sanitiser refuses (entities, no SVG root, over 5 MB) is not stored and the answer names why (`BrowserFileSinksService::sanitizeUntrustedSvg()`). The stored file's hash is the clean copy's. Requires `mgamadeus/ddd` ^3.64.0 (was ^3.40.0). — SKILL.md rule 8; references/web-tooling.md › Fixed rules; README › Install item 6.
 - fix: an upload without the operator's question needs operator messages that name every file AND the page's host (`BrowserOriginRulesService::isHostNamedByOperator()`); a file named for one site is asked for any other. The consent card and the click's answer no longer say the files leave only with the form: the page's scripts can read a chosen file at once. Upload names drop every character of Core's `UnsafeNameCharacters` rule (tags, U+2028, U+061C too). — SKILL.md rule 8; references/web-tooling.md › Uploads into a web form; README › Session rules (Uploads); agent skill `Browser.md` › Files into a page.
 - fix: a refused click download names the site's file name and address inside the untrusted marks, characters that reverse or hide text written visibly (`UnsafeNameCharacters::escapeUnsafeNameCharacters()`). — references/web-tooling.md › Click downloads; SKILL.md rule 8.
+- fix(renderer): a window a page opens sends its first request only once its tab is guarded (the context route refuses a navigation of an unknown page; the adopted tab loads it under the CDP guard, every hop checked); click downloads by button and `download` link, `saveWebFile` and the asset and logo fetches already checked every hop. — renderer/README.md › Click downloads; references/web-tooling.md › Click downloads.
+- fix(renderer): the click download size cap fails closed: the library's path or the renderer's downloads directory (`RENDER_DOWNLOADS_DIR`), else `SIZE_UNWATCHABLE` (`BrowserClickDownload::REASON_SIZE_UNWATCHABLE`) and `unavailableFeatures.clickDownloads` in `/healthz`. — renderer/README.md › Click downloads, Environment, Common contract (Features); references/web-tooling.md › Click downloads; SKILL.md › Symptom.
+- fix(renderer): `act click` with `uploadIds` fills the file chooser again and `navigate` no longer fails with HTTP 500 (`request is not defined`). — renderer/README.md › File uploads (behaviour as documented).
 - **Behaviour change** (feat!): `BrowserAccessService::isInteractiveBrowsingAllowed()` no longer requires an admin account; the right `useBrowser` (`BrowserAccountRights::USE_BROWSER`) decides who browses. A host that relied on the admin-only rule restricts `useBrowser` to admins (`AI.accountRights` or its own rights model), or overrides the method in a same-path subclass. — README › Install (right `useBrowser`, line 37 f.); SKILL.md › Host checklist (account rule).
 - feat(renderer): every limit from the environment (`renderer/lib/settings.mjs`; `/healthz` `limits` and the session's `limits` name the values in force; feature `configurableLimits`). New defaults: `RENDER_SESSION_MAX_TABS` 6 (was 3), `RENDER_SESSION_MAX_NAVIGATIONS` 200 (was 60), `RENDER_SESSION_MAX_TRANSFER_BYTES` 500,000,000 (was 200 MB), `RENDER_SNAPSHOT_MAX_CHARS` 60,000 (was 20,000). Today's value as the default: `RENDER_SNAPSHOT_DEFAULT_CHARS` 6000, `RENDER_SESSION_MAX_REDIRECT_HOPS` 5, `RENDER_SESSION_MAX_QUEUED_ACTIONS` 3, `RENDER_SESSION_MAX_EVENTS` 1000, `RENDER_SESSION_NAVIGATION_GAP_MS` 1000, `RENDER_SESSION_RELEASE_TTL_SECONDS` 900, `RENDER_SESSION_DIALOGS` `dismiss` (or `accept`), `RENDER_SESSION_PERMISSIONS` none (from geolocation, notifications, clipboard-read, clipboard-write), `RENDER_SESSION_VIEWPORT_MAX_WIDTH` 1920 / `_HEIGHT` 2000, `RENDER_SCREENSHOT_MAX_BYTES` 15,000,000, `RENDER_SCREENSHOT_MAX_HEIGHT` 20,000 (also the stateless `maxPageHeight`), `RENDER_SCREENSHOT_FORMATS` `png,jpeg`, `RENDER_PAGE_MAX_TRANSFER_BYTES` 20,000,000, `RENDER_PAGE_VIEWPORT_MAX_WIDTH` 1920 / `_HEIGHT` 8000, `RENDER_PAGE_MAX_DENSITY` 3, `RENDER_SELECT_MAX_VALUES` 20, `RENDER_INSPECT_MAX_PROPERTIES` 40, `RENDER_FILES_MAX_IDS` 5000, `RENDER_FILES_PACKET_BYTES` 8,000,000, `RENDER_SAVE_ASSETS_MAX_IDS` 20, `RENDER_ASSET_EXPORT_MAX_STYLESHEETS` 30, `RENDER_ASSET_EXPORT_MAX_FONT_FILES` 12, `RENDER_ASSET_EXPORT_MAX_BYTES` 60,000,000, `RENDER_LOGO_MAX_ORIGINAL_BYTES` 2,000,000, `RENDER_LOGO_MAX_DECLARED_BYTES` 2,000,000, `RENDER_DOWNLOAD_WAIT_MS` 30,000, `RENDER_ELEMENT_ACTION_TIMEOUT_MS` 10,000, `RENDER_CONSENT_BUDGET_MS` 4000, `RENDER_NETWORK_IDLE_MS` 500, `RENDER_DEADLINE_<ACTION>_MS` (navigate 45,000, analyse 60,000, tabs 45,000, screenshot 40,000, files 60,000, act 45,000, page snapshot 180,000, assets 60,000, save assets 60,000, logo 60,000, upload 30,000), `RENDER_DEADLINE_CAPTURE_MS` 180,000, `RENDER_FALLBACK_EXTRA_MS` 30,000, `RENDER_FETCH_TIMEOUT_MS` 20,000, `RENDER_FETCH_MAX_REDIRECTS` 5. Fixed (no setting): the address guard on every hop, http(s) only, no typing into password, PIN, TAN, IBAN or card fields or payment frames, cookie banners declined, foreign bytes never executed, decoder limits, service workers blocked (their requests would pass neither guard layer), the 64 KB JSON body. — renderer/README.md › "Environment" › "Limits". — renderer/README.md › Environment › Limits; references/web-tooling.md › Limits.
 - feat(renderer): file uploads (feature `fileUploads`): `open` takes `allowFileUploads` (default false); `upload` takes a file in base64 parts of at most 45,000 bytes (`RENDER_UPLOAD_MAX_BYTES` 10,485,760 per file, `RENDER_UPLOAD_SESSION_BYTES` 52,428,800 per session); `act click` with `uploadIds` (at most `RENDER_UPLOAD_MAX_FILES_PER_CLICK`, 5) fills the file chooser the click opens; the names count as typed text, so the form's submission needs the release. The click answers `fileChoosers[]` (filled, refused `UPLOADS_OFF` / `NO_FILES` / `CHOOSER_FAILED`, none). — renderer/README.md › "File uploads". — renderer/README.md › File uploads; README › Renderer contract (`upload` row); references/web-tooling.md › Uploads into a web form.
@@ -72,6 +75,7 @@ Since: v0.9.5
 | `BrowserCaptureSkippedFile::isUnsureLogo()` | src/Domain/AI/Entities/Browser/Captures/BrowserCaptureSkippedFile.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-tooling.md |
 | `BrowserClickDownload` | src/Domain/AI/Entities/Browser/Sessions/Answers/BrowserClickDownload.php | README.md |
 | `BrowserClickDownloads` | src/Domain/AI/Entities/Browser/Sessions/Answers/BrowserClickDownloads.php | README.md |
+| `BrowserClickDownload::REASON_SIZE_UNWATCHABLE` | src/Domain/AI/Entities/Browser/Sessions/Answers/BrowserClickDownload.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-tooling.md |
 | `BrowserClickRequestDto::$download` | src/Presentation/Mcp/Client/Browser/Dtos/BrowserClickRequestDto.php | left out: *RequestDto |
 | `BrowserClickRequestDto::$folder` | src/Presentation/Mcp/Client/Browser/Dtos/BrowserClickRequestDto.php | left out: *RequestDto |
 | `BrowserClickRequestDto::$upload` | src/Presentation/Mcp/Client/Browser/Dtos/BrowserClickRequestDto.php | left out: *RequestDto |
@@ -244,12 +248,29 @@ Since: v0.9.5
 
 ## Open points
 
-- Renderer (owned on its side, not changed here): `takeDownload()` watches the size only when Playwright exposes the
-  temporary path (`_artifact._initializer.absolutePath`, a private field); without it the cap is checked after the
-  download finished (bounded by `RENDER_DOWNLOAD_WAIT_MS`). A test pinning the private field, or refusing when the
-  path is unknown, would make the cap hold on a Playwright update. The guard checks `download.url()`; whether every redirect
-  hop of a download passes the context's route guard was not verified in this pass.
-- renderer/README.md › File uploads still says only "the names of chosen files count as typed text"; it should add
-  that a page script can read a chosen file (renderer side to update).
+Closed after this pass (renderer fixes before the release):
+
+- Click download redirects: verified with integration tests against the image. A button (navigation) and a link
+  with `download` are refused at the private hop by the tab's CDP guard; a link with `target="_blank"` was NOT: the
+  new window's first request passed only the context route (which sees the first URL of a redirect chain) and its
+  hop reached the private address. Fixed: the route refuses a navigation of a page it does not know yet, the adopted
+  tab loads the URL again under its CDP guard (test `click downloads: a download that redirects into a private
+  address is refused on every path`). `saveWebFile` (`/browser/fetch`, `guardedStream`) and the asset and logo fetches
+  (`guardedFetch`) check every hop and connect only to the checked public address (unit tests in
+  `test/capture.test.mjs`).
+- Download size cap: no longer bound to the private field alone. Chrome writes into the renderer's own downloads
+  directory (`downloadsPath`, `RENDER_DOWNLOADS_DIR`); without the field the watch finds the file there (proved
+  against the image with the field disabled). Fails closed: neither → `SIZE_UNWATCHABLE` before a byte is kept, and
+  `/healthz` drops `clickDownloads` with `unavailableFeatures.clickDownloads` (tests in `test/downloads.test.mjs`).
+- renderer/README.md › File uploads now says a page script can read a chosen file as soon as it is chosen, so the
+  consent covers the target site.
+- Found while testing: every `navigate` answered HTTP 500 and `act click` never filled a file chooser (the upload
+  step of the click sat in `navigateTab`); fixed, the full integration suite passes against the image.
+
+Still open:
+
 - A file the drive holds already is matched by the raw hash before a held-file job; a sanitised SVG has another hash,
   so it is fetched again and the drive deduplicates it.
+- With the directory watch (only when the library hides its path), two downloads of one pod that start together are
+  told apart only once each has its own file; until then the larger counts, which can refuse the smaller (never let a
+  file through).
