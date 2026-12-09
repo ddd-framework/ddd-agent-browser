@@ -18,7 +18,13 @@ answer still names a fragment-only change of the address.
   is shown in full (`→ https://www.example.com/files/a.pdf`, WordPress content links are absolute, often `http://`),
   and the rule matched such an address only character by character: `saveWebFile` on the same file without `www.`,
   with the other scheme or percent-decoded asked the operator. Host and path count now
-  (`BrowserOriginRulesService::isUrlOfNamedHostSeenOnSessionPage()`); the named host alone is still not enough.
+  (`BrowserOriginRulesService::isUrlOfNamedHostSeenOnSessionPage()`); the named host alone is still not enough. The
+  port must be the same; ignoring the scheme only spares the operator's question, the fetch and the address guard
+  keep their rules.
+- fix: an address a browser may read as another host than PHP's `parse_url()` has no host for the origin rules
+  (`BrowserOriginRulesService::extractHost()`: a backslash, a control character, user info): the model address
+  `https://evil.example\@example.com/` counted as the start page of a named `example.com`, while Chrome loads
+  `evil.example`. The start page of a named host counts only on the default port.
 - fix: answers name a download only by its id `dl-N`, never by the number of its background job. A model quoted
   "Job #18" to the operator instead of `dl-38` after `saveWebPage parts:["all"]`: the result said "background job
   #18" (`BrowserDownloadAnswersService::BACKGROUND_JOB_SENTENCE` now takes `dl-N`), the platform note carried

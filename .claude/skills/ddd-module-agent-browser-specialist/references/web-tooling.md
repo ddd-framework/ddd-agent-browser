@@ -58,9 +58,13 @@ server.
   An address of a host the operator named that the session's page linked counts as known
   (`BrowserOriginTexts::$sessionPageUrl`, `BrowserOriginRulesService::isUrlOfNamedHostSeenOnSessionPage()`): a result
   showed its path (`→ /files/price.pdf`) or a full address of that host with the same path and query, in any spelling
-  (`www.` or not, `http` or `https`, percent-encoded or not). The session page may since show an ad interstitial
-  (`#google_vignette`): the links its results showed still count. The named host alone is not enough: some result of
-  the session must have shown the address.
+  (`www.` or not, `http` or `https`, percent-encoded or not; the port must be the same, none = 80 = 443). The session
+  page may since show an ad interstitial (`#google_vignette`): the links its results showed still count. The named
+  host alone is not enough: some result of the session must have shown the address. A shown address counts only for
+  its own host (a page cannot make an address of another host known), and an address a browser may read as another
+  host has none (`BrowserOriginRulesService::extractHost()`: a backslash, a control character, user info). The rule
+  is consent, not transport: ignoring the scheme only spares the operator's question; the fetch keeps its http(s)
+  rules and the address guard checks every hop.
 
 ## Click downloads
 

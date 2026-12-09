@@ -92,4 +92,42 @@ class BrowserWebToolingRulesTest extends TestCase
         $hostOnlyNamed->sessionPageUrl = $browserOriginTexts->sessionPageUrl;
         self::assertFalse($browserOriginRulesService->isUrlOfKnownOrigin('https://example.com/wp-content/uploads/2024/05/muster%20vertrag.pdf', $hostOnlyNamed), 'the named host alone is not enough: the session page must have shown the address');
     }
+
+    /**
+     * The looser spelling of a known address never makes an address of another host known: a host that only starts or
+     * ends like the named one, a backslash or user info a browser reads as another host, another port, a trailing dot,
+     * and a page that plants an address of another host in a JSON- or HTML-escaped form.
+     */
+    public function testAnAddressOfAnotherHostNeverCountsAsLinkedBySessionPage(): void
+    {
+        $browserOriginRulesService = new BrowserOriginRulesService();
+        $operatorTexts = ['Open example.com/vorlagen and download the sample PDF'];
+        $sessionPageUrl = 'https://www.example.com/vorlagen/';
+        $resultTexts = [
+            '- link "PDF" [ref=e31] → https://www.example.com/files/a.pdf',
+            '{"href":"https:\\/\\/www.evil-example.com\\/files\\/a.pdf","other":"https:\\/\\/example.com.evil.net\\/files\\/a.pdf"}',
+            '<a href="http://evil.net/files/a.pdf?x=1&amp;y=2">',
+        ];
+        $browserOriginTexts = BrowserOriginTexts::fromTexts($operatorTexts, $resultTexts);
+        $browserOriginTexts->sessionPageUrl = $sessionPageUrl;
+
+        self::assertTrue($browserOriginRulesService->isUrlOfKnownOrigin('http://example.com/files/a.pdf', $browserOriginTexts), 'the named host in another spelling');
+        foreach ([
+            'https://www.evil-example.com/files/a.pdf' => 'a host ending like the named one',
+            'https://example.com.evil.net/files/a.pdf' => 'a host starting like the named one',
+            'https://evil.net/files/a.pdf?x=1&y=2' => 'an escaped address of another host',
+            'https://evil.net\\@example.com/files/a.pdf' => 'a backslash: a browser goes to evil.net',
+            'https://evil.net@example.com/files/a.pdf' => 'user info before the host',
+            'https://example.com:8443/files/a.pdf' => 'another port',
+            'https://example.com./files/a.pdf' => 'a trailing dot is another spelling of the host, asked',
+        ] as $url => $reason) {
+            self::assertFalse($browserOriginRulesService->isUrlOfNamedHostSeenOnSessionPage($url, $browserOriginTexts), $reason);
+        }
+        self::assertNull($browserOriginRulesService->extractHost('https://evil.net\\@example.com/'), 'a browser reads the backslash as a slash');
+
+        $plantedTexts = BrowserOriginTexts::fromTexts(['Look at evil.net and example.com'], []);
+        self::assertFalse($browserOriginRulesService->isUrlOfKnownOrigin('https://evil.net\\@example.com/', $plantedTexts), 'no bare start page of example.com for a browser');
+        self::assertFalse($browserOriginRulesService->isUrlOfKnownOrigin('https://example.com:8443/', $plantedTexts), 'the start page of a named host on another port');
+        self::assertTrue($browserOriginRulesService->isUrlOfKnownOrigin('https://example.com:443/', $plantedTexts), 'the default port');
+    }
 }

@@ -32,7 +32,7 @@ class BrowserOriginRulesService extends Service
                 return true;
             }
         }
-        if ($this->isBareStartPage($url)) {
+        if ($this->isBareStartPage($url) && $this->extractPortForm($url) === '') {
             $host = $this->extractHost($url);
             foreach ($browserOriginTexts->operatorTexts as $operatorText) {
                 if ($host !== null && $this->namesHost($operatorText, $host)) {
@@ -54,13 +54,15 @@ class BrowserOriginRulesService extends Service
      * `→ /files/price.pdf`, `](/files/price.pdf)`) or as a full address of that host (a file link is shown in full:
      * `→ https://www.example.com/files/price.pdf`; WordPress content links are absolute, often `http://`): the session
      * page linked or loaded it. Host and path count, not the spelling: `www.` or not, `http` or `https`, percent-encoded
-     * or not. Only the operator's question falls away; the address guard still checks every hop.
+     * or not; the port must be the same (none, 80 and 443 count as one). The scheme is left out on purpose: this rule
+     * only spares the operator's question (consent), it is no transport rule; the fetch keeps its own http(s) rules and
+     * the address guard still checks every hop.
      */
     public function isUrlOfNamedHostSeenOnSessionPage(string $url, BrowserOriginTexts $browserOriginTexts): bool
     {
         $host = $this->extractHost($url);
         $sessionPageHost = $browserOriginTexts->sessionPageUrl !== null ? $this->extractHost($browserOriginTexts->sessionPageUrl) : null;
-        if ($host === null || $sessionPageHost !== $host) {
+        if ($host === null || $sessionPageHost !== $host || $this->extractPortForm($url) !== $this->extractPortForm($browserOriginTexts->sessionPageUrl ?? '')) {
             return false;
         }
         $isNamedHost = false;
@@ -83,7 +85,7 @@ class BrowserOriginRulesService extends Service
             if (preg_match('/(?<=[\s(])' . preg_quote($pathForm, '/') . '(?=$|[\s"\'<>)\]},;|]|[.,!?:](?:\s|$))/u', $resultText) === 1) {
                 return true;
             }
-            if ($this->showsPathOfHostInFull($resultText, $host, $pathForm)) {
+            if ($this->showsPathOfHostInFull($resultText, $host, $this->extractPortForm($url), $pathForm)) {
                 return true;
             }
         }
@@ -91,10 +93,12 @@ class BrowserOriginRulesService extends Service
     }
 
     /**
-     * Whether a text shows an address of the host (`www.` or not, `http` or `https`) with this path and query; the
-     * comparison reads percent-encoding, a JSON-escaped (`https:\/\/`) or HTML-escaped (`&amp;`) address counts.
+     * Whether a text shows an address of the host (`www.` or not, `http` or `https`) on the same port with this path
+     * and query; the comparison reads percent-encoding, a JSON-escaped (`https:\/\/`) or HTML-escaped (`&amp;`) address
+     * counts. A shown address counts only for its own host: a page can make an address of its host known, never one of
+     * another host.
      */
-    protected function showsPathOfHostInFull(string $text, string $host, string $pathForm): bool
+    protected function showsPathOfHostInFull(string $text, string $host, string $portForm, string $pathForm): bool
     {
         if (preg_match_all('~https?:(?://|\\\\/\\\\/)[^\s"\'<>()\[\]{}|…]+~iu', $text, $urlMatches) < 1) {
             return false;
@@ -102,7 +106,7 @@ class BrowserOriginRulesService extends Service
         $wantedPathForm = rawurldecode($pathForm);
         foreach ($urlMatches[0] as $shownUrl) {
             $shownUrl = html_entity_decode(rtrim(str_replace('\\/', '/', $shownUrl), '.,!?:;'), ENT_QUOTES | ENT_HTML5);
-            if ($this->extractHost($shownUrl) !== $host) {
+            if ($this->extractHost($shownUrl) !== $host || $this->extractPortForm($shownUrl) !== $portForm) {
                 continue;
             }
             $shownPath = (string)parse_url($shownUrl, PHP_URL_PATH);
@@ -146,18 +150,33 @@ class BrowserOriginRulesService extends Service
     }
 
     /**
-     * The host of a URL, lower case, without a leading `www.`; null for a URL without one.
+     * The host of a URL, lower case, without a leading `www.`; null for a URL without one, and for a URL whose host a
+     * browser may read differently: a backslash (`https://evil.example\@example.com/` is `evil.example` to a browser,
+     * `example.com` to `parse_url()`), a control character, or user info before the host.
      * @param string $url
      * @return string|null
      */
     public function extractHost(string $url): ?string
     {
+        if (str_contains($url, '\\') || preg_match('/[\x00-\x1F\x7F]/', $url) === 1) {
+            return null;
+        }
+        if (parse_url($url, PHP_URL_USER) !== null || parse_url($url, PHP_URL_PASS) !== null) {
+            return null;
+        }
         $host = parse_url($url, PHP_URL_HOST);
         if (!is_string($host) || $host === '') {
             return null;
         }
         $host = strtolower($host);
         return str_starts_with($host, 'www.') ? substr($host, 4) : $host;
+    }
+
+    /** The port of a URL as the rules compare it: empty for none, 80 and 443 (the scheme does not count), else the number */
+    protected function extractPortForm(string $url): string
+    {
+        $port = parse_url($url, PHP_URL_PORT);
+        return !is_int($port) || $port === 80 || $port === 443 ? '' : (string)$port;
     }
 
     /**
