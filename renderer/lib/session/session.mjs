@@ -298,7 +298,7 @@ export class BrowserSession {
       { urlPattern: '*', requestStage: 'Request' },
       ...(acceptClickDownloads ? [{ urlPattern: '*', resourceType: 'Document', requestStage: 'Response' }] : []),
     ] });
-    cdp.on('Fetch.requestPaused', event => { void this.onRequestPaused(tab, event); });
+    cdp.on('Fetch.requestPaused', event => { void this.settlePausedRequest(tab, event); });
     page.on('framenavigated', frame => {
       if (frame !== page.mainFrame()) return;
       tab.navigationId++;
@@ -550,6 +550,24 @@ export class BrowserSession {
       return route.abort('blockedbyclient').catch(() => {});
     }
     return route.continue().catch(() => {});
+  }
+
+  /**
+   * Handles one paused request and never leaves it paused, never rejects (an unhandled rejection would end the process
+   * with every session): when the handler throws, a request paused at its request stage is failed (the address guard
+   * fails closed) and a document response paused at its headers goes on (the download's size watch still caps it).
+   */
+  async settlePausedRequest(tab, event) {
+    try {
+      await this.onRequestPaused(tab, event);
+    } catch (error) {
+      const atResponse = event?.responseStatusCode !== undefined || event?.responseErrorReason !== undefined;
+      this.log('warn', 'paused request not handled', { callerClass: this.callerClass, stage: atResponse ? 'response' : 'request', error: String(error?.message ?? error).split('\n')[0] });
+      const settle = atResponse
+        ? tab.cdp.send('Fetch.continueRequest', { requestId: event?.requestId })
+        : tab.cdp.send('Fetch.failRequest', { requestId: event?.requestId, errorReason: 'BlockedByClient' });
+      await Promise.resolve(settle).catch(() => {});
+    }
   }
 
   /** The tab's CDP layer: address guard on every request and hop, redirect limit, submission rule. */

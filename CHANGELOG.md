@@ -18,6 +18,10 @@ Renderer image only (PHP unchanged): deploy the renderer image of this release.
 - feat(renderer): one renderer log line `click download` per click download: `host` (no path, no query),
   `totalBytes`, `receivedBytes`, `outcome` (`STORED`, `TOO_LARGE`, `CANCELLED` with its `reason`, `FAILED`,
   `SIZE_UNWATCHABLE`), `via`, `durationMs` (`clickDownloadLogFields()`).
+- fix(renderer): a paused request whose handler throws is never left paused and never ends the process (an unhandled
+  rejection would take every session of the pod with it): a request at its request stage is then failed (the address
+  guard fails closed), a document response paused at its headers goes on (the size watch of the download still caps
+  it); log line `paused request not handled` with the stage (`settlePausedRequest()`).
 
 ## 0.10.4
 

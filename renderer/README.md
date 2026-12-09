@@ -357,11 +357,17 @@ advance is refused before the body:
 - a download whose total Chrome announces (`Page.downloadProgress` `totalBytes`) over the cap is cancelled at that
   event.
 
+Only document responses (main frame and frames) are paused at the response stage, never a subresource, a media range
+request, a WebSocket or an EventSource; a redirect, a 304, an error status or a response the browser shows goes on
+unchanged. A handler that throws never leaves a request paused: a request stage is failed (the address guard fails
+closed), a response stage goes on (the size watch below still caps the download); the log has `paused request not
+handled` with the stage.
+
 A size known only while the body arrives (chunked, no `Content-Length`) is watched: the file on disk every 20 ms and
 at every progress event of Chrome (its bytes received); over the cap it is cancelled. On disk it can outgrow the cap by
 what arrives between two looks and the cancel, tens of milliseconds of the link's rate: the integration suite measures
 a chunked stream at 50 MB/s against a 5 MiB cap and requires a peak within 2 MiB over it (measured: about 1.2 MB); at
-loopback speed (GB/s) the same cancel let 5 to 13 MB more through. The watch finds the file by the path the browser library keeps or, without it, as the file that appeared in the downloads
+loopback speed (GB/s) the same cancel let 5 to 20 MB more through. The watch finds the file by the path the browser library keeps or, without it, as the file that appeared in the downloads
 directory after the download began (while two downloads of the pod are not yet told apart, the larger counts). It
 fails closed: without either a download is refused (`SIZE_UNWATCHABLE`) before a byte is kept, and a renderer without
 a usable downloads directory leaves `clickDownloads` out of `features` in `/healthz` and names why in

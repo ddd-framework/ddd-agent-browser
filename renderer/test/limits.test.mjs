@@ -119,3 +119,19 @@ test('uploads: parts join at their offset; the chooser of the click gets the byt
   assert.equal(refused.state, 'refused');
   assert.equal(refused.reason, 'NO_FILES');
 });
+
+test('paused requests: a handler that throws never leaves the request paused; the request stage fails closed, a response at its headers goes on', async () => {
+  const logged = [];
+  const session = new BrowserSession({ key: KEY, callerClass: 'PROD', browser: null, options: {}, log: (level, message, fields) => logged.push({ level, message, fields }) });
+  session.onRequestPaused = async () => { throw new Error('broken\nsecond line'); };
+  const sent = [];
+  const tab = { cdp: { send: async (method, params) => { sent.push([method, params]); } } };
+  await session.settlePausedRequest(tab, { requestId: 'r1', request: { url: 'https://example.com/' } });
+  await session.settlePausedRequest(tab, { requestId: 'r2', request: { url: 'https://example.com/a.bin' }, responseStatusCode: 200, responseHeaders: [] });
+  assert.deepEqual(sent, [['Fetch.failRequest', { requestId: 'r1', errorReason: 'BlockedByClient' }], ['Fetch.continueRequest', { requestId: 'r2' }]]);
+  assert.deepEqual(logged.map(entry => [entry.level, entry.message, entry.fields.stage, entry.fields.error]), [['warn', 'paused request not handled', 'request', 'broken'], ['warn', 'paused request not handled', 'response', 'broken']]);
+
+  // a CDP layer that is gone: settled quietly
+  const goneTab = { cdp: { send: async () => { throw new Error('Target closed'); } } };
+  await session.settlePausedRequest(goneTab, { requestId: 'r3', request: { url: 'https://example.com/' } });
+});
