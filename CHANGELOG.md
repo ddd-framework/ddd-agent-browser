@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- feat(logo): a choice the operator makes later is saved with `saveWebFile` and the candidate's address from the list
+  when the browser session has ended (`AgentWebLogoMCPPackage::LATER_CHOICE_GUIDANCE`, `Agent.Web.Downloads`): no new
+  navigation and ranking. A number the operator chose needs no `viewImages` before the answer.
+
 ## 0.10.9
 
 - feat(logo): `browserFindLogo` `saveIfClear: true` (bulk tasks): a clear best candidate

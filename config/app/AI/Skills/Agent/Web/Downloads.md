@@ -54,7 +54,10 @@ depends on them any more, never a contact sheet the owner is still choosing from
 `candidate: N` saves that one. Before you call a picture the logo, look at it with `viewImages` (not after a save by
 `saveIfClear`: that one was clear). `viewImages` shows it
 to you only, never to the operator: to show the operator a picture use `showImages` (or the gallery a tool writes).
-Logo wrong or missing (or a save answered `UNSURE`): list the candidates, never repeat the same save.
+Logo wrong or missing (or a save answered `UNSURE`): list the candidates, never repeat the same save. The operator
+chooses a number later: the session may have ended (it closes after a few idle minutes), so save that candidate with
+`saveWebFile` and its address from the list, without navigating and ranking again; no `viewImages` for a number the
+operator chose. Only a candidate without an address needs the page again.
 
 **Jobs.** Every call is a job. Every save answer starts with `Download dl-N: done.` and names each file with its drive
 reference (`drive/812`) and, for a picture, its size in pixels: use that reference; `getWebDownload` without an id

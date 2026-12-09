@@ -54,10 +54,13 @@ class AgentWebLogoMCPPackage extends AgentWebSavesMCPPackage
     public const string CONTACT_SHEET_FILE_NAME = 'logo-candidates.png';
 
     /** @var string Guidance beside a candidate list */
-    public const string CANDIDATES_GUIDANCE = 'No logo was saved by this call. Look at the contact sheet with viewImages before you name a candidate the logo. When the decision is not clear, ask the operator which number is the logo; then browserFindLogo with that candidate saves it. Never repeat the same save; a wrong or missing logo: list the candidates again or narrow the search with a ref.';
+    public const string CANDIDATES_GUIDANCE = 'No logo was saved by this call. Look at the contact sheet with viewImages before you name a candidate the logo. When the decision is not clear, ask the operator which number is the logo; then browserFindLogo with that candidate saves it. Never repeat the same save; a wrong or missing logo: list the candidates again or narrow the search with a ref. ' . self::LATER_CHOICE_GUIDANCE;
+
+    /** @var string How a choice the operator makes later is saved without a new navigation and ranking */
+    public const string LATER_CHOICE_GUIDANCE = 'The browser session ends after a few idle minutes: when the operator chooses later and this page is no longer open, save the chosen candidate with saveWebFile and its address from this list (no new navigation, no new ranking); only a candidate without an address needs the page again.';
 
     /** @var string Guidance beside a saved candidate */
-    public const string SAVED_GUIDANCE = 'Look at logo.png with viewImages before you tell the operator it is the logo; if it is not, call browserFindLogo without a candidate and pick another one.';
+    public const string SAVED_GUIDANCE = 'When you chose this candidate yourself, look at logo.png with viewImages before you tell the operator it is the logo; if it is not, call browserFindLogo without a candidate and pick another one. A number the operator chose is the logo: no look needed.';
 
     /** @var string Guidance beside a logo saved at once by `saveIfClear` */
     public const string DIRECT_SAVE_GUIDANCE = 'Saved at once because the ranking was clear; no look at the picture is needed. Go on with the next item; name in your summary only the logos you had doubts about.';
