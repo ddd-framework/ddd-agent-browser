@@ -1,91 +1,93 @@
-# Knowledge check 0.10.3
+# Knowledge check 0.10.4
 
-Version: 0.10.3
-Since: v0.10.2
+Version: 0.10.4
+Since: v0.10.3
 
 ## Changelog entries
 
-- fix: `saveWebFile` sends the browser session's page as Referer for an address that page showed or linked (a `ref`, the page's own host, or a session result that showed it in full): a site with hotlink protection answered 403. Decision: PHP passes the page's address without fragment; the renderer sends it as Chrome does under its default policy `strict-origin-when-cross-origin` (full address on the same origin, only the origin to another host, none from https to http; `renderer/lib/referer.mjs`), so a check that lets a real visitor through lets the fetch through and no more of the address leaves than Chrome would let leave. Never cookies. The same rule for the renderer's own fetches: the click-navigated file (the Referer Chrome sent, else the page the click was on), logo pictures, assets, a popup's guarded repeat of its first request; every redirect hop computes the Referer again for its own address (a same-origin file that redirects to another host sends that host only the origin). `BrowserAgentSessionsService::findRefererPageUrlOfShownUrl()`, `BrowserDownloadParameters::$refererPageUrl` / `$refererSourceUrls`. — reference `web-downloads.md` › Referer of a saved file, `renderer/README.md` › Referer of fetched files — references/web-downloads.md › Referer of a saved file; renderer/README.md › Referer of fetched files
-- fix: a click with `download: true` that ended on Google's ad vignette (`#google_vignette`) adds that the page can be opened again without the fragment (`browserNavigate` to the address, as page text; `BrowserAgentAnswersService::GOOGLE_VIGNETTE_TEXT`). Nothing clicks into an ad frame. — references/web-tooling.md › Click downloads (ad vignette, `GOOGLE_VIGNETTE_TEXT`, `GOOGLE_VIGNETTE_FRAGMENT`)
-- fix: no refused or cancelled download is silent. Findings: the renderer's listener sees downloads to another host (direct link, redirect, new window) and reports one the size watch cancelled as `TOO_LARGE` with its address (new integration fixture: a 100 MiB `application/octet-stream` with `Content-Length` on another host, all three paths). A click stayed silent when the file's server answered after the 15 s wait: the click's answer had no download, and the download that began later came with the next action, whose answer PHP dropped unless it was a click. Now the renderer waits on while a main-frame navigation of the click has not answered (up to the `act` deadline less 10 s), the click does not wait for its navigation to commit (a slow file server turned it into `ACTION_TIMEOUT`), and `downloadWait` names `pendingUrl` (not answered) or `failedUrl` with `failure` (`BrowserClickDownloadWait`, `BrowserAgentAnswersService::PENDING_CLICK_NAVIGATION_TEXT`, `FAILED_CLICK_NAVIGATION_TEXT`); `browserNavigate`, `browserPressKey`, `browserType`, `browserSelectOption` and `browserScroll` name every download of their answer (`AgentWebBrowserMCPPackage::appendDownloadsNotSaved()`, `buildRefusedDownloadLine()`, `buildHeldDownloadLine()`). — reference `web-tooling.md` › Click downloads — references/web-tooling.md › Click downloads (`pendingUrl` / `failedUrl`, downloads named by every tool); renderer/README.md › A click that should download
-- fix: a download whose background job ddd-agents refused states the refusal reason as a fact. A synchronous console chat (`app:ai-agent:chat`) has no worker run claim, ddd-agents refuses the detach with `SYNCHRONOUS_DRIVE`, and the answer said "the conversation refused another background job". The stored reason now carries the code (`not moved to the background: [SYNCHRONOUS_DRIVE] …`), the result says "background jobs are not available in this conversation" — one fact per refusal reason (`BrowserDownloadBackgroundJobsService::REFUSAL_FACTS`, `findRefusalCodeOfReason()`); a reason stored before keeps the general fact `REFUSED_REASON`. — reference `web-downloads.md` › Background jobs of ddd-agents — references/web-downloads.md › Background jobs of ddd-agents (refusal row, `REFUSAL_FACTS`)
-- fix: `getWebDownload` `resume` (and the admin resume) of a job with nothing left — its only file failed, or every file is stored or failed — ends it DONE at once with its failures named, instead of a background job answering "running · files 1 of 1, 1 failed" (`BrowserDownloadsService::hasOpenWork()`, `finishJobWithoutOpenWork()`); after a started background job the answer reads the stored row (a worker may have ended it meanwhile). — references/web-downloads.md (tools table `getWebDownload`, Troubleshooting row `resume` without work)
+- fix(renderer): a click on a large file of a public speed-test host ended `FETCH_FAILED` with 0 bytes in about 300 ms. Root cause: the file server cuts the connection (TCP reset right after the request, before any answer) when a client whose TLS handshake is no browser's sends a browser's User-Agent, and also when it sends none; a plain Node fetch passed because it names itself (`node`). Not the address family: Node's connect already tries every address (`autoSelectFamily`). Now a hop whose connection is cut in the http phase before any answer (`ECONNRESET`) is asked once more under the renderer's own name `Mozilla/5.0 (compatible; ddd-agent-browser-renderer/<version>)`, which is also the User-Agent of a fetch that names none (`RENDERER_USER_AGENT`, log field `userAgentRepeated`). For every guarded fetch: the click-navigated file, `/browser/fetch`, logo pictures, assets. — renderer/README.md › File fetch › User-Agent; references/web-downloads.md › Size cap and fetch failures
+- fix(renderer): the guarded connect is explicit about address families: every address of the host is checked (one private address refuses the host, as before), the connect gets all of them IPv4 first (`orderAddressesForConnect()`, `createPublicOnlyLookup()`) with `autoSelectFamily`, so a pod without an IPv6 route reaches a host with A and AAAA records over IPv4 and the next checked address is tried on `ENETUNREACH`, `EHOSTUNREACH`, `ECONNREFUSED` or a connect without answer. — renderer/README.md › File fetch › Addresses and families
+- feat(renderer): `FETCH_FAILED` and `TIMEOUT` name their cause `{phase: dns|connect|tls|http, code, family, address, tried}` in the JSON outcome of `/browser/fetch`, the log line `fetch`, and a refused click download (`cause`, and in `message`: `the renderer could not fetch the file the click opened (connect ENETUNREACH IPv6 [2001:db8::1])`). PHP shows it after the reason (`BrowserFetchFailureCause`, `BrowserFetchedFile::$cause`, `BrowserFetchedFile::describeFailure()`). — renderer/README.md › File fetch › Cause of a failure; references/web-downloads.md › Size cap and fetch failures (`BrowserFetchFailureCause`, `BrowserFetchedFile::describeFailure()`)
+- fix: `/browser/fetch` had no byte cap: a 100 MB file was streamed whole although `maxDownloadBytes` is 50 MiB, and twice (the tool call fetched it inside its window, could not store it before the window ended and handed it to the worker, which starts again at offset 0 because it does not share the tool call's disk; only the drive refused it). Now the request carries `maxBytes` (`fetchToFile()` sends `AI.Browser.downloads.maxDownloadBytes`, new optional parameter `$maxBytes`), capped by the renderer's `RENDER_FETCH_MAX_BYTES` (default 50 MiB, also without `maxBytes`; `/healthz` `limits.fetchMaxBytes`): a size announced over the cap is `TOO_LARGE` before the body is read, a stream without a size is cut at the cap (never as a complete answer; `X-Fetch-Max-Bytes` names the cap), and PHP never writes more than the cap (`BrowserFetchStreamWriter::$isOverCap`); a stream without an announced size that reaches the cap is `TOO_LARGE` even when it ends cleanly (a proxy may close the renderer's cut answer as complete). `TOO_LARGE` fails the file at once with the sentence of a click download over its cap (`TOO_LARGE (the file is larger than the cap per download)`), so there is no second transfer. — references/web-downloads.md › Size cap and fetch failures (cases table, behaviour change); renderer/README.md › File fetch › Byte cap, Environment (`RENDER_FETCH_MAX_BYTES`); config/app/AI/Browser/downloads.php (`maxDownloadBytes`); skill Agent/Web/Downloads.md and the `saveWebFile` tool text
 
 ## New symbols
 
 | Symbol | Declared in | Knowledge |
 |---|---|---|
-| `AgentWebBrowserMCPPackage::HELD_DOWNLOAD_NOT_SAVED_TEXT` | src/Presentation/Mcp/Client/Browser/AgentWebBrowserMCPPackage.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-tooling.md |
-| `AgentWebBrowserMCPPackage::appendDownloadsNotSaved()` | src/Presentation/Mcp/Client/Browser/AgentWebBrowserMCPPackage.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-tooling.md |
-| `AgentWebBrowserMCPPackage::buildHeldDownloadLine()` | src/Presentation/Mcp/Client/Browser/AgentWebBrowserMCPPackage.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-tooling.md |
-| `AgentWebBrowserMCPPackage::buildRefusedDownloadLine()` | src/Presentation/Mcp/Client/Browser/AgentWebBrowserMCPPackage.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-tooling.md |
-| `BrowserAgentAnswersService::FAILED_CLICK_NAVIGATION_TEXT` | src/Domain/AI/Services/Browser/Agents/BrowserAgentAnswersService.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-tooling.md |
-| `BrowserAgentAnswersService::GOOGLE_VIGNETTE_FRAGMENT` | src/Domain/AI/Services/Browser/Agents/BrowserAgentAnswersService.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-tooling.md |
-| `BrowserAgentAnswersService::GOOGLE_VIGNETTE_TEXT` | src/Domain/AI/Services/Browser/Agents/BrowserAgentAnswersService.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-tooling.md |
-| `BrowserAgentAnswersService::PENDING_CLICK_NAVIGATION_TEXT` | src/Domain/AI/Services/Browser/Agents/BrowserAgentAnswersService.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-tooling.md |
-| `BrowserAgentAnswersService::removeFragment()` | src/Domain/AI/Services/Browser/Agents/BrowserAgentAnswersService.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-tooling.md |
-| `BrowserAgentSessionsService::BROWSER_SESSION_TOOL_NAME_PREFIX` | src/Domain/AI/Services/Browser/Agents/BrowserAgentSessionsService.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-downloads.md |
-| `BrowserAgentSessionsService::findRefererPageUrlOfShownUrl()` | src/Domain/AI/Services/Browser/Agents/BrowserAgentSessionsService.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-downloads.md |
-| `BrowserClickDownloadWait::$failedUrl` | src/Domain/AI/Entities/Browser/Sessions/Answers/BrowserClickDownloadWait.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-tooling.md |
-| `BrowserClickDownloadWait::$failure` | src/Domain/AI/Entities/Browser/Sessions/Answers/BrowserClickDownloadWait.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-tooling.md |
-| `BrowserClickDownloadWait::$pendingUrl` | src/Domain/AI/Entities/Browser/Sessions/Answers/BrowserClickDownloadWait.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-tooling.md |
-| `BrowserDownloadBackgroundJobsService::REFUSAL_CODE_PATTERN` | src/Domain/AI/Services/Browser/Agents/BackgroundJobs/BrowserDownloadBackgroundJobsService.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-downloads.md |
-| `BrowserDownloadBackgroundJobsService::REFUSAL_FACTS` | src/Domain/AI/Services/Browser/Agents/BackgroundJobs/BrowserDownloadBackgroundJobsService.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-downloads.md |
-| `BrowserDownloadBackgroundJobsService::findRefusalCodeOfReason()` | src/Domain/AI/Services/Browser/Agents/BackgroundJobs/BrowserDownloadBackgroundJobsService.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-downloads.md |
-| `BrowserDownloadParameters::$refererPageUrl` | src/Domain/AI/Entities/Browser/Downloads/BrowserDownloadParameters.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-downloads.md |
-| `BrowserDownloadParameters::$refererSourceUrls` | src/Domain/AI/Entities/Browser/Downloads/BrowserDownloadParameters.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-downloads.md |
-| `BrowserDownloadParameters::findRefererPageUrlOfSourceUrl()` | src/Domain/AI/Entities/Browser/Downloads/BrowserDownloadParameters.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-downloads.md |
-| `BrowserDownloadsService::finishJobWithoutOpenWork()` | src/Domain/AI/Services/Browser/Downloads/BrowserDownloadsService.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-downloads.md |
-| `BrowserDownloadsService::hasOpenWork()` | src/Domain/AI/Services/Browser/Downloads/BrowserDownloadsService.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-downloads.md |
-| `BrowserOriginRulesService::isUrlShownInOneOfTexts()` | src/Domain/AI/Services/Browser/BrowserOriginRulesService.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-downloads.md |
+| `BrowserFetchFailureCause` | src/Domain/AI/Entities/Browser/Files/BrowserFetchFailureCause.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-downloads.md |
+| `BrowserFetchStreamWriter::$isOverCap` | src/Domain/AI/Entities/Browser/Files/BrowserFetchStreamWriter.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-downloads.md |
+| `BrowserFetchedFile::$cause` | src/Domain/AI/Entities/Browser/Files/BrowserFetchedFile.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-downloads.md |
+| `BrowserFetchedFile::$maxBytes` | src/Domain/AI/Entities/Browser/Files/BrowserFetchedFile.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-downloads.md |
+| `BrowserFetchedFile::REASON_TOO_LARGE` | src/Domain/AI/Entities/Browser/Files/BrowserFetchedFile.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-downloads.md |
+| `BrowserFetchedFile::TOO_LARGE_MESSAGE` | src/Domain/AI/Entities/Browser/Files/BrowserFetchedFile.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-downloads.md |
+| `BrowserFetchedFile::describeFailure()` | src/Domain/AI/Entities/Browser/Files/BrowserFetchedFile.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-downloads.md |
+| `BrowserRendererContract::FETCH_HEADER_MAX_BYTES` | src/Domain/AI/Entities/Browser/Renderer/BrowserRendererContract.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-downloads.md |
 
 ## Knowledge pass (a fresh session, not the one that built the change)
 
-- Status: DONE — `638b596`, `49de3d5`, `9ab0823`, `82a6fbc` since v0.10.2 reviewed adversarially against the code and
-  the standards (`ddd-standards`, `ddd-untrusted-input-specialist`); one renderer fix of this pass (below).
-  `ddd-knowledge-check release --since v0.10.2`: 23 new symbols, 23 named, 0 left out, 0 not named. phpunit 246 tests;
-  renderer `npm test` 126 of 126; image rebuilt with `--no-cache`, integration suite 29 of 29. Persistence
-  untouched (only a new field in the JSON parameters of a download): no MariaDB / PostgreSQL run needed.
-- Skills new or updated, their `description` triggers: `ddd-module-agent-browser-specialist` — references
-  `web-downloads.md` (Referer of a saved file, background-job refusal facts, resume without work, troubleshooting row)
-  and `web-tooling.md` (click downloads: `pendingUrl` / `failedUrl`, the ad vignette, downloads named by every tool).
-  The `description` already names click downloads, `saveWebFile`, `getWebDownload`, stuck download jobs and the
-  renderer image: no change needed.
-- References and READMEs updated: README (renderer contract `downloadWait`), renderer/README.md (Referer of fetched
-  files incl. the per-hop rule of this pass, the longer click-download wait), CHANGELOG.
-- Stale knowledge removed (renamed or removed symbols, contradictions, packages that link here): the old fact "the
-  conversation refused another background job" is gone from code and docs (only the 0.10.x CHANGELOG history keeps
-  it); `REFUSED_REASON` now reads as the general fallback. No other package links the changed sections.
+- Status: DONE — `752b4dd`, `b307cb2`, `091d0a7`, `aaedbd7` since v0.10.3 reviewed adversarially against the code and
+  the standards (`ddd-standards`, `ddd-untrusted-input-specialist`); one PHP fix of this pass (below).
+  `ddd-knowledge-check release --since v0.10.3`: 8 new symbols, 8 named, 0 left out, 0 not named. phpunit 254 tests;
+  renderer `npm test` 131 of 131. No renderer code changed in this pass (no image rebuild needed for it); persistence
+  untouched: no MariaDB / PostgreSQL run needed.
+- Skills new or updated, their `description` triggers: `ddd-module-agent-browser-specialist` — reference
+  `web-downloads.md` (Size cap and fetch failures: cases table incl. the clean end at the cap of this pass, behaviour
+  change, `describeFailure()`); the agent skill `Agent/Web/Downloads.md` (`saveWebFile` "each up to the download cap"
+  instead of "any size"). The `description` already names `saveWebFile`, download jobs and the renderer image: no
+  change needed.
+- References and READMEs updated: renderer/README.md (File fetch: byte cap, addresses and families, User-Agent, cause;
+  Environment `RENDER_FETCH_MAX_BYTES`), config `downloads.php`, CHANGELOG (behaviour change with the two settings a
+  host raises together: `AI.Browser.downloads.maxDownloadBytes` and `RENDER_FETCH_MAX_BYTES`).
+- Stale knowledge removed (renamed or removed symbols, contradictions, packages that link here): "any size" is gone
+  from the tool description, the tool summary, the agent skill and the config comment; no other package links the
+  changed sections. No symbol renamed or removed.
 - Review results:
-  - Referer: cross-host gets the origin only, https→http none, no user info, no fragment, never cookies; only for an
-    address the session showed or linked (a ref, the page's own host, a session result showing it in full). CR/LF
-    cannot reach the header: the renderer builds the value from `new URL()` (the WHATWG parser drops tab, CR and LF);
-    PHP only passes an `http(s)` string in JSON.
-  - `pendingUrl` / `failedUrl` / refused-download addresses: `http(s)` only, cut to 2,048 characters, wrapped with
-    `ToolResultUntrustedSegments::wrapSingleLine()`; `failure` only `[A-Za-z0-9_:.\- ]{1,120}`.
-  - The longer wait stops at the `act` deadline less 10 s (`clickDownloadWaitMs()` with no configured cap);
-    `noWaitAfter` only skips the commit wait of the click, the navigation still runs under the address guard and the
-    settle step; nothing is left in a harmful state.
-  - Refusal codes: `REFUSAL_FACTS` covers all seven `AgentBackgroundJobAdmission::REFUSAL_REASONS` of the installed
-    ddd-agents 0.16.0 (the floor); a test walks the list; an unknown or missing code falls back to `REFUSED_REASON`.
-  - Resume without work: agent path (`getWebDownload resume`) and admin path (`BrowserDownloadsService` resume) both
-    call `finishJobWithoutOpenWork()` before any background job; a page's open files keep the page CAPTURED, so
-    `hasOpenWork()` sees site jobs too; a lost race (job no longer RUNNING) falls through to the old path.
+  - Fallback order: `createPublicOnlyLookup()` resolves all addresses and refuses the host when one is not public
+    (`allowed.length !== addresses.length`), then hands only the checked addresses to the connect
+    (`orderAddressesForConnect()`, IPv4 first); `autoSelectFamily` tries only these, so a fallback never reaches a
+    private or reserved address and the connect uses the pinned addresses (no rebinding window). IP-literal URLs are
+    classified by `classifyUrl()` before the hop as before.
+  - Retry: `askHop()` asks at most twice per hop, only for `FETCH_FAILED` without status code in the http phase with
+    `ECONNRESET` / `EPIPE` (no response byte; a TLS reset is phase `tls` and not repeated), never when the request
+    already carried `RENDERER_USER_AGENT`. Every fetch is a body-less GET. The repeat runs through the same guarded
+    lookup. The User-Agent is the fixed string plus the package.json version, no host data.
+  - Cap: renderer `capStream()` passes a chunk while `held + length <= maxBytes` (a file of exactly the cap is
+    complete, one byte more is over); an announced size uses `>`; offset past the cap is `TOO_LARGE` on both sides.
+    Redirect hops do not count (their bodies are never stored). No `Accept-Encoding` is sent and neither Node's
+    `http` nor PHP's curl (no `CURLOPT_ENCODING`) decodes: the cap counts wire bytes = stored bytes, there is no
+    decompression and so no gzip bomb on either side. `TOO_LARGE` reaches `BrowserDownloadWorkService::streamFile()`
+    as a non-OK, non-transport reason: the temporary file is unlinked and the file row failed.
+  - Cause fields: `BrowserFetchFailureCause::fromRendererData()` keeps a phase from `PHASES`, a code
+    `^[A-Z][A-Z0-9_]{1,39}$`, a family from the two constants, an address only through `FILTER_VALIDATE_IP`, `tried`
+    2..64; anything else is dropped (tested with an instruction-shaped code). The renderer side sanitises the code the
+    same way and takes addresses only from the socket or `net.isIP()`. No site text can reach the description.
+  - Behaviour change: stated in the CHANGELOG with both settings to raise; the tool text changed (surface snapshot).
 - Trigger questions (1–2 per feature, a fresh session picks the right skill):
-  1. "saveWebFile of a PDF the page links answers HTTP 403 although the browser opens it" →
-     `ddd-module-agent-browser-specialist` (saveWebFile, downloads) → references/web-downloads.md › Referer of a saved
-     file (`findRefererPageUrlOfShownUrl()`, renderer image of the release).
-  2. "In a console chat a saveWebSite download stops with 'not moved to the background' and resume says running 1 of
-     1, 1 failed" → `ddd-module-agent-browser-specialist` (download job stuck / STALLED) → references/web-downloads.md
-     › Background jobs of ddd-agents (`REFUSAL_FACTS`, `finishJobWithoutOpenWork()`).
-  3. "browserClick with download: true on a slow download server answers ACTION_TIMEOUT or nothing, and the file shows
-     up with the next action" → `ddd-module-agent-browser-specialist` (click downloads) → references/web-tooling.md ›
-     Click downloads (`pendingUrl`, `PENDING_CLICK_NAVIGATION_TEXT`).
+  1. "saveWebFile of a 120 MB video now fails with TOO_LARGE (the file is larger than the cap per download); how do we
+     allow larger files?" → `ddd-module-agent-browser-specialist` (saveWebFile, downloads) →
+     references/web-downloads.md › Size cap and fetch failures (`AI.Browser.downloads.maxDownloadBytes` together
+     with the renderer's `RENDER_FETCH_MAX_BYTES`).
+  2. "A download job's file shows FETCH_FAILED: connect ENETUNREACH IPv6 [2001:db8::1] — what does that mean and what
+     do we fix?" → `ddd-module-agent-browser-specialist` → references/web-downloads.md › Size cap and fetch failures
+     (`BrowserFetchFailureCause`) and renderer/README.md › File fetch › Addresses and families (renderer image of the
+     release: IPv4 first).
+  3. "A click on a file link answers FETCH_FAILED after 300 ms with 0 bytes, curl from the pod gets the file" →
+     `ddd-module-agent-browser-specialist` (click downloads, renderer image) → renderer/README.md › File fetch ›
+     User-Agent (`userAgentRepeated` in the log).
 
 ## Findings of this pass
 
-1. Fixed (`fix(renderer):` commit `2db5d00`): `guardedFetch` / `guardedStream` sent the Referer computed for the first
-   address on every redirect hop. A same-origin file (full page address as Referer) that redirected to a CDN sent the
-   CDN the full page address, and an https→http redirect hop still carried it — more than Chrome lets leave. Each hop
-   now recomputes it (`headersForHop()` in `renderer/lib/fetch.mjs`); test in `renderer/test/capture.test.mjs`;
-   renderer/README.md, web-downloads.md and the CHANGELOG entry name the rule.
+1. Fixed (`fix:` commit `d44ebbc`): `fetchToFile()` stored a stream without an announced size that reached exactly the
+   cap as complete when the transfer ended cleanly. The renderer's own cut ends without the chunked terminator (curl
+   fails, read as `TOO_LARGE`), but a proxy or gateway between PHP and the renderer may close it as a complete answer,
+   and a truncated file was then stored. Now a stream that reaches the cap without `X-Fetch-Total-Size` is
+   `TOO_LARGE` however it ended (fail-closed; a file of exactly the cap with an announced size stays complete). Tests
+   `testAStreamOfExactlyTheCapWithoutASizeIsTooLargeEvenWhenItEndsCleanly`,
+   `testAFileOfExactlyTheCapWithItsSizeIsComplete` (stub cases `proxied`, `exact`); CHANGELOG and web-downloads.md
+   name it.
+2. Not fixed, pre-existing since before 0.10.3 (renderer, owned separately): a 3xx answer's body is drained with
+   `response.resume()` in `requestOnce()` / `openStream()` while the next hop starts; a redirect with an endless,
+   trickling body keeps that connection reading (and discarding) until the socket's idle timeout. Nothing is stored,
+   the cap is not affected; `response.destroy()` there would end it. Left for a renderer change with an image rebuild.
+3. Note: the JSON `TOO_LARGE` path takes the renderer's `maxBytes` into `BrowserFetchedFile::$maxBytes` without the
+   `min()` the stream path uses (only shown, no decision depends on it).
