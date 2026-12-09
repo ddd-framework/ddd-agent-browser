@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+- fix(downloads): `saveWebPage` and `saveWebSite` no longer hold the tool call for a page capture. Before, the call
+  worked on its job itself for the detach window and a capture started inside it ran to its end (PHP waits up to
+  `BrowserRendererService::CAPTURE_TIMEOUT_SECONDS`, 190 s) before the rest became a background job: one call held a
+  turn up to ~220 s. Now a page or site job by address whose call ddd-agents would move to the background
+  (`BrowserDownloadBackgroundJobsService::mayRunJobOfCallInWorker()`: `decideAdmission(…, detachesRunningCall: true)`,
+  which writes nothing) runs in the worker from the start: the call queues the first worker run at once
+  (`BrowserDownloadMessage::$toolCallWindowEndsAt`) and reads the row every 500 ms
+  (`BrowserDownloadsService::runJobInWorkerWithinWindow()`, `WINDOW_POLL_MILLISECONDS`). Ended in the window: the
+  answer carries the result in the step, no background job, no notification. Still running at the window's end: the
+  call starts the background job (`detachDownloadRunningInWorker()`, the worker run is not queued twice); a job the
+  worker ended between the call's last read and that start is ended at once and stamped reported as the call's result
+  (`endBackgroundJobAnsweredByTheCall()`: `claimEndOfJob()`, the outcome, `stampJobReported(TOOL_RESULT)`); an end the
+  worker claimed first keeps its notification. A worker run inside the window (plus
+  `BrowserDownloadsService::TOOL_CALL_WINDOW_GRACE_SECONDS`, 30 s) starts no background job of its own and hands the
+  mark to its next run; after it a run without a job starts one as before, so a call that died in its window still
+  gets its job reported. A run that cannot be queued stops the job (`NOT_QUEUED_REASON`, resumable) and the failure
+  goes on. Unchanged: a file job (its transfer keeps to the window), a save of the browser session's page (the turn
+  must not move the session while it is captured) and a call ddd-agents refuses (a sub-agent, a synchronous drive, an
+  evaluation, too many jobs) work on the job in the call as before. Uses only ddd-agents APIs present since 0.16.0.
+  A subclass overriding `BrowserDownloadsService::runJob()`, `queueJob()` or `runWorkerSlice()` adds the new optional
+  last parameter `?int $toolCallWindowEndsAt = null`.
+  The run of a call is the protected `AgentWebSavesMCPPackage::runJobOfCall()`, which answers the value object
+  `BrowserDownloadCallRun` (`$browserDownload` as stored after the run, `$agentBackgroundJob` or null).
+
 ## 0.10.6
 
 Renderer image and PHP: deploy the renderer image of this release first, then the PHP.
@@ -371,7 +397,6 @@ Renderer:
 - The capture store holds several captures together (one cap): kinds `page` (capture, snapshot), `save` (saves, logo)
   and `download` (released once delivered). A `files` call for a page capture answers `CAPTURE_GONE` after a newer
   page capture, as before. — README › "Renderer contract" › "Web tooling routes" lists what the PHP side sends.
-
 ## 0.9.5
 
 - fix(renderer): `app:agent-browser:check-renderer` names each failure with its own message. Before, any problem ended

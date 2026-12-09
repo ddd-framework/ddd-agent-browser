@@ -224,7 +224,12 @@ older copy, no PHP manifest) (`BrowserDownload` with its pages and files; tables
 `ddd-module-agent-browser-specialist`, `references/web-downloads.md`.
 
 - A tool call works on its job for the detach window of ddd-agents' background jobs
-  (`AI.backgroundJobs.detachWindowSeconds`, 30 s). Done within it: the answer carries the result.
+  (`AI.backgroundJobs.detachWindowSeconds`, 30 s). Done within it: the answer carries the result. A page or site job
+  by address that ddd-agents would move to the background runs in the worker from the start: the call queues the
+  first worker run (marked with the end of its window, so the run starts no background job of its own) and only waits,
+  so a page capture (up to 190 s) never holds the call beyond the window; at the window's end the call starts the
+  background job. A file job, a save of the browser session's page and a call ddd-agents refuses (a sub-agent, a
+  synchronous drive, an evaluation) work on the job in the call for the window, as before.
 - Work left: the job becomes a background job of the conversation (`AgentBackgroundJob`, kind `browser.download`,
   reference = the id of the download), the answer says so, and the worker goes on in slices
   (`BrowserDownloadMessage` on the transport `agent_browser_downloads`, `max_retries: 0`). ddd-agents notifies the

@@ -35,7 +35,9 @@ use DDD\Presentation\Mcp\Client\Browser\Dtos\WebSiteSaveRequestDto;
  * `AI.Browser.downloads.rootFolder`, `web` by default, and every answer names the real folder), each call one download job:
  * within the detach window (`AI.backgroundJobs.detachWindowSeconds`) the answer carries the result; otherwise the job
  * becomes a background job of the conversation (`browser.download`), the answer names the job and its progress, the
- * worker goes on and ddd-agents notifies the conversation once at the end (also when it stalls). Where ddd-agents
+ * worker goes on and ddd-agents notifies the conversation once at the end (also when it stalls). A page or site job by
+ * address runs in the worker from the start and the call only waits for it in the window
+ * ({@see runJobOfCall()}): a page capture (up to 190 s) never holds the call beyond its window. Where ddd-agents
  * refuses the background job (a sub-agent, a synchronous drive, no stored conversation, too many jobs) the download
  * stays STOPPED and the answer says so (resumable). No robots or policy gate; one file is capped at
  * `AI.Browser.downloads.maxDownloadBytes` (TOO_LARGE, as a click download), otherwise what the drive limits stands as
@@ -89,7 +91,7 @@ class AgentWebDownloadsMCPPackage extends AgentWebSavesMCPPackage
     #[MCPToolReturnsUntrustedContent('files and texts of third-party web pages')]
     #[MCPToolFetchesModelChosenUrl('url', 'urls')]
     #[MCPToolRefreshesState('a download reads the pages as they are now')]
-    #[MCPToolExecutionTimeout(300, 'the detach window of the job (30 s) plus one page capture (PHP waits up to 190 s); the rest runs in the worker')]
+    #[MCPToolExecutionTimeout(300, 'the detach window of the job (30 s): the worker captures the pages; where no background job is admitted (a sub-agent, a synchronous drive) or for the browser session\'s page the call captures itself: the window plus one page capture (PHP waits up to 190 s)')]
     #[MCPToolSummary('Save pages into the own drive (<web root>/<domain>/pages/<slug>/: manifest.json, page.md, HTML, screenshots; pictures under assets/); no url = the browser session\'s page as it is now.')]
     public function saveWebPage(
         WebPageSaveRequestDto $requestDto,
@@ -121,8 +123,9 @@ class AgentWebDownloadsMCPPackage extends AgentWebSavesMCPPackage
             $sessionPageUrl
         );
         $this->markConsentsUsed($browserAgentSessionsService, $callProvenance, $ownerConsentReservations);
-        $browserDownload = $browserDownloadsService->runJob($browserDownload, $this->findDetachWindowSeconds($callProvenance), false);
-        $agentBackgroundJob = $this->detachIntoBackgroundJob($browserDownload, $callProvenance);
+        $browserDownloadCallRun = $this->runJobOfCall($browserDownload, $browserDownloadsService, $callProvenance);
+        $browserDownload = $browserDownloadCallRun->browserDownload;
+        $agentBackgroundJob = $browserDownloadCallRun->agentBackgroundJob;
         return $this->buildDownloadResponse($browserDownload, $browserDownloadAnswersService->buildPagesAnswer($browserDownload, $agentBackgroundJob), $browserDownloadAnswersService, null, $agentBackgroundJob);
     }
 
@@ -142,7 +145,7 @@ class AgentWebDownloadsMCPPackage extends AgentWebSavesMCPPackage
     #[MCPToolReturnsUntrustedContent('files and texts of third-party web pages')]
     #[MCPToolFetchesModelChosenUrl('url')]
     #[MCPToolRefreshesState('a download reads the pages as they are now')]
-    #[MCPToolExecutionTimeout(300, 'the detach window of the job (30 s) plus one page capture (PHP waits up to 190 s); the rest runs in the worker')]
+    #[MCPToolExecutionTimeout(300, 'the detach window of the job (30 s): the worker captures the pages; where no background job is admitted (a sub-agent, a synchronous drive) the call captures itself: the window plus one page capture (PHP waits up to 190 s)')]
     #[MCPToolSummary('Save a whole website (same host, every page once) into the own drive as a background job (default <web root>/<domain>, or a named folder); answers the job id and folder.')]
     public function saveWebSite(
         WebSiteSaveRequestDto $requestDto,
@@ -180,8 +183,9 @@ class AgentWebDownloadsMCPPackage extends AgentWebSavesMCPPackage
             $folderPath
         );
         $this->markConsentsUsed($browserAgentSessionsService, $callProvenance, $ownerConsentReservations);
-        $browserDownload = $browserDownloadsService->runJob($browserDownload, $this->findDetachWindowSeconds($callProvenance), false);
-        $agentBackgroundJob = $this->detachIntoBackgroundJob($browserDownload, $callProvenance);
+        $browserDownloadCallRun = $this->runJobOfCall($browserDownload, $browserDownloadsService, $callProvenance);
+        $browserDownload = $browserDownloadCallRun->browserDownload;
+        $agentBackgroundJob = $browserDownloadCallRun->agentBackgroundJob;
         $browserDownloadSavedPages = $browserDownloadAnswersService->findListedSavedPages($browserDownload);
         return $this->buildDownloadResponse(
             $browserDownload,

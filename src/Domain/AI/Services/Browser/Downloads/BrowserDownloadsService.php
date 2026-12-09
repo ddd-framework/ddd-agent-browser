@@ -83,6 +83,18 @@ class BrowserDownloadsService extends EntitiesService
      */
     public const string SESSION_ENDED_RESUME_REFUSAL = 'Download %1$s cannot be resumed: it saves the page of a browser session that has ended or shows another page now, and only that session holds the page. Save it again: saveWebPage with url %2$s (or browserNavigate to it, then saveWebPage without url).';
 
+    /**
+     * @var int Seconds after the end of a tool call's detach window during which a worker run it queued still starts no
+     *      background job of its own: the call starts it as the window ends ({@see runJobInWorkerWithinWindow()})
+     */
+    public const int TOOL_CALL_WINDOW_GRACE_SECONDS = 30;
+
+    /** @var int The tool call reads its job this often while it waits in the detach window */
+    public const int WINDOW_POLL_MILLISECONDS = 500;
+
+    /** @var string The reason of a job whose first worker run could not be queued by the tool call */
+    public const string NOT_QUEUED_REASON = 'its worker run could not be queued; resume continues it';
+
     /** @var string The reason of the admin's stop */
     public const string STOPPED_BY_ADMINISTRATOR_REASON = 'stopped by an administrator';
 
@@ -244,8 +256,11 @@ class BrowserDownloadsService extends EntitiesService
      * Works on the job for at most `$seconds` (a tool call's detach window or a worker slice); when work is left and
      * `$queueRest` is set, queues the next worker run. A job that ends in a worker run ends its background job
      * ({@see endBackgroundJob()}: the conversation is notified once, by ddd-agents).
+     *
+     * @param int|null $toolCallWindowEndsAt the end of the detach window of the tool call that waits for this run
+     *        ({@see BrowserDownloadMessage::$toolCallWindowEndsAt}); handed on to the next run while it holds
      */
-    public function runJob(BrowserDownload $browserDownload, int $seconds, bool $queueRest = true, bool $isWorkerRun = false): BrowserDownload
+    public function runJob(BrowserDownload $browserDownload, int $seconds, bool $queueRest = true, bool $isWorkerRun = false, ?int $toolCallWindowEndsAt = null): BrowserDownload
     {
         if (!$browserDownload->isRunning()) {
             return $browserDownload;
@@ -261,7 +276,12 @@ class BrowserDownloadsService extends EntitiesService
             return $browserDownload;
         }
         if ($queueRest && $browserDownload->isRunning()) {
-            $this->queueJob($browserDownload, $browserDownloadSliceResult->waitSeconds);
+            $this->queueJob(
+                $browserDownload,
+                $browserDownloadSliceResult->waitSeconds,
+                0,
+                $this->isWithinToolCallWindow($toolCallWindowEndsAt) ? $toolCallWindowEndsAt : null
+            );
         }
         return $browserDownload;
     }
@@ -269,11 +289,60 @@ class BrowserDownloadsService extends EntitiesService
     /**
      * Queues the next worker run of the job (after `$waitSeconds`); `$failedSliceCount` counts the worker runs before
      * it that failed in a row (0 after a run that worked)
+     *
+     * @param int|null $toolCallWindowEndsAt the end of the detach window of the tool call that waits for the run
+     *        ({@see BrowserDownloadMessage::$toolCallWindowEndsAt})
      */
-    public function queueJob(BrowserDownload $browserDownload, int $waitSeconds = 0, int $failedSliceCount = 0): void
+    public function queueJob(BrowserDownload $browserDownload, int $waitSeconds = 0, int $failedSliceCount = 0, ?int $toolCallWindowEndsAt = null): void
     {
-        $browserDownloadMessage = new BrowserDownloadMessage((int)$browserDownload->id, $failedSliceCount);
+        $browserDownloadMessage = new BrowserDownloadMessage((int)$browserDownload->id, $failedSliceCount, $toolCallWindowEndsAt);
         $browserDownloadMessage->dispatch($waitSeconds > 0 ? [new DelayStamp($waitSeconds * 1000)] : []);
+    }
+
+    /**
+     * A tool call's run of the job in the worker: the first worker run is queued at once (marked with the end of the
+     * window, so it starts no background job of its own) and the call reads the job every
+     * {@see WINDOW_POLL_MILLISECONDS} until it ended or `$seconds` passed. Answers the job as stored: ended (the call
+     * answers its result in the step) or still RUNNING (the call starts its background job,
+     * {@see BrowserDownloadBackgroundJobsService::detachDownloadRunningInWorker()}). The call itself never waits for a
+     * renderer answer, so it returns within the window whatever a page capture takes (up to
+     * {@see BrowserRendererService::CAPTURE_TIMEOUT_SECONDS}). A run that cannot be queued stops the job
+     * ({@see NOT_QUEUED_REASON}, resumable) and the failure goes on.
+     *
+     * @throws Throwable the worker run could not be queued
+     */
+    public function runJobInWorkerWithinWindow(BrowserDownload $browserDownload, int $seconds): BrowserDownload
+    {
+        if (!$browserDownload->isRunning()) {
+            return $browserDownload;
+        }
+        $windowEndsAt = $this->currentTime() + max(1, $seconds);
+        try {
+            $this->queueJob($browserDownload, 0, 0, (int)ceil($windowEndsAt));
+        } catch (Throwable $queueFailure) {
+            $this->stopJob($browserDownload, static::NOT_QUEUED_REASON);
+            throw $queueFailure;
+        }
+        while (true) {
+            $storedDownload = $this->findWithoutRights((int)$browserDownload->id);
+            if ($storedDownload === null) {
+                return $browserDownload;
+            }
+            $browserDownload = $storedDownload;
+            if (!$browserDownload->isRunning() || $this->currentTime() >= $windowEndsAt) {
+                return $browserDownload;
+            }
+            $this->pauseMilliseconds((int)min(static::WINDOW_POLL_MILLISECONDS, max(1, ($windowEndsAt - $this->currentTime()) * 1000)));
+        }
+    }
+
+    /**
+     * Whether a worker run marked with `$toolCallWindowEndsAt` still belongs to the tool call that waits for it: before
+     * the end of the window plus {@see TOOL_CALL_WINDOW_GRACE_SECONDS}
+     */
+    public function isWithinToolCallWindow(?int $toolCallWindowEndsAt): bool
+    {
+        return $toolCallWindowEndsAt !== null && $this->currentTime() < $toolCallWindowEndsAt + static::TOOL_CALL_WINDOW_GRACE_SECONDS;
     }
 
     /**
@@ -286,9 +355,15 @@ class BrowserDownloadsService extends EntitiesService
      * background jobs of ddd-agents gets one here; a job whose background job was stopped is stopped). A slice that
      * throws goes to {@see handleFailedSlice()} (queued again, or FAILED after the last try).
      *
+     * A run queued by a tool call that still waits in its detach window ({@see isWithinToolCallWindow()}) leaves the
+     * background job to that call: the call answers a job that ends in the window in its step (no notification), or
+     * starts the background job when the window ends; a run after the window (and its grace) makes sure as above, so a
+     * call that died in the window still gets its job reported.
+     *
      * @param int $failedSliceCount the worker runs before this one that failed in a row
+     * @param int|null $toolCallWindowEndsAt the end of the detach window of the tool call that queued the run
      */
-    public function runWorkerSlice(BrowserDownload $browserDownload, int $sliceSeconds, int $failedSliceCount): BrowserDownload
+    public function runWorkerSlice(BrowserDownload $browserDownload, int $sliceSeconds, int $failedSliceCount, ?int $toolCallWindowEndsAt = null): BrowserDownload
     {
         $operatorAccount = $this->findOperatorAccount($browserDownload);
         if (!$operatorAccount instanceof Account) {
@@ -299,13 +374,13 @@ class BrowserDownloadsService extends EntitiesService
             }
             return $browserDownload;
         }
-        if (!$this->ensureBackgroundJob($browserDownload)) {
+        if (!$this->isWithinToolCallWindow($toolCallWindowEndsAt) && !$this->ensureBackgroundJob($browserDownload)) {
             return $this->findWithoutRights((int)$browserDownload->id) ?? $browserDownload;
         }
         $this->actAsOperator($operatorAccount);
         DDDService::instance()->deactivateEntityRightsRestrictions();
         try {
-            return $this->runJob($browserDownload, $sliceSeconds, queueRest: true, isWorkerRun: true);
+            return $this->runJob($browserDownload, $sliceSeconds, queueRest: true, isWorkerRun: true, toolCallWindowEndsAt: $toolCallWindowEndsAt);
         } catch (Throwable $throwable) {
             DDDService::instance()->getLogger()->warning("Download job {$browserDownload->id} (failed run {$failedSliceCount}): " . (new ReflectionClass($throwable))->getShortName() . ': ' . mb_substr($throwable->getMessage(), 0, 500));
             // the row as stored: the failed run may have left the object half changed
@@ -785,6 +860,17 @@ class BrowserDownloadsService extends EntitiesService
     }
 
     /** Beside ddd-agents (its background jobs): the agent part of this module is registered */
+    /** The clock of the detach window (seconds, as `microtime(true)`) */
+    protected function currentTime(): float
+    {
+        return microtime(true);
+    }
+
+    protected function pauseMilliseconds(int $milliseconds): void
+    {
+        usleep(max(1, $milliseconds) * 1000);
+    }
+
     protected function hasBackgroundJobs(): bool
     {
         return class_exists(AgentBrowserModule::AGENTS_PACKAGE_CLASS);

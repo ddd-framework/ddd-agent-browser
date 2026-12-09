@@ -16,7 +16,7 @@ class BrowserDownloadsServiceWithoutWorker extends BrowserDownloadsService
     /** @var int[] The ids of the downloads whose worker run was queued */
     public array $queuedDownloadIds = [];
 
-    public function queueJob(BrowserDownload $browserDownload, int $waitSeconds = 0, int $failedSliceCount = 0): void
+    public function queueJob(BrowserDownload $browserDownload, int $waitSeconds = 0, int $failedSliceCount = 0, ?int $toolCallWindowEndsAt = null): void
     {
         $this->queuedDownloadIds[] = (int)$browserDownload->id;
     }

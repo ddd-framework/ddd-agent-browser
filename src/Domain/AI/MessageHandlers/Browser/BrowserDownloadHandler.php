@@ -38,7 +38,7 @@ class BrowserDownloadHandler extends AppMessageHandler
             return;
         }
         $this->getLogger()->info("Download job {$message->browserDownloadId}: one slice of {$sliceSeconds} s");
-        $browserDownloadsService->runWorkerSlice($browserDownload, $sliceSeconds, $message->failedSliceCount);
+        $browserDownloadsService->runWorkerSlice($browserDownload, $sliceSeconds, $message->failedSliceCount, $message->toolCallWindowEndsAt);
     }
 
     protected function getBrowserDownloadsService(): BrowserDownloadsService

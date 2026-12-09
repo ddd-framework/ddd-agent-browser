@@ -10,6 +10,7 @@ use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadSavedPages;
 use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSession;
 use DDD\Domain\AI\Entities\Conversations\Agent\AgentToolCallProvenance;
 use DDD\Domain\AI\Entities\Conversations\Agent\Decisions\OwnerConsent\OwnerConsentReservations;
+use DDD\Domain\AI\Entities\Browser\Agents\Downloads\BrowserDownloadCallRun;
 use DDD\Domain\AI\Entities\Conversations\BackgroundJobs\AgentBackgroundJob;
 use DDD\Domain\AI\Entities\MCPPackages\MCPPackage;
 use DDD\Domain\AI\Services\Browser\Agents\BackgroundJobs\BrowserDownloadBackgroundJobsService;
@@ -175,6 +176,37 @@ abstract class AgentWebSavesMCPPackage extends MCPPackage
             }
         }
         return mb_substr($folderPath, 0, 1024);
+    }
+
+    /**
+     * The run of a page or site job for its call. A job by address that ddd-agents would move to the background
+     * ({@see BrowserDownloadBackgroundJobsService::mayRunJobOfCallInWorker()}) runs in the worker from the start; the call
+     * waits for it in the detach window only ({@see BrowserDownloadsService::runJobInWorkerWithinWindow()}): ended in
+     * it, the answer carries the result; still running, the call starts its background job
+     * ({@see BrowserDownloadBackgroundJobsService::detachDownloadRunningInWorker()}). Every other job is worked on by the
+     * call itself for the window and then detached, as before ({@see detachIntoBackgroundJob()}).
+     *
+     * @return BrowserDownloadCallRun the job as stored after the run, and the background job it went on as (null: ended,
+     *   or not moved)
+     */
+    protected function runJobOfCall(BrowserDownload $browserDownload, BrowserDownloadsService $browserDownloadsService, AgentToolCallProvenance $callProvenance): BrowserDownloadCallRun
+    {
+        $windowSeconds = $this->findDetachWindowSeconds($callProvenance);
+        $browserDownloadBackgroundJobsService = $this->getBrowserDownloadBackgroundJobsService();
+        if (!$browserDownloadBackgroundJobsService->mayRunJobOfCallInWorker($browserDownload, $callProvenance)) {
+            $browserDownload = $browserDownloadsService->runJob($browserDownload, $windowSeconds, false);
+            return BrowserDownloadCallRun::of($browserDownload, $this->detachIntoBackgroundJob($browserDownload, $callProvenance));
+        }
+        $browserDownload = $browserDownloadsService->runJobInWorkerWithinWindow($browserDownload, $windowSeconds);
+        if (!$browserDownload->isRunning()) {
+            return BrowserDownloadCallRun::of($browserDownload, null);
+        }
+        $agentBackgroundJob = $browserDownloadBackgroundJobsService->detachDownloadRunningInWorker($browserDownload, $callProvenance);
+        if ($agentBackgroundJob === null) {
+            // refused (STOPPED with its reason) or ended right before the start: the answer reads the row as stored
+            $browserDownload = $browserDownloadsService->findWithoutRights((int)$browserDownload->id) ?? $browserDownload;
+        }
+        return BrowserDownloadCallRun::of($browserDownload, $agentBackgroundJob);
     }
 
     /**

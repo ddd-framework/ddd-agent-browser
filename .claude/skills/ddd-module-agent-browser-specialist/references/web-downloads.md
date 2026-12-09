@@ -71,7 +71,13 @@ Short names are relative to `DDD\Domain\AI\{Entities,Services,Repo}\Browser\…`
 - A tool call runs its job for the detach window (`AI.backgroundJobs.detachWindowSeconds`, 30 s): done within it, the
   answer carries the result; otherwise the job becomes a background job of the conversation, the answer names it by
   the download's id only ("Still running in the background as download dl-N", never the job's number `#N`, which a
-  model then quotes to the operator) and the worker goes on; the model is told not to poll.
+  model then quotes to the operator) and the worker goes on; the model is told not to poll. A page or site job by
+  address that ddd-agents would admit (`BrowserDownloadBackgroundJobsService::mayRunJobOfCallInWorker()`) runs in the
+  worker from the start: the call queues the first run with `BrowserDownloadMessage::$toolCallWindowEndsAt` and reads
+  the row every 500 ms (`BrowserDownloadsService::runJobInWorkerWithinWindow()`), so a page capture (up to 190 s) never
+  holds it beyond the window. A file job, the session save tools (held files), a save of the browser session's page
+  (the turn must not move the session while it is captured) and a refused call (sub-agent, synchronous drive,
+  evaluation) work on the job in the call, as before.
 - The state of a job (`state`, `reason`, `finishedAt`) changes only by conditional UPDATEs (`changeJobState()`: `WHERE
   id AND state IN (…)`); `saveJob()` of a stored row writes every other column (`BrowserDownloadsService::WORK_COLUMNS`)
   and the reason only while the row is RUNNING. A slice that still holds RUNNING in memory never writes over a stop, a
@@ -113,6 +119,9 @@ the lifecycle towards the conversation and the one end notification are ddd-agen
 
 | Moment | Code | ddd-agents |
 |---|---|---|
+| a page or site call by address, admitted | `mayRunJobOfCallInWorker()`, then `BrowserDownloadsService::runJobInWorkerWithinWindow()` (first run queued with the window's end) | `decideAdmission(…, 'browser.download', detachesRunningCall: true)`, writes nothing |
+| that window ends, the job still runs | `detachDownloadRunningInWorker()` (no second `queueJob()`) | `startJob()`; ended meanwhile: `claimEndOfJob()`, outcome, `stampJobReported(TOOL_RESULT)`: answered in the step, no notification |
+| a worker run inside the window (+ `TOOL_CALL_WINDOW_GRACE_SECONDS`, 30 s) | `runWorkerSlice(…, $toolCallWindowEndsAt)` skips `ensureBackgroundJob()` and hands the mark to its next run | – (after the grace a run without a job starts one: a call that died in its window still gets reported) |
 | work left after the tool's window | `BrowserDownloadBackgroundJobsService::detachDownloadIntoBackgroundJob()` | `decideAdmission(…, 'browser.download', detachesRunningCall: true)`, `startJob()`, then `queueJob()` |
 | refused (a sub-agent, a synchronous drive, no stored conversation, too many jobs) | the download STOPPED, reason `not moved to the background: [<REFUSAL_REASON>] …`; the result states the fact of that reason (`REFUSAL_FACTS`) | no job, no worker run |
 | the turn stopped inside the window | the download STOPPED, `AgentRunClaimLostException` goes on | – |

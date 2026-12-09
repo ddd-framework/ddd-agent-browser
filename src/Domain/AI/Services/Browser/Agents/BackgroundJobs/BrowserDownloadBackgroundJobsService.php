@@ -30,6 +30,8 @@ use DDD\Infrastructure\Services\Service;
  *
  * | Moment | Here | ddd-agents |
  * |---|---|---|
+ * | a page or site call: its job runs in the worker from the start | {@see mayRunJobOfCallInWorker()}, {@see BrowserDownloadsService::runJobInWorkerWithinWindow()} | `decideAdmission(…, detachesRunningCall: true)` asked first; refused: the call works on the job itself as below |
+ * | that window ends, the job still runs | {@see detachDownloadRunningInWorker()} | `startJob()`; a job that ended meanwhile: ended and stamped `TOOL_RESULT` (answered in the step, no notification) |
  * | the tool's detach window ends, work is left | {@see detachDownloadIntoBackgroundJob()} | `decideAdmission(…, detachesRunningCall: true)`, `startJob()`; refused: the download stays STOPPED |
  * | `getWebDownload resume` | {@see startBackgroundJobOfResumedDownload()} | `startJob()` |
  * | the admin's resume, a job started before the move | {@see startBackgroundJobOfConversation()} | `startJobOfConversation()` |
@@ -96,6 +98,78 @@ class BrowserDownloadBackgroundJobsService extends Service
             return null;
         }
         return $this->startBackgroundJobOfToolCall($browserDownload, $agentToolCallProvenance);
+    }
+
+    /**
+     * Whether the job of a tool call runs in the worker from the start, while the call only waits in its detach window
+     * ({@see BrowserDownloadsService::runJobInWorkerWithinWindow()}): a page or site job by address whose call ddd-agents
+     * would admit to the background (`decideAdmission(…, detachesRunningCall: true)`, which writes nothing). So the call
+     * never waits for a page capture (up to {@see \DDD\Domain\AI\Services\Browser\BrowserRendererService::CAPTURE_TIMEOUT_SECONDS})
+     * beyond its window. Every other call works on its job itself for the window, as before: a file job (its transfer
+     * keeps to the window), a save of the browser session's page (it holds the conversation's session, which the turn
+     * must not move while it is captured), and a call ddd-agents refuses (a sub-agent, a synchronous drive or an
+     * evaluation, no stored conversation, too many jobs), whose job then stays STOPPED as before.
+     */
+    public function mayRunJobOfCallInWorker(BrowserDownload $browserDownload, AgentToolCallProvenance $agentToolCallProvenance): bool
+    {
+        if (!in_array($browserDownload->kind, [BrowserDownload::KIND_PAGE, BrowserDownload::KIND_SITE], true)
+            || $browserDownload->via !== BrowserDownload::VIA_URL
+            || $browserDownload->conversationId === null
+        ) {
+            return false;
+        }
+        return $this->getAgentBackgroundJobsService()->decideAdmission($agentToolCallProvenance, BrowserDownloadBackgroundJobProviderService::KIND, true)->isAdmitted;
+    }
+
+    /**
+     * The detach window of a call whose job runs in the worker ended ({@see mayRunJobOfCallInWorker()}) and the job
+     * still ran: the download becomes a background job of the conversation now. The worker run is not queued again (it
+     * runs already; its next runs find this job). Refused (the admission changed within the window): the download is
+     * STOPPED with the refusal as its reason, as {@see detachDownloadIntoBackgroundJob()}; the worker run sees the stop
+     * and queues no further run. When the worker ended the download between the call's last read and this start, its
+     * end found no background job to end: the job is ended here at once and stamped reported as the call's result
+     * ({@see endBackgroundJobAnsweredByTheCall()}), null is answered and the call answers the result in its step.
+     *
+     * @return AgentBackgroundJob|null the running background job; null: refused, or the download ended (re-read it)
+     * @throws AgentRunClaimLostException the turn was stopped meanwhile: the download is stopped, the exception goes on
+     */
+    public function detachDownloadRunningInWorker(BrowserDownload $browserDownload, AgentToolCallProvenance $agentToolCallProvenance): ?AgentBackgroundJob
+    {
+        $agentBackgroundJobAdmission = $this->getAgentBackgroundJobsService()->decideAdmission($agentToolCallProvenance, BrowserDownloadBackgroundJobProviderService::KIND, true);
+        if (!$agentBackgroundJobAdmission->isAdmitted) {
+            $this->getBrowserDownloadsService()->stopJob($browserDownload, static::buildRefusalReason(
+                (string)($agentBackgroundJobAdmission->refusalText ?? $agentBackgroundJobAdmission->refusalReason),
+                $agentBackgroundJobAdmission->refusalReason
+            ));
+            return null;
+        }
+        $agentBackgroundJob = $this->startBackgroundJobOfToolCall($browserDownload, $agentToolCallProvenance, false);
+        if ($agentBackgroundJob === null) {
+            return null;
+        }
+        $storedDownload = $this->getBrowserDownloadsService()->findWithoutRights((int)$browserDownload->id);
+        if ($storedDownload !== null && !$storedDownload->isRunning() && $this->endBackgroundJobAnsweredByTheCall($agentBackgroundJob, $storedDownload)) {
+            return null;
+        }
+        return $agentBackgroundJob;
+    }
+
+    /**
+     * Ends a background job whose download ended before the starting call answered: the end claimed where the job still
+     * runs (with the final counts as its live note), the outcome stored for the views, the job stamped reported as the
+     * call's result (`TOOL_RESULT`), so no notification follows. Answers false when the worker's end or a check claimed
+     * the end first (its notification follows; the call answers the background job).
+     */
+    public function endBackgroundJobAnsweredByTheCall(AgentBackgroundJob $agentBackgroundJob, BrowserDownload $browserDownload): bool
+    {
+        $agentBackgroundJobsService = $this->getAgentBackgroundJobsService();
+        $agentBackgroundJob->liveNote = BrowserDownloadBackgroundJobProviderService::buildEndNote($browserDownload);
+        if (!$agentBackgroundJobsService->claimEndOfJob($agentBackgroundJob, BrowserDownloadBackgroundJobProviderService::mapDownloadStateToEndState((string)$browserDownload->state))) {
+            return false;
+        }
+        $agentBackgroundJobsService->collectAndStoreOutcomeOfEndedJob($agentBackgroundJob);
+        $agentBackgroundJobsService->stampJobReported($agentBackgroundJob, AgentBackgroundJob::REPORT_KIND_TOOL_RESULT, $agentBackgroundJobsService->createNow());
+        return true;
     }
 
     /**
@@ -351,7 +425,7 @@ class BrowserDownloadBackgroundJobsService extends Service
     /**
      * @throws AgentRunClaimLostException
      */
-    protected function startBackgroundJobOfToolCall(BrowserDownload $browserDownload, AgentToolCallProvenance $agentToolCallProvenance): ?AgentBackgroundJob
+    protected function startBackgroundJobOfToolCall(BrowserDownload $browserDownload, AgentToolCallProvenance $agentToolCallProvenance, bool $queueWorkerRun = true): ?AgentBackgroundJob
     {
         try {
             $agentBackgroundJob = $this->getAgentBackgroundJobsService()->startJob($agentToolCallProvenance, $this->buildBackgroundJobStart($browserDownload));
@@ -362,7 +436,9 @@ class BrowserDownloadBackgroundJobsService extends Service
             $this->getBrowserDownloadsService()->stopJob($browserDownload, 'the turn of the conversation was stopped');
             throw $agentRunClaimLostException;
         }
-        $this->getBrowserDownloadsService()->queueJob($browserDownload);
+        if ($queueWorkerRun) {
+            $this->getBrowserDownloadsService()->queueJob($browserDownload);
+        }
         return $agentBackgroundJob;
     }
 

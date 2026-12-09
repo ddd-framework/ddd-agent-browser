@@ -20,10 +20,19 @@ class BrowserDownloadMessage extends AppMessage
     /** @var int The worker runs before this one that failed in a row (0 after a run that worked) */
     public int $failedSliceCount = 0;
 
-    public function __construct(?int $browserDownloadId = null, int $failedSliceCount = 0)
+    /**
+     * @var int|null The moment (Unix seconds) the detach window of the tool call that queued this run ends: until then
+     *      (and {@see \DDD\Domain\AI\Services\Browser\Downloads\BrowserDownloadsService::TOOL_CALL_WINDOW_GRACE_SECONDS}
+     *      after it) the call waits for the job itself and starts its background job only when the window ends, so the
+     *      run starts none of its own. Null for every other run.
+     */
+    public ?int $toolCallWindowEndsAt = null;
+
+    public function __construct(?int $browserDownloadId = null, int $failedSliceCount = 0, ?int $toolCallWindowEndsAt = null)
     {
         parent::__construct();
         $this->browserDownloadId = $browserDownloadId;
         $this->failedSliceCount = $failedSliceCount;
+        $this->toolCallWindowEndsAt = $toolCallWindowEndsAt;
     }
 }

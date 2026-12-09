@@ -39,6 +39,18 @@ class WiredBrowserDownloadsService extends BrowserDownloadsService
     /** @var int[] The failed-run count each queued worker run carries */
     public array $queuedFailedSliceCounts = [];
 
+    /** @var array<int|null> The end of the tool call's detach window each queued worker run carries */
+    public array $queuedToolCallWindowEndsAt = [];
+
+    /** @var float|null The clock of the detach window; null = the real clock */
+    public ?float $fakeNow = null;
+
+    /** @var \Closure|null Runs at every pause of a call waiting in its window (the worker's work meanwhile), with the clock moved on */
+    public ?\Closure $whilePaused = null;
+
+    /** @var \Throwable|null What queueJob() throws (the transport refused the message) */
+    public ?\Throwable $queueFailure = null;
+
     /** @var string[] The public keys of the jobs whose background job was ended (DONE or FAILED in a worker run) */
     public array $endedJobs = [];
 
@@ -150,10 +162,30 @@ class WiredBrowserDownloadsService extends BrowserDownloadsService
         return $browserDownloadCopy;
     }
 
-    public function queueJob(BrowserDownload $browserDownload, int $waitSeconds = 0, int $failedSliceCount = 0): void
+    public function queueJob(BrowserDownload $browserDownload, int $waitSeconds = 0, int $failedSliceCount = 0, ?int $toolCallWindowEndsAt = null): void
     {
+        if ($this->queueFailure !== null) {
+            throw $this->queueFailure;
+        }
         $this->queuedWaitSeconds[] = $waitSeconds;
         $this->queuedFailedSliceCounts[] = $failedSliceCount;
+        $this->queuedToolCallWindowEndsAt[] = $toolCallWindowEndsAt;
+    }
+
+    protected function currentTime(): float
+    {
+        return $this->fakeNow ?? parent::currentTime();
+    }
+
+    protected function pauseMilliseconds(int $milliseconds): void
+    {
+        if ($this->fakeNow === null) {
+            $this->fakeNow = microtime(true);
+        }
+        $this->fakeNow += $milliseconds / 1000;
+        if ($this->whilePaused !== null) {
+            ($this->whilePaused)();
+        }
     }
 
     public function endBackgroundJob(BrowserDownload $browserDownload): void

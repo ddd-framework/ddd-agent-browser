@@ -24,8 +24,12 @@ class OperatorBrowserDownloadsService extends WiredBrowserDownloadsService
     /** @var int[] The signed-in account of each slice */
     public array $accountIdsDuringSlices = [];
 
-    public function runJob(BrowserDownload $browserDownload, int $seconds, bool $queueRest = true, bool $isWorkerRun = false): BrowserDownload
+    /** @var array<int|null> The tool call window each slice ran with */
+    public array $toolCallWindowsDuringSlices = [];
+
+    public function runJob(BrowserDownload $browserDownload, int $seconds, bool $queueRest = true, bool $isWorkerRun = false, ?int $toolCallWindowEndsAt = null): BrowserDownload
     {
+        $this->toolCallWindowsDuringSlices[] = $toolCallWindowEndsAt;
         $this->rightsDuringSlices[] = DatabaseRepoEntity::getApplyRightsRestrictions();
         $this->accountIdsDuringSlices[] = (int)(AuthService::instance()->getAccount()?->id ?? 0);
         return $browserDownload;

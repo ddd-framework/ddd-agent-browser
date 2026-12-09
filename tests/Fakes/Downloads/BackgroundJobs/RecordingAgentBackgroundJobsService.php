@@ -50,6 +50,9 @@ class RecordingAgentBackgroundJobsService extends AgentBackgroundJobsService
     /** @var string[] `<reference>:<state>` per job ended through endJob() */
     public array $endedJobs = [];
 
+    /** @var string[] `<reference>:<state>` per end claimed through claimEndOfJob() alone (no notification) */
+    public array $claimedJobs = [];
+
     /** @var string[] `agent:<reference>` / `owner:<reference>` per stop */
     public array $stoppedJobs = [];
 
@@ -106,6 +109,50 @@ class RecordingAgentBackgroundJobsService extends AgentBackgroundJobsService
         $storedJob->reportKind = AgentBackgroundJob::REPORT_KIND_NOTIFICATION;
         $this->endedJobs[] = $storedJob->reference . ':' . $endState;
         return true;
+    }
+
+    /** The end claim alone (compare on RUNNING), as ddd-agents' claimEndOfJob(): no outcome, no notification */
+    public function claimEndOfJob(AgentBackgroundJob $agentBackgroundJob, string $endState): bool
+    {
+        $storedJob = $this->agentBackgroundJobs[(int)$agentBackgroundJob->id] ?? null;
+        if ($storedJob === null || !$storedJob->isRunning()) {
+            return false;
+        }
+        $storedJob->state = $endState;
+        $storedJob->endedAt = new DateTime();
+        if (($agentBackgroundJob->liveNote ?? null) !== null) {
+            $storedJob->liveNote = $agentBackgroundJob->liveNote;
+        }
+        $agentBackgroundJob->state = $endState;
+        $agentBackgroundJob->endedAt = $storedJob->endedAt;
+        $this->claimedJobs[] = $storedJob->reference . ':' . $endState;
+        return true;
+    }
+
+    public function collectAndStoreOutcomeOfEndedJob(AgentBackgroundJob $agentBackgroundJob, ?AgentBackgroundJobOutcome $agentBackgroundJobOutcome = null): AgentBackgroundJobOutcome
+    {
+        $storedJob = $this->agentBackgroundJobs[(int)$agentBackgroundJob->id] ?? $agentBackgroundJob;
+        $storedJob->outcome = $agentBackgroundJobOutcome ?? $this->agentBackgroundJobProvider?->collectOutcome($storedJob);
+        $agentBackgroundJob->outcome = $storedJob->outcome;
+        return $storedJob->outcome;
+    }
+
+    public function stampJobReported(AgentBackgroundJob $agentBackgroundJob, string $reportKind, DateTime $reportedAt): bool
+    {
+        $storedJob = $this->agentBackgroundJobs[(int)$agentBackgroundJob->id] ?? null;
+        if ($storedJob === null || $storedJob->isReported()) {
+            return false;
+        }
+        $storedJob->reportedAt = $reportedAt;
+        $storedJob->reportKind = $reportKind;
+        $agentBackgroundJob->reportedAt = $reportedAt;
+        $agentBackgroundJob->reportKind = $reportKind;
+        return true;
+    }
+
+    public function createNow(): DateTime
+    {
+        return new DateTime();
     }
 
     public function stopJobByAgent(AIConversation $rootConversation, int $agentBackgroundJobId): ?AgentBackgroundJob
