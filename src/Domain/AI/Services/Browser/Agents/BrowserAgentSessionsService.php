@@ -435,6 +435,41 @@ class BrowserAgentSessionsService extends Service
         return $rendererMaxTypedCharacters !== null ? min($maxTypedTextCharacters, $rendererMaxTypedCharacters) : $maxTypedTextCharacters;
     }
 
+    /** @var string The start of the names of the browser session's tools (`browserNavigate`, `browserSnapshot`, `browserClick`, …) */
+    public const string BROWSER_SESSION_TOOL_NAME_PREFIX = 'browser';
+
+    /**
+     * The page to send as Referer when a file's address is fetched (saveWebFile): the browser session's page (its
+     * current address, http(s), without fragment) when that page showed or linked the address — the address is the
+     * link of a ref (`$linkUrl`), lies on the page's own host, or a result of the session's tools showed it in full.
+     * Null otherwise (no open session, another site's address no session result showed): then no Referer is sent.
+     * The renderer sends it as Chrome would (strict-origin-when-cross-origin: the origin only for another host).
+     */
+    public function findRefererPageUrlOfShownUrl(?AgentToolCallProvenance $callProvenance, string $url, ?string $linkUrl = null): ?string
+    {
+        $conversationId = $callProvenance?->getTreeRootConversationIdForToolCall();
+        $sessionPageUrl = $conversationId !== null ? $this->getBrowserSessionsService()->findOpenSessionOfConversation($conversationId)?->currentUrl : null;
+        if ($sessionPageUrl === null || preg_match('~^https?://~i', $sessionPageUrl) !== 1) {
+            return null;
+        }
+        $refererPageUrl = mb_substr(BrowserAgentAnswersService::removeFragment($sessionPageUrl), 0, 2048);
+        if ($linkUrl !== null && $url === $linkUrl) {
+            return $refererPageUrl;
+        }
+        $browserOriginRulesService = $this->getBrowserOriginRulesService();
+        $host = $browserOriginRulesService->extractHost($url);
+        if ($host !== null && $host === $browserOriginRulesService->extractHost($sessionPageUrl)) {
+            return $refererPageUrl;
+        }
+        $sessionResultTexts = [];
+        foreach ($this->findLoadedMessagesOfCall($callProvenance)?->getElements() ?? [] as $conversationMessage) {
+            if (isset($conversationMessage->toolCall) && str_starts_with((string)($conversationMessage->toolCall->name ?? ''), static::BROWSER_SESSION_TOOL_NAME_PREFIX)) {
+                array_push($sessionResultTexts, ...static::readShownTextsOfToolResult((string)($conversationMessage->toolCall->result ?? '')));
+            }
+        }
+        return $browserOriginRulesService->isUrlShownInOneOfTexts($url, $sessionResultTexts) ? $refererPageUrl : null;
+    }
+
     /**
      * What the operator wrote and what the conversation's tool results showed.
      * @param AgentToolCallProvenance|null $callProvenance

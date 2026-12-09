@@ -379,7 +379,7 @@ class BrowserDownloadWorkService extends Service
             $temporaryPath,
             max(5, (int)($deadline - $this->now())),
             max(5, (int)(Config::get('AI.Browser.downloads.fileTimeoutSeconds') ?? 60)),
-            $browserDownloadPage?->finalUrl
+            $browserDownloadPage?->finalUrl ?? $browserDownload->getParameters()->findRefererPageUrlOfSourceUrl($browserDownloadFile->sourceUrl)
         );
         $browserDownloadFilesService = $this->getBrowserDownloadFilesService();
         if (!$browserFetchedFile->isOk()) {

@@ -20,6 +20,9 @@ class ScriptedDownloadRendererService extends ScriptedSessionBrowserRendererServ
     /** @var string[] Every fetch as `url@offset` */
     public array $receivedFetches = [];
 
+    /** @var string[] The Referer page each fetch was asked with (`url@offset` => page; none: no entry) */
+    public array $receivedReferers = [];
+
     /** The work service whose slice a cut stream uses up */
     public ?WiredBrowserDownloadWorkService $wiredBrowserDownloadWorkService = null;
 
@@ -31,6 +34,9 @@ class ScriptedDownloadRendererService extends ScriptedSessionBrowserRendererServ
     public function fetchToFile(string $url, int $offset, string $targetPath, int $maxSeconds, int $idleSeconds, ?string $referer = null): BrowserFetchedFile
     {
         $this->receivedFetches[] = $url . '@' . $offset;
+        if ($referer !== null) {
+            $this->receivedReferers[$url . '@' . $offset] = $referer;
+        }
         $scriptedFetch = array_shift($this->scriptedFetches[$url]) ?? ScriptedFetch::failed(null, 404);
         $browserFetchedFile = new BrowserFetchedFile();
         $browserFetchedFile->url = $url;

@@ -206,6 +206,18 @@ class BrowserOriginRulesService extends Service
         return array_values(array_unique($urlForms));
     }
 
+    /** Whether one of the texts shows the URL in full (also JSON- or HTML-escaped) */
+    public function isUrlShownInOneOfTexts(string $url, array $texts): bool
+    {
+        $urlForms = $this->buildUrlForms(trim($url));
+        foreach ($texts as $text) {
+            if ($this->containsOneOf((string)$text, $urlForms)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * @param string $text
      * @param string[] $needles

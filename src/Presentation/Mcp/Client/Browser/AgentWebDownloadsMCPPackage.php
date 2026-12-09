@@ -234,11 +234,20 @@ class AgentWebDownloadsMCPPackage extends AgentWebSavesMCPPackage
             }
         }
         $ownerConsentReservations = $this->requireKnownOrigins($browserAgentSessionsService, $callProvenance, $urlsOfUnknownOrigin, __FUNCTION__);
+        // an address the session's page showed or linked is fetched with that page as Referer (hotlink checks); no cookies
+        $browserDownloadParameters = new BrowserDownloadParameters();
+        foreach ($urls as $url) {
+            $refererPageUrl = $browserAgentSessionsService->findRefererPageUrlOfShownUrl($callProvenance, $url, $linkUrl);
+            if ($refererPageUrl !== null) {
+                $browserDownloadParameters->refererPageUrl = $refererPageUrl;
+                $browserDownloadParameters->refererSourceUrls[] = mb_substr($url, 0, 2048);
+            }
+        }
         $browserDownload = $browserDownloadsService->createJob(
             BrowserDownload::KIND_FILES,
             $browserAgentSessionsService->buildFileSinkContext($callProvenance, __FUNCTION__),
             $urls,
-            new BrowserDownloadParameters(),
+            $browserDownloadParameters,
             null,
             null,
             $folderPath

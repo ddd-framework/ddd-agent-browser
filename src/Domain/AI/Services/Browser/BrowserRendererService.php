@@ -357,7 +357,9 @@ class BrowserRendererService extends Service
      * @param string $targetPath the local file
      * @param int $maxSeconds the longest this call may take (the time slice); the next call continues at the new offset
      * @param int $idleSeconds a stream without progress for this long stops
-     * @param string|null $referer the page the file was found on
+     * @param string|null $referer the page that showed or linked the file (http(s); the fragment is dropped); the renderer
+     *      sends it as Referer under Chrome's default policy strict-origin-when-cross-origin (the origin only for another
+     *      host, none from https to http), never cookies
      * @return BrowserFetchedFile
      */
     public function fetchToFile(string $url, int $offset, string $targetPath, int $maxSeconds, int $idleSeconds, ?string $referer = null): BrowserFetchedFile
@@ -394,7 +396,9 @@ class BrowserRendererService extends Service
         }
         $requestBody = ['url' => $url, 'offset' => $offset];
         if ($referer !== null && preg_match('~^https?://~i', $referer) === 1) {
-            $requestBody['referer'] = mb_substr($referer, 0, 2048);
+            // never the fragment; the renderer sends it as Chrome would (the origin only for another host)
+            $fragmentPosition = strpos($referer, '#');
+            $requestBody['referer'] = mb_substr($fragmentPosition === false ? $referer : substr($referer, 0, $fragmentPosition), 0, 2048);
         }
         $streamHeaderCollector = new BrowserFetchStreamWriter($fileHandle);
         curl_setopt_array($curlHandle, [
