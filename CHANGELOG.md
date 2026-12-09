@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.10
 
 - feat(logo): a choice the operator makes later is saved with `saveWebFile` and the candidate's address from the list
   when the browser session has ended (`AgentWebLogoMCPPackage::LATER_CHOICE_GUIDANCE`, `Agent.Web.Downloads`): no new
