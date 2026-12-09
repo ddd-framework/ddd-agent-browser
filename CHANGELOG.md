@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+- **Breaking (hosts):** the ddd-agents floor is now 0.46.0 (Composer `conflict` `<0.46.0`, before `<0.16.0`): the web
+  tools report their outcomes through ddd-agents 0.46. A host updates ddd-agents in the same step.
+- feat(agents): the conversation view of ddd-agents sees what the browser tools did and
+  stored. Needs the ddd-agents release after 0.45.0 (`ToolCallOutcome`, `AgentToolCallProvenance::reportOutcome()` /
+  `startPhase()`, the tagged `AgentConversationFilesRecorder`); the model's text of every tool is unchanged.
+  - Outcomes (`BrowserDownloadOutcomesService`, through `reportOutcome()`): `web.pageSaved`, `web.siteSaved`,
+    `web.filesSaved`, `web.assetsSaved`, `web.snapshotSaved`, `web.logoSaved` / `web.logoCandidatesListed`,
+    `web.clickDownloadSaved`, `web.assetsExported`, `web.assetsListed`, `web.downloadChecked`: target URL, counts
+    `files` / `pages` / `assets` / `candidates`, one issue per page or file not stored (`NOT_FOUND`, `BLOCKED`,
+    `TOO_LARGE`, `TIMEOUT`, `REFUSED`, `NOT_SAVED`; addresses as host and path), the note `web.redirected`
+    (`target`) when the first page ended elsewhere, `web.runsInBackground` (`job`) for a detached job, the stored
+    files with drive node, and the attempt key `logo@<host>` on a logo search (`browserFindLogo`, `browserExportAssets`
+    with `logo`). Status DONE / PARTIAL / NOTHING / FAILED / STOPPED from the job.
+  - Phases for the live strip: `capture` (window, followed by `backgroundJob`) around the page and site run in the
+    call, `download` around the file run of `saveWebFile`.
+  - Stored files go into the conversation's file list once each
+    (`BrowserDownloadConversationFilesService`, `BrowserDownloadFileOrigins::$isRecordedInConversation`, JSON, no
+    DDL): at the end of the call under the call (`BrowserDownloadsService::recordFilesOfCall()`), after each worker
+    slice of a detached job under its background job (before the job may end); `browserExportAssets` records its files
+    under the call. A status check (`getWebDownload`) records nothing. Fail-open. Before the host ran ddd-agents'
+    additive DDL of the file changes the files are recorded without source address, background job and role.
+  - `AgentWebSavesMCPPackage::buildDownloadResponse()` takes the optional `$callProvenance`, `$toolName`,
+    `$browserDownloadsService` and `$recordsFilesOfCall`; `BrowserDownloadsService::buildOutcomeOfDownload()` is new.
+
 ## 0.10.10
 
 - feat(logo): a choice the operator makes later is saved with `saveWebFile` and the candidate's address from the list

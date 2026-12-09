@@ -7,6 +7,7 @@ Short names are relative to `DDD\Domain\AI\{Entities,Services,Repo}\Browser\…`
 - [Tools and skill](#tools-and-skill)
 - [Job model](#job-model)
 - [Background jobs of ddd-agents](#background-jobs-of-ddd-agents)
+- [The conversation view (outcomes, phases, file list)](#the-conversation-view-outcomes-phases-file-list)
 - [Referer of a saved file](#referer-of-a-saved-file)
 - [Size cap and fetch failures](#size-cap-and-fetch-failures)
 - [Where the files land](#where-the-files-land)
@@ -164,6 +165,29 @@ conversation and never a background job it is reported once
 FAILED at once; if that start fails the row stays RUNNING for the next pass); without a conversation, with a deleted
 one or after a reported background job it turns STALLED without a report. Without ddd-agents the same pass marks
 stalls.
+
+## The conversation view (outcomes, phases, file list)
+
+What the ddd-agents conversation view reads of a browser call; the model's text is
+unchanged.
+
+- **Outcome** (`BrowserDownloadOutcomesService`, reported through `AgentToolCallProvenance::reportOutcome()`): a
+  download tool reports `web.pageSaved` / `web.siteSaved` / `web.filesSaved` / `web.assetsSaved` /
+  `web.snapshotSaved` / `web.logoSaved` / `web.clickDownloadSaved` / `web.downloadChecked`
+  (`BrowserDownloadsService::buildOutcomeOfDownload()` reads the job's files and pages): target URL, counts `files`
+  and `pages`, an issue per failed page or file (`mapReasonCode()`: NOT_FOUND, BLOCKED, TOO_LARGE, TIMEOUT, REFUSED,
+  NOT_SAVED), `web.redirected` (`target`) when the first page ended on another address, `web.runsInBackground`
+  (`job`) for a detached job, the stored files with their drive node (`drive/812`). `browserListAssets` reports
+  `web.assetsListed` (`assets`), `browserExportAssets` `web.assetsExported`, `browserFindLogo` the attempt key
+  `logo@<host>` (`web.logoCandidatesListed` for a list, `web.logoSaved` for a chosen candidate, NOT_FOUND without
+  candidates), so the view groups the tries.
+- **Phases**: `capture` (budget = the detach window, followed by `backgroundJob`) around the page or site run of the
+  call (`runJobOfCall()`), `download` around the file run of `saveWebFile`.
+- **File list**: each stored file once (`BrowserDownloadFileOrigins::$isRecordedInConversation`) through ddd-agents'
+  tagged `AgentConversationFilesRecorder` (`BrowserDownloadConversationFilesService`): at the end of the call under
+  the call; after each worker slice of a detached job under its background job, before the job may end; a worker
+  slice inside the call's window leaves its files to the call. `browserExportAssets` records its own files. A status
+  check records nothing. Without a recorder (no ddd-clouddrive) nothing is written.
 
 ## Referer of a saved file
 
@@ -440,7 +464,8 @@ mounts the two routes and adds them to its navigation and route classification (
 
 ## Host checklist
 
-1. ddd-agents 0.16 or later (Composer `conflict` on older versions): the background jobs this module builds on.
+1. ddd-agents 0.46 or later (Composer `conflict` on older versions): the background jobs this module builds on and the
+   call outcomes its web tools report.
 2. Renderer image of the package version (contract 0.7.0, `features` `pageCapture` and `fileFetch` in `/healthz`)
    deployed **before** the PHP release: an older renderer leaves the tools unoffered (`pageCapture` missing).
 3. A `BrowserFileSink` that implements `findStoredFiles()` and `findFileStates()` (the ddd-clouddrive sink does from

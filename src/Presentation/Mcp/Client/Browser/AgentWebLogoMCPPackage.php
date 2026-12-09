@@ -13,6 +13,7 @@ use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSessionAnswer;
 use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSessionRequest;
 use DDD\Domain\AI\Entities\Conversations\Agent\AgentToolCallProvenance;
 use DDD\Domain\AI\Entities\Conversations\Widgets\ImageGalleryConversationWidget;
+use DDD\Domain\AI\Services\Browser\Agents\Downloads\BrowserDownloadOutcomesService;
 use DDD\Domain\AI\Entities\MCPPackages\MCPRequiresAccountRights;
 use DDD\Domain\AI\Entities\MCPPackages\MCPTool;
 use DDD\Domain\AI\Entities\MCPPackages\MCPToolEffect;
@@ -130,6 +131,7 @@ class AgentWebLogoMCPPackage extends AgentWebSavesMCPPackage
             array_push($answerLines, ...$candidateLines);
             $webDownloadMcpResponseDto = WebDownloadMcpResponseDto::withText(implode("\n", $answerLines));
             $webDownloadMcpResponseDto->addGuidanceLine(static::CANDIDATES_GUIDANCE);
+            $callProvenance->reportOutcome(BrowserDownloadOutcomesService::buildOutcomeOfLogoSearch($pageUrl, count($candidateLines)));
             return $webDownloadMcpResponseDto;
         }
         $browserDownload = $this->saveHeldFiles(
@@ -140,15 +142,17 @@ class AgentWebLogoMCPPackage extends AgentWebSavesMCPPackage
             $browserAgentSessionsService,
             $browserDownloadsService,
             $callProvenance,
-            __FUNCTION__
+            __FUNCTION__,
+            $browserDownloadsService
         );
         $agentBackgroundJob = $this->detachIntoBackgroundJob($browserDownload, $callProvenance);
         $heldFilesAnswer = $browserDownloadAnswersService->buildHeldFilesAnswer($browserDownload, $agentBackgroundJob);
         if ($requestDto->candidate !== null || $directSaveCandidate !== null) {
             $chosenLine = ($directSaveCandidate !== null ? 'Saved at once (clear ranking). ' : '')
                 . ($browserSessionAnswer->chosenLogoCandidate !== null ? 'Chosen candidate: ' . $browserSessionAnswer->chosenLogoCandidate->describe() : 'Chosen candidate: ' . ($requestDto->candidate ?? $directSaveCandidate->candidate));
-            $webDownloadMcpResponseDto = $this->buildDownloadResponse($browserDownload, $heldFilesAnswer . "\n" . $chosenLine, $browserDownloadAnswersService, null, $agentBackgroundJob);
+            $webDownloadMcpResponseDto = $this->buildDownloadResponse($browserDownload, $heldFilesAnswer . "\n" . $chosenLine, $browserDownloadAnswersService, null, $agentBackgroundJob, $callProvenance, __FUNCTION__, $browserDownloadsService);
             $webDownloadMcpResponseDto->addGuidanceLine($directSaveCandidate !== null ? static::DIRECT_SAVE_GUIDANCE : static::SAVED_GUIDANCE);
+            $callProvenance->reportOutcome(BrowserDownloadOutcomesService::buildOutcomeOfLogoSearch($pageUrl, count($candidateLines), $callProvenance->reportedOutcome, true));
             return $webDownloadMcpResponseDto;
         }
         // a list: only the contact sheet is stored; the result must never read as a saved logo
@@ -163,8 +167,9 @@ class AgentWebLogoMCPPackage extends AgentWebSavesMCPPackage
             ? $this->showContactSheetToOperator($callProvenance, $contactSheetReference, $pageUrl, count($candidateLines))
             : null;
         $answerLines[] = $galleryNote ?? 'The contact sheet was not shown to the operator (the drive named no file reference for it).';
-        $webDownloadMcpResponseDto = $this->buildDownloadResponse($browserDownload, implode("\n", $answerLines), $browserDownloadAnswersService, null, $agentBackgroundJob);
+        $webDownloadMcpResponseDto = $this->buildDownloadResponse($browserDownload, implode("\n", $answerLines), $browserDownloadAnswersService, null, $agentBackgroundJob, $callProvenance, __FUNCTION__, $browserDownloadsService);
         $webDownloadMcpResponseDto->addGuidanceLine(static::CANDIDATES_GUIDANCE);
+        $callProvenance->reportOutcome(BrowserDownloadOutcomesService::buildOutcomeOfLogoSearch($pageUrl, count($candidateLines), $callProvenance->reportedOutcome));
         return $webDownloadMcpResponseDto;
     }
 

@@ -4,6 +4,12 @@ declare(strict_types=1);
 
 namespace DDD\Domain\AI\Services\Browser\Downloads;
 
+use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadPages;
+use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadFiles;
+use DDD\Domain\AI\Entities\Conversations\Agent\AgentToolCallProvenance;
+use DDD\Domain\AI\Entities\Conversations\Messages\Outcomes\ToolCallOutcome;
+use DDD\Domain\AI\Services\Browser\Agents\Downloads\BrowserDownloadOutcomesService;
+use DDD\Domain\AI\Services\Browser\Agents\Downloads\BrowserDownloadConversationFilesService;
 use DDD\Domain\AI\Entities\Browser\Captures\BrowserCapture;
 use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownload;
 use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadFile;
@@ -267,6 +273,10 @@ class BrowserDownloadsService extends EntitiesService
         }
         $browserDownloadSliceResult = $this->getBrowserDownloadWorkService()->runSlice($browserDownload, $seconds, !$isWorkerRun);
         $browserDownload = $this->refreshCounters($browserDownload);
+        if ($isWorkerRun) {
+            // before the background job may end: what this slice stored goes into the conversation's file list
+            $this->recordFilesOfBackgroundJob($browserDownload);
+        }
         if ($browserDownloadSliceResult->isFinished) {
             $this->refreshScanStates($browserDownload);
             $browserDownload = $this->finishJob($browserDownload, BrowserDownload::STATE_DONE, null);
@@ -875,6 +885,54 @@ class BrowserDownloadsService extends EntitiesService
     protected function hasBackgroundJobs(): bool
     {
         return class_exists(AgentBrowserModule::AGENTS_PACKAGE_CLASS);
+    }
+
+    /**
+     * The files a worker slice stored, recorded in the conversation's file list under the download's background job
+     * ({@see BrowserDownloadConversationFilesService::recordFilesOfBackgroundJob()}); a slice inside the call's window
+     * (no background job yet) leaves them to the call. Without ddd-agents or a conversation nothing happens.
+     */
+    protected function recordFilesOfBackgroundJob(BrowserDownload $browserDownload): void
+    {
+        if (!$this->hasBackgroundJobs() || $browserDownload->conversationId === null) {
+            return;
+        }
+        $this->getBrowserDownloadConversationFilesService()->recordFilesOfBackgroundJob(
+            $browserDownload,
+            $this->getBrowserDownloadBackgroundJobsService(),
+            $this->getBrowserDownloadFilesService()
+        );
+    }
+
+    /**
+     * The files the download stored until now, recorded in the conversation's file list under the tool call that
+     * started or saved it; a status check records nothing.
+     */
+    public function recordFilesOfCall(BrowserDownload $browserDownload, AgentToolCallProvenance $agentToolCallProvenance): int
+    {
+        if (!$this->hasBackgroundJobs()) {
+            return 0;
+        }
+        return $this->getBrowserDownloadConversationFilesService()->recordFilesOfCall($browserDownload, $agentToolCallProvenance, $this->getBrowserDownloadFilesService());
+    }
+
+    /** The outcome of the download for the conversation view ({@see BrowserDownloadOutcomesService::buildOutcome()}) */
+    public function buildOutcomeOfDownload(BrowserDownload $browserDownload, string $toolName, ?int $agentBackgroundJobId = null): ToolCallOutcome
+    {
+        $browserDownloadFiles = isset($browserDownload->id)
+            ? $this->getBrowserDownloadFilesService()->findFiles((int)$browserDownload->id, null, BrowserDownloadOutcomesService::MAX_ROWS_READ)
+            : new BrowserDownloadFiles();
+        $browserDownloadPages = isset($browserDownload->id) && in_array($browserDownload->kind, [BrowserDownload::KIND_PAGE, BrowserDownload::KIND_SITE], true)
+            ? $this->getBrowserDownloadPagesService()->findPagesOfDownload((int)$browserDownload->id, BrowserDownloadOutcomesService::MAX_ROWS_READ)
+            : new BrowserDownloadPages();
+        return BrowserDownloadOutcomesService::buildOutcome($browserDownload, $browserDownloadFiles, $browserDownloadPages, $toolName, $agentBackgroundJobId);
+    }
+
+    protected function getBrowserDownloadConversationFilesService(): BrowserDownloadConversationFilesService
+    {
+        /** @var BrowserDownloadConversationFilesService $browserDownloadConversationFilesService */
+        $browserDownloadConversationFilesService = DDDService::instance()->getService(BrowserDownloadConversationFilesService::class);
+        return $browserDownloadConversationFilesService;
     }
 
     protected function getBrowserDownloadBackgroundJobsService(): BrowserDownloadBackgroundJobsService

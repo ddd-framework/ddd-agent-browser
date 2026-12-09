@@ -21,7 +21,7 @@ application never renders or executes foreign content itself.
 
 ## Install
 
-1. `composer require mgamadeus/ddd-agent-browser` (with `mgamadeus/ddd-agents` ≥ 0.16.0 for the agent tools; older versions are a Composer `conflict`).
+1. `composer require mgamadeus/ddd-agent-browser` (with `mgamadeus/ddd-agents` ≥ 0.46.0 for the agent tools; older versions are a Composer `conflict`).
 2. Run the renderer (one deployment in role `stateless`, one in role `session` — or one in role `all`) and configure
    `config/app/AI/Browser/renderer.php` (`AI.Browser.renderer`; or the env variables it names):
    `AGENT_BROWSER_RENDERER_ENDPOINT`, `AGENT_BROWSER_RENDERER_SESSION_ENDPOINT`, `AGENT_BROWSER_RENDERER_TOKEN` (the
@@ -257,7 +257,7 @@ older copy, no PHP manifest) (`BrowserDownload` with its pages and files; tables
   (only a missing or empty setting is `web`). The host's sink must accept the folder: ddd-clouddrive's sink up to 0.14.2
   refuses a segment with a leading dot and falls back to `<web root>/<domain>` without the page subfolders.
 
-Host: ddd-agents ≥ 0.16.0, the transport `agent_browser_downloads` with a consumer (kept running: a page or site save by
+Host: ddd-agents ≥ 0.46.0, the transport `agent_browser_downloads` with a consumer (kept running: a page or site save by
 address waits its detach window for that worker, so a worker started cold turns every such save into a background
 job), ddd-agents' transport
 `ai_background_jobs` with its worker and the reaper cron (`app:agent:reap`) for the checks, the three tables. Upgrading

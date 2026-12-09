@@ -13,6 +13,7 @@ use DDD\Domain\AI\Entities\Conversations\Agent\Decisions\OwnerConsent\OwnerConse
 use DDD\Domain\AI\Entities\Browser\Agents\Downloads\BrowserDownloadCallRun;
 use DDD\Domain\AI\Entities\Conversations\BackgroundJobs\AgentBackgroundJob;
 use DDD\Domain\AI\Entities\MCPPackages\MCPPackage;
+use DDD\Domain\AI\Entities\Conversations\Messages\Outcomes\ToolCallOutcome;
 use DDD\Domain\AI\Services\Browser\Agents\BackgroundJobs\BrowserDownloadBackgroundJobsService;
 use DDD\Domain\AI\Services\Browser\Agents\BrowserAgentSessionsService;
 use DDD\Domain\AI\Services\Browser\Agents\BrowserDownloadAnswersService;
@@ -32,6 +33,15 @@ use DDD\Presentation\Mcp\Client\Browser\Dtos\WebDownloadMcpResponseDto;
  */
 abstract class AgentWebSavesMCPPackage extends MCPPackage
 {
+    /** @var string The phase of a call that captures pages or files within its detach window (the live strip) */
+    public const string PHASE_CAPTURE = 'capture';
+
+    /** @var string The phase of a call that fetches files within its detach window */
+    public const string PHASE_DOWNLOAD = 'download';
+
+    /** @var string What follows a phase that outlasts the window */
+    public const string PHASE_FOLLOWED_BY_BACKGROUND_JOB = 'backgroundJob';
+
     /**
      * Whether a save tool on the browser session is offered: the session tools are, a file sink is installed and the
      * sessions deployment names the feature in `/healthz` (a renderer image without it never sees the tool).
@@ -83,6 +93,34 @@ abstract class AgentWebSavesMCPPackage extends MCPPackage
     }
 
     /**
+     * The conversation view's part of a download call: the files the download stored until now go into the
+     * conversation's file list under this call ({@see BrowserDownloadsService::recordFilesOfCall()}),
+     * and the call reports its outcome ({@see BrowserDownloadsService::buildOutcomeOfDownload()}); the model's text is unchanged.
+     * A status check (`getWebDownload`) reports but records nothing: its files belong to the call or job that stored them.
+     */
+    protected function reportDownloadOfCall(
+        BrowserDownload $browserDownload,
+        BrowserDownloadsService $browserDownloadsService,
+        AgentToolCallProvenance $callProvenance,
+        string $toolName,
+        ?AgentBackgroundJob $agentBackgroundJob,
+        bool $recordsFilesOfCall = true
+    ): ToolCallOutcome {
+        if ($recordsFilesOfCall) {
+            $browserDownloadsService->recordFilesOfCall($browserDownload, $callProvenance);
+        }
+        $toolCallOutcome = $browserDownloadsService->buildOutcomeOfDownload(
+            $browserDownload,
+            $toolName,
+            $agentBackgroundJob !== null && isset($agentBackgroundJob->id) ? (int)$agentBackgroundJob->id : null
+        );
+        $callProvenance->reportOutcome($toolCallOutcome);
+        return $toolCallOutcome;
+    }
+
+
+
+    /**
      * The answer of a download tool: the markdown answer, the exact paths as facts (job, folder, each saved page's folder
      * and manifest) and the platform's guidance as the platform note, beside the result
      * @param BrowserDownloadSavedPages|null $browserDownloadSavedPages the listed saved pages the answer text was built
@@ -95,8 +133,15 @@ abstract class AgentWebSavesMCPPackage extends MCPPackage
         string $answerText,
         BrowserDownloadAnswersService $browserDownloadAnswersService,
         ?BrowserDownloadSavedPages $browserDownloadSavedPages = null,
-        ?AgentBackgroundJob $agentBackgroundJob = null
+        ?AgentBackgroundJob $agentBackgroundJob = null,
+        ?AgentToolCallProvenance $callProvenance = null,
+        ?string $toolName = null,
+        ?BrowserDownloadsService $browserDownloadsService = null,
+        bool $recordsFilesOfCall = true
     ): WebDownloadMcpResponseDto {
+        if ($callProvenance !== null && $toolName !== null && $browserDownloadsService !== null) {
+            $this->reportDownloadOfCall($browserDownload, $browserDownloadsService, $callProvenance, $toolName, $agentBackgroundJob, $recordsFilesOfCall);
+        }
         $browserDownloadSavedPages ??= $browserDownloadAnswersService->findListedSavedPages($browserDownload);
         $webDownloadMcpResponseDto = WebDownloadMcpResponseDto::withText($answerText);
         $webDownloadMcpResponseDto->download = $browserDownload->id !== null ? $browserDownload->getPublicKey() : null;
@@ -192,6 +237,18 @@ abstract class AgentWebSavesMCPPackage extends MCPPackage
     protected function runJobOfCall(BrowserDownload $browserDownload, BrowserDownloadsService $browserDownloadsService, AgentToolCallProvenance $callProvenance): BrowserDownloadCallRun
     {
         $windowSeconds = $this->findDetachWindowSeconds($callProvenance);
+        // the live strip: the capture runs in the call for the window, then a background job takes over
+        $callProvenance->startPhase(static::PHASE_CAPTURE, $windowSeconds, true, static::PHASE_FOLLOWED_BY_BACKGROUND_JOB);
+        try {
+            return $this->runJobWithinWindowOfCall($browserDownload, $browserDownloadsService, $callProvenance, $windowSeconds);
+        } finally {
+            $callProvenance->endPhase();
+        }
+    }
+
+    /** @see runJobOfCall() */
+    protected function runJobWithinWindowOfCall(BrowserDownload $browserDownload, BrowserDownloadsService $browserDownloadsService, AgentToolCallProvenance $callProvenance, int $windowSeconds): BrowserDownloadCallRun
+    {
         $browserDownloadBackgroundJobsService = $this->getBrowserDownloadBackgroundJobsService();
         if (!$browserDownloadBackgroundJobsService->mayRunJobOfCallInWorker($browserDownload, $callProvenance)) {
             $browserDownload = $browserDownloadsService->runJob($browserDownload, $windowSeconds, false);

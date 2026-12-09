@@ -116,7 +116,7 @@ class AgentWebDownloadsMCPPackage extends AgentWebSavesMCPPackage
         $ownerConsentReservations = $this->requireKnownOrigins($browserAgentSessionsService, $callProvenance, $urls, __FUNCTION__);
         $browserDownload = $browserDownloadsService->createJob(
             BrowserDownload::KIND_PAGE,
-            $browserAgentSessionsService->buildFileSinkContext($callProvenance, __FUNCTION__),
+            $browserAgentSessionsService->buildFileSinkContext($callProvenance, __FUNCTION__, $browserDownloadsService),
             $urls,
             $browserDownloadParameters,
             $sessionKey,
@@ -126,7 +126,7 @@ class AgentWebDownloadsMCPPackage extends AgentWebSavesMCPPackage
         $browserDownloadCallRun = $this->runJobOfCall($browserDownload, $browserDownloadsService, $callProvenance);
         $browserDownload = $browserDownloadCallRun->browserDownload;
         $agentBackgroundJob = $browserDownloadCallRun->agentBackgroundJob;
-        return $this->buildDownloadResponse($browserDownload, $browserDownloadAnswersService->buildPagesAnswer($browserDownload, $agentBackgroundJob), $browserDownloadAnswersService, null, $agentBackgroundJob);
+        return $this->buildDownloadResponse($browserDownload, $browserDownloadAnswersService->buildPagesAnswer($browserDownload, $agentBackgroundJob), $browserDownloadAnswersService, null, $agentBackgroundJob, $callProvenance, __FUNCTION__, $browserDownloadsService);
     }
 
     /**
@@ -175,7 +175,7 @@ class AgentWebDownloadsMCPPackage extends AgentWebSavesMCPPackage
         $ownerConsentReservations = $this->requireKnownOrigins($browserAgentSessionsService, $callProvenance, $urls, __FUNCTION__);
         $browserDownload = $browserDownloadsService->createJob(
             BrowserDownload::KIND_SITE,
-            $browserAgentSessionsService->buildFileSinkContext($callProvenance, __FUNCTION__),
+            $browserAgentSessionsService->buildFileSinkContext($callProvenance, __FUNCTION__, $browserDownloadsService),
             $urls,
             $browserDownloadParameters,
             null,
@@ -192,7 +192,10 @@ class AgentWebDownloadsMCPPackage extends AgentWebSavesMCPPackage
             $browserDownloadAnswersService->buildSiteAnswer($browserDownload, $agentBackgroundJob, $browserDownloadSavedPages),
             $browserDownloadAnswersService,
             $browserDownloadSavedPages,
-            $agentBackgroundJob
+            $agentBackgroundJob,
+            $callProvenance,
+            __FUNCTION__,
+            $browserDownloadsService
         );
     }
 
@@ -250,7 +253,7 @@ class AgentWebDownloadsMCPPackage extends AgentWebSavesMCPPackage
         }
         $browserDownload = $browserDownloadsService->createJob(
             BrowserDownload::KIND_FILES,
-            $browserAgentSessionsService->buildFileSinkContext($callProvenance, __FUNCTION__),
+            $browserAgentSessionsService->buildFileSinkContext($callProvenance, __FUNCTION__, $browserDownloadsService),
             $urls,
             $browserDownloadParameters,
             null,
@@ -258,9 +261,15 @@ class AgentWebDownloadsMCPPackage extends AgentWebSavesMCPPackage
             $folderPath
         );
         $this->markConsentsUsed($browserAgentSessionsService, $callProvenance, $ownerConsentReservations);
-        $browserDownload = $browserDownloadsService->runJob($browserDownload, $this->findDetachWindowSeconds($callProvenance), false);
+        $windowSeconds = $this->findDetachWindowSeconds($callProvenance);
+        $callProvenance->startPhase(static::PHASE_DOWNLOAD, $windowSeconds, true, static::PHASE_FOLLOWED_BY_BACKGROUND_JOB);
+        try {
+            $browserDownload = $browserDownloadsService->runJob($browserDownload, $windowSeconds, false);
+        } finally {
+            $callProvenance->endPhase();
+        }
         $agentBackgroundJob = $this->detachIntoBackgroundJob($browserDownload, $callProvenance);
-        return $this->buildDownloadResponse($browserDownload, $browserDownloadAnswersService->buildFilesAnswer($browserDownload, $agentBackgroundJob), $browserDownloadAnswersService, null, $agentBackgroundJob);
+        return $this->buildDownloadResponse($browserDownload, $browserDownloadAnswersService->buildFilesAnswer($browserDownload, $agentBackgroundJob), $browserDownloadAnswersService, null, $agentBackgroundJob, $callProvenance, __FUNCTION__, $browserDownloadsService);
     }
 
     /**
@@ -328,7 +337,11 @@ class AgentWebDownloadsMCPPackage extends AgentWebSavesMCPPackage
             $browserDownloadAnswersService->buildProgressAnswer($browserDownload, $agentBackgroundJob, $browserDownloadSavedPages),
             $browserDownloadAnswersService,
             $browserDownloadSavedPages,
-            $agentBackgroundJob
+            $agentBackgroundJob,
+            $callProvenance,
+            __FUNCTION__,
+            $browserDownloadsService,
+            false
         );
     }
 

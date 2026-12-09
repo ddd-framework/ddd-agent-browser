@@ -278,6 +278,7 @@ class AgentWebBrowserMCPPackage extends AgentWebSavesMCPPackage
             'browserClick'
         );
         $agentBackgroundJob = $this->detachIntoBackgroundJob($browserDownload, $callProvenance);
+        $this->reportDownloadOfCall($browserDownload, $browserDownloadsService, $callProvenance, 'browserClick', $agentBackgroundJob);
         foreach ($browserDownloadAnswersService->buildGuidanceLines($browserDownload, $agentBackgroundJob) as $guidanceLine) {
             $browserGuidedMcpResponseDto->addGuidanceLine($guidanceLine);
         }

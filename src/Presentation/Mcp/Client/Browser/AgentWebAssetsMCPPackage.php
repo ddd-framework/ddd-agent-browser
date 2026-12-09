@@ -11,6 +11,7 @@ use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserPageAsset;
 use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserPageAssets;
 use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSessionRequest;
 use DDD\Domain\AI\Entities\Conversations\Agent\AgentToolCallProvenance;
+use DDD\Domain\AI\Services\Browser\Agents\Downloads\BrowserDownloadOutcomesService;
 use DDD\Domain\AI\Entities\MCPPackages\MCPRequiresAccountRights;
 use DDD\Domain\AI\Entities\MCPPackages\MCPTool;
 use DDD\Domain\AI\Entities\MCPPackages\MCPToolEffect;
@@ -105,8 +106,10 @@ class AgentWebAssetsMCPPackage extends AgentWebSavesMCPPackage
         if ($refusalText !== null) {
             throw new BadRequestException($refusalText);
         }
-        $browserGuidedMcpResponseDto = BrowserGuidedMcpResponseDto::withText(static::buildAssetListText($browserSessionAnswer->pageAssets ?? new BrowserPageAssets(), $browserSession->currentUrl));
+        $browserPageAssets = $browserSessionAnswer->pageAssets ?? new BrowserPageAssets();
+        $browserGuidedMcpResponseDto = BrowserGuidedMcpResponseDto::withText(static::buildAssetListText($browserPageAssets, $browserSession->currentUrl));
         $browserGuidedMcpResponseDto->addGuidanceLine(static::LIST_GUIDANCE);
+        $callProvenance->reportOutcome(BrowserDownloadOutcomesService::buildOutcomeOfAssetList($browserSession->currentUrl, $browserPageAssets->count(), $browserPageAssets->total));
         return $browserGuidedMcpResponseDto;
     }
 
@@ -182,10 +185,11 @@ class AgentWebAssetsMCPPackage extends AgentWebSavesMCPPackage
             $browserAgentSessionsService,
             $browserDownloadsService,
             $callProvenance,
-            __FUNCTION__
+            __FUNCTION__,
+            $browserDownloadsService
         );
         $agentBackgroundJob = $this->detachIntoBackgroundJob($browserDownload, $callProvenance);
-        return $this->buildDownloadResponse($browserDownload, $browserDownloadAnswersService->buildHeldFilesAnswer($browserDownload, $agentBackgroundJob), $browserDownloadAnswersService, null, $agentBackgroundJob);
+        return $this->buildDownloadResponse($browserDownload, $browserDownloadAnswersService->buildHeldFilesAnswer($browserDownload, $agentBackgroundJob), $browserDownloadAnswersService, null, $agentBackgroundJob, $callProvenance, __FUNCTION__, $browserDownloadsService);
     }
 
     /** The list as the answer shows it: totals per kind, one line per asset, the cursor of the next page */

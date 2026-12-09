@@ -4,6 +4,16 @@ declare(strict_types=1);
 
 namespace DDD\Presentation\Mcp\Client\Browser;
 
+use DDD\Domain\AI\Entities\Browser\Files\BrowserStoredFile;
+use DDD\Domain\AI\Services\Browser\Agents\Downloads\BrowserDownloadOutcomesService;
+use DDD\Domain\AI\Services\Browser\Agents\Downloads\BrowserDownloadConversationFilesService;
+use DDD\Domain\AI\Entities\Conversations\FileChanges\AgentConversationDownloadedFiles;
+use DDD\Domain\AI\Entities\Conversations\FileChanges\AgentConversationDownloadedFile;
+use DDD\Domain\AI\Entities\Conversations\Messages\Outcomes\ToolCallOutcomeText;
+use DDD\Domain\AI\Entities\Conversations\Messages\Outcomes\ToolCallOutcomeTarget;
+use DDD\Domain\AI\Entities\Conversations\Messages\Outcomes\ToolCallOutcomeIssue;
+use DDD\Domain\AI\Entities\Conversations\Messages\Outcomes\ToolCallOutcomeFileReference;
+use DDD\Domain\AI\Entities\Conversations\Messages\Outcomes\ToolCallOutcome;
 use DDD\Domain\AI\Entities\Conversations\Agent\AgentToolCallProvenance;
 use DDD\Domain\AI\Entities\Browser\BrowserAccountRights;
 use DDD\Domain\AI\Entities\MCPPackages\MCPPackage;
@@ -100,10 +110,16 @@ class BrowserDesignAssetsMCPPackage extends MCPPackage
         $fileSinkContext = $browserAgentSessionsService->buildFileSinkContext($callProvenance, __FUNCTION__);
         $lines = [];
         $storedCount = 0;
+        // the conversation view: the stored files under this call, an outcome with what was left out
+        $toolCallOutcome = ToolCallOutcome::of('web.assetsExported', ToolCallOutcome::STATUS_DONE, $browserSession->currentUrl !== null ? ToolCallOutcomeTarget::url($browserSession->currentUrl) : null);
+        $agentConversationDownloadedFiles = new AgentConversationDownloadedFiles();
+        $unsavedCount = 0;
         foreach ($browserSessionAnswer->assetFiles?->getElements() ?? [] as $browserAssetFile) {
             $bytes = base64_decode((string)$browserAssetFile->content, true);
             if ($bytes === false || $bytes === '') {
                 $lines[] = '- ' . ($browserAssetFile->name ?? 'a file') . ': not saved (the renderer answered empty or unreadable bytes)';
+                $unsavedCount++;
+                $toolCallOutcome->addIssue($browserAssetFile->kind, $browserAssetFile->sourceUrl !== null ? ToolCallOutcomeText::shortenAddress($browserAssetFile->sourceUrl) : $browserAssetFile->name, BrowserDownloadOutcomesService::REASON_NOT_SAVED);
                 continue;
             }
             $browserFileToStore = new BrowserFileToStore();
@@ -119,9 +135,19 @@ class BrowserDesignAssetsMCPPackage extends MCPPackage
             $browserStoredFile = $browserFileSinksService->storeFile($browserFileToStore, $fileSinkContext);
             if (!$browserStoredFile->isStored()) {
                 $lines[] = '- ' . $browserFileToStore->fileName . ': not saved (' . $browserStoredFile->refusalReason . ')';
+                $unsavedCount++;
+                $toolCallOutcome->addIssue($browserFileToStore->kind, $browserFileToStore->fileName, BrowserDownloadOutcomesService::mapReasonCode($browserStoredFile->refusalReason, $browserStoredFile->getState() === BrowserStoredFile::STATE_QUARANTINED));
                 continue;
             }
             $storedCount++;
+            $storedPath = (string)$browserStoredFile->path;
+            $storedSize = $browserStoredFile->sizeBytes ?? strlen($bytes);
+            $storedContentType = $browserStoredFile->contentType ?? $browserFileToStore->contentType;
+            $driveNodeId = BrowserDownloadConversationFilesService::parseDriveNodeId($browserStoredFile->reference);
+            $toolCallOutcome->addFileReference(ToolCallOutcomeFileReference::of($storedPath, $browserFileToStore->kind, $storedSize, $storedContentType, $driveNodeId));
+            $agentConversationDownloadedFile = AgentConversationDownloadedFile::of($storedPath, $browserFileToStore->kind, $storedSize, $storedContentType, $browserStoredFile->sha256, $browserAssetFile->sourceUrl);
+            $agentConversationDownloadedFile->driveNodeId = $driveNodeId;
+            $agentConversationDownloadedFiles->add($agentConversationDownloadedFile);
             $lines[] = '- ' . ($browserStoredFile->reference !== null ? $browserStoredFile->reference . ' (' . $browserStoredFile->path . ')' : $browserStoredFile->path) . ' · ' . ($browserStoredFile->contentType ?? $browserFileToStore->contentType) . ' · '
                 . number_format(($browserStoredFile->sizeBytes ?? strlen($bytes)) / 1024, 1) . ' KB · untrusted · from ' . $browserAssetFile->sourceUrl;
             $browserSessionsService->recordEvent($browserSession, BrowserSessionEvent::EVENT_ASSET_STORED, __FUNCTION__, $browserAssetFile->sourceUrl, (string)$browserStoredFile->path);
@@ -129,8 +155,10 @@ class BrowserDesignAssetsMCPPackage extends MCPPackage
         // what the renderer left out, each with its reason; an unsure logo with its candidates
         $hasUnsureLogo = false;
         foreach ($browserSessionAnswer->skippedFiles?->getElements() ?? [] as $browserCaptureSkippedFile) {
+            $unsavedCount++;
             if ($browserCaptureSkippedFile->isUnsureLogo()) {
                 $hasUnsureLogo = true;
+                $toolCallOutcome->addIssue('logo', null, BrowserDownloadOutcomesService::REASON_NOT_FOUND, ToolCallOutcomeIssue::SEVERITY_INFO);
                 $lines[] = '- logo: not saved (UNSURE: no candidate is clearly ahead). Candidates:';
                 foreach ($browserCaptureSkippedFile->logoCandidates?->describeLines() ?? [] as $candidateLine) {
                     $lines[] = '  ' . $candidateLine;
@@ -140,6 +168,22 @@ class BrowserDesignAssetsMCPPackage extends MCPPackage
             $lines[] = '- ' . ($browserCaptureSkippedFile->name ?? $browserCaptureSkippedFile->role ?? 'a file')
                 . ($browserCaptureSkippedFile->sourceUrl !== null ? ' from ' . $browserCaptureSkippedFile->sourceUrl : '')
                 . ': not fetched (' . ($browserCaptureSkippedFile->reason ?? 'no reason given') . ')';
+            $toolCallOutcome->addIssue(
+                $browserCaptureSkippedFile->role,
+                $browserCaptureSkippedFile->sourceUrl !== null ? ToolCallOutcomeText::shortenAddress($browserCaptureSkippedFile->sourceUrl) : $browserCaptureSkippedFile->name,
+                BrowserDownloadOutcomesService::mapReasonCode($browserCaptureSkippedFile->reason, false)
+            );
+        }
+        $toolCallOutcome->addCount('files', $storedCount);
+        $toolCallOutcome->setStatus(BrowserDownloadOutcomesService::findStatusOfCounts($storedCount, $unsavedCount));
+        if (in_array('logo', $kinds, true) && $browserSession->currentUrl !== null) {
+            $toolCallOutcome->setAttemptKey(ToolCallOutcome::buildAttemptKey('logo', $browserSession->currentUrl));
+        }
+        $callProvenance->reportOutcome($toolCallOutcome);
+        if ($agentConversationDownloadedFiles->count() > 0) {
+            /** @var BrowserDownloadConversationFilesService $browserDownloadConversationFilesService */
+            $browserDownloadConversationFilesService = DDDService::instance()->getService(BrowserDownloadConversationFilesService::class);
+            $browserDownloadConversationFilesService->recordStoredFilesOfCall($callProvenance, $agentConversationDownloadedFiles, __FUNCTION__, $browserSession->currentUrl);
         }
         if ($lines === []) {
             return BrowserGuidedMcpResponseDto::withText('The page offers no files of the kinds ' . implode(', ', $kinds) . '.');

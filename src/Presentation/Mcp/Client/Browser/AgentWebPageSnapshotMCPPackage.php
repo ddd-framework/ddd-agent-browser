@@ -100,10 +100,11 @@ class AgentWebPageSnapshotMCPPackage extends AgentWebSavesMCPPackage
             $browserAgentSessionsService,
             $browserDownloadsService,
             $callProvenance,
-            __FUNCTION__
+            __FUNCTION__,
+            $browserDownloadsService
         );
         $agentBackgroundJob = $this->detachIntoBackgroundJob($browserDownload, $callProvenance);
-        $webDownloadMcpResponseDto = $this->buildDownloadResponse($browserDownload, $browserDownloadAnswersService->buildHeldFilesAnswer($browserDownload, $agentBackgroundJob), $browserDownloadAnswersService, null, $agentBackgroundJob);
+        $webDownloadMcpResponseDto = $this->buildDownloadResponse($browserDownload, $browserDownloadAnswersService->buildHeldFilesAnswer($browserDownload, $agentBackgroundJob), $browserDownloadAnswersService, null, $agentBackgroundJob, $callProvenance, __FUNCTION__, $browserDownloadsService);
         $webDownloadMcpResponseDto->addGuidanceLine(static::SNAPSHOT_GUIDANCE);
         return $webDownloadMcpResponseDto;
     }
