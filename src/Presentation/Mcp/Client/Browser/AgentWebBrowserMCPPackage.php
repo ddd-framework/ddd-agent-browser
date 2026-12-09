@@ -48,7 +48,7 @@ use DDD\Presentation\Mcp\Client\Browser\Dtos\BrowserTypeRequestDto;
 use DDD\Presentation\Mcp\Dtos\MCPToolResponse;
 
 /**
- * Interactive browsing for staff agents: one fresh browser context per conversation on the renderer's sessions
+ * Interactive browsing for accounts with the right useBrowser: one fresh browser context per conversation on the renderer's sessions
  * deployment (no profile, no logins), driven by an accessibility snapshot with refs. Every tool is a READ for the
  * platform and returns untrusted content. A model-written URL or typed text runs only with a known origin (else the
  * operator's consent), and a submission the renderer stopped runs only after the operator's yes, once.
@@ -58,7 +58,7 @@ class AgentWebBrowserMCPPackage extends AgentWebSavesMCPPackage
 {
     public static ?string $name = 'agent.web.browser';
 
-    public static ?string $description = 'Drive a real browser for staff: browserNavigate, browserSnapshot (outline, interactive refs, text), browserClick, browserType, browserSelectOption, browserPressKey, browserScroll, browserScreenshot, browserTabs, browserClose.';
+    public static ?string $description = 'Drive a real browser: browserNavigate, browserSnapshot (outline, interactive refs, text), browserClick, browserType, browserSelectOption, browserPressKey, browserScroll, browserScreenshot, browserTabs, browserClose.';
 
     public const array SNAPSHOT_MODES = ['outline', 'interactive', 'text'];
     public const array SCROLL_DIRECTIONS = ['down', 'up', 'top', 'bottom'];
@@ -164,17 +164,20 @@ class AgentWebBrowserMCPPackage extends AgentWebSavesMCPPackage
      * changed region. A click that would send a form to another site, or post a form, stops and asks the operator.
      * `download: true` for a button or link that downloads a file (a PDF behind a button): the file is saved into the
      * own drive (<web root>/<domain>/files, or `folder`) and the answer names it, or why it was refused; a download a
-     * click starts is saved in any case.
+     * click starts is saved in any case. `upload` (files of the own drive, `drive/812` or a path) fills the file chooser
+     * the click opens (an upload button or file field), where the platform allows uploads; the operator confirms the
+     * files first, and sending the form asks again.
      *
      * @example {"ref": "e12"}
      * @example {"ref": "e31", "download": true}
+     * @example {"ref": "e44", "upload": ["drive/812"]}
      */
     #[MCPTool]
     #[MCPToolEffect(MCPToolEffect::READ)]
     #[MCPToolReturnsUntrustedContent('the text of a third-party web page')]
     #[MCPToolRefreshesState('a click changes the page')]
     #[MCPToolExecutionTimeout(180, 'an action the renderer stops as a submission and its released repeat (PHP waits up to 65 s per renderer call), plus the detach window of a click download')]
-    #[MCPToolSummary('Click a ref (link/button) of the newest snapshot; answers what changed. download: true saves the file the click downloads into the drive. A form submission stops for the operator\'s yes.')]
+    #[MCPToolSummary('Click a ref (link/button) of the newest snapshot; answers what changed. download: true saves the file the click downloads into the drive; upload: drive files for the file chooser it opens. A form submission stops for the operator\'s yes.')]
     public function browserClick(
         BrowserClickRequestDto $requestDto,
         BrowserAgentSessionsService $browserAgentSessionsService,
@@ -190,9 +193,18 @@ class AgentWebBrowserMCPPackage extends AgentWebSavesMCPPackage
         $browserSessionRequest = $this->buildActRequest('click', $requestDto->ref);
         static::throwUnlessValidRef($browserSessionRequest->ref, __FUNCTION__, true);
         $browserSessionRequest->sessionKey = $browserSession->sessionKey;
+        $browserSessionUploads = null;
+        if ($requestDto->upload !== null) {
+            $browserSessionUploads = $browserAgentSessionsService->uploadDriveFilesIntoSession($callProvenance, $browserSession, array_values(array_filter(array_map('strval', $requestDto->upload), 'strlen')), __FUNCTION__);
+            $browserSessionRequest->uploadIds = $browserSessionUploads->uploadIds;
+        }
         $browserSessionAnswer = $browserAgentSessionsService->runActWithSubmissionRule($callProvenance, $browserSession, $browserSessionRequest, __FUNCTION__);
         $this->throwIfRefused($browserSessionAnswer, $browserAgentAnswersService);
+        $browserAgentSessionsService->markConsentUsed($callProvenance, $browserSessionUploads?->ownerConsentReservation);
         $browserGuidedMcpResponseDto = BrowserGuidedMcpResponseDto::withText($browserAgentAnswersService->buildActText($browserSessionAnswer, 'Clicked ' . $requestDto->ref));
+        foreach ($browserSessionAnswer->fileChooserOutcomes?->getElements() ?? [] as $browserFileChooserOutcome) {
+            $browserGuidedMcpResponseDto->text .= "\n" . $browserFileChooserOutcome->describe();
+        }
         $downloadLines = [];
         foreach ($browserSessionAnswer->clickDownloads?->getElements() ?? [] as $browserClickDownload) {
             $downloadLines[] = $this->saveClickDownload($browserClickDownload, $browserSession, $folderPath, $browserGuidedMcpResponseDto, $browserAgentSessionsService, $browserDownloadsService, $browserDownloadAnswersService, $browserFileSinksService, $callProvenance);

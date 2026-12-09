@@ -1,5 +1,5 @@
-// One browser session: a fresh browser context (no profile, no logins, cookies only until the session ends), up to 3
-// tabs, driven by refs from accessibility snapshots. Every request of every tab, frame, worker and redirect hop passes
+// One browser session: a fresh browser context (no profile, no logins, cookies only until the session ends), up to
+// RENDER_SESSION_MAX_TABS tabs (6), driven by refs from accessibility snapshots. Every request of every tab, frame, worker and redirect hop passes
 // the address guard and the submission rule (CDP Fetch per tab; site isolation is off, see chrome.mjs). A Playwright
 // route on the context is the second layer: it holds back every request of a page the CDP guard has not adopted yet
 // (a popup), and checks the first URL of every request once more.
@@ -24,22 +24,24 @@ import { buildLogoContactSheet, describeLogoCandidate, exportLogoCandidate, find
 import { guardedFetch } from '../fetch.mjs';
 import { SETTINGS, capRequested } from '../settings.mjs';
 
+/** The session limits; the environment sets them (lib/settings.mjs, RENDER_SESSION_*). */
 export const SESSION_LIMITS = {
-  maxTabs: 3,
+  maxTabs: SETTINGS.sessionMaxTabs,
   idleMs: 5 * 60_000,
   idleWithConsentMs: 15 * 60_000,
   maxAgeMs: 30 * 60_000,
-  maxNavigations: 60,
-  maxTransferBytes: 200_000_000,
-  releaseTtlMs: 15 * 60_000,
-  navigationGapMs: 1000,
-  maxRedirectHops: 5,
-  maxEvents: 1000,
+  maxNavigations: SETTINGS.sessionMaxNavigations,
+  maxTransferBytes: SETTINGS.sessionMaxTransferBytes,
+  releaseTtlMs: SETTINGS.sessionReleaseTtlMs,
+  navigationGapMs: SETTINGS.sessionNavigationGapMs,
+  maxRedirectHops: SETTINGS.sessionMaxRedirectHops,
+  maxEvents: SETTINGS.sessionMaxEvents,
+  maxQueuedActions: SETTINGS.sessionMaxQueuedActions,
 };
 
-const MAX_IMAGE_BYTES = 15_000_000;
-const CONSENT_BUDGET_MS = 4000;
-const ACTION_TIMEOUT_MS = 10_000;
+const MAX_IMAGE_BYTES = SETTINGS.screenshotMaxBytes;
+const CONSENT_BUDGET_MS = SETTINGS.consentBudgetMs;
+const ACTION_TIMEOUT_MS = SETTINGS.elementActionTimeoutMs;
 const PAYMENT_HOSTS = /(^|\.)(stripe\.com|stripe\.network|adyen\.com|adyenpayments\.com|paypal\.com|paypalobjects\.com|braintreegateway\.com|klarna\.com|checkout\.com|mollie\.com|unzer\.com|computop\.com|worldpay\.com|payone\.com|sumup\.com)$/i;
 
 const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
@@ -118,6 +120,12 @@ export class BrowserSession {
     this.downloadBytes = 0;
     this.downloadsDuringAction = null;
     this.downloadsOutsideAction = [];
+    // files the caller handed for a page's file chooser (only with allowFileUploads): id → {name, mimeType, parts, size, complete}
+    this.uploads = new Map();
+    this.uploadSeq = 0;
+    this.uploadBytes = 0;
+    this.uploadsForClick = null;
+    this.fileChoosersDuringAction = null;
   }
 
   /** @returns {number} The cap of one click download in this session */
@@ -137,8 +145,9 @@ export class BrowserSession {
       ignoreHTTPSErrors: true,
       // downloads only when the caller switched click downloads on; otherwise the browser denies them
       acceptDownloads: Boolean(this.options.acceptClickDownloads),
+      // fixed: a service worker's requests would pass neither guard layer
       serviceWorkers: 'block',
-      permissions: [],
+      permissions: SETTINGS.sessionPermissions,
     };
     if (device === 'mobile') Object.assign(contextOptions, { isMobile: true, hasTouch: true });
     this.context = await this.browser.newContext(contextOptions);
@@ -175,7 +184,7 @@ export class BrowserSession {
    * @param {number} timeoutMs
    */
   run(work, timeoutMs) {
-    if (this.queued >= 3) return Promise.resolve(outcome('BUSY', { message: 'the session is still working on earlier actions' }));
+    if (this.queued >= (this.limits.maxQueuedActions ?? SETTINGS.sessionMaxQueuedActions)) return Promise.resolve(outcome('BUSY', { message: 'the session is still working on earlier actions' }));
     this.queued++;
     const task = this.queue.then(async () => {
       if (this.closed) return outcome('SESSION_GONE', { cause: this.closed.cause });
@@ -277,11 +286,14 @@ export class BrowserSession {
     page.on('dialog', dialog => {
       tab.dialogs.push({ type: dialog.type(), message: clip(dialog.message(), 200) });
       this.event('dialog', { tab: id, type: dialog.type(), message: clip(dialog.message(), 200) });
-      dialog.dismiss().catch(() => {});
+      (SETTINGS.sessionDialogs === 'accept' ? dialog.accept() : dialog.dismiss()).catch(() => {});
     });
     page.on('download', download => { this.onDownload(tab, download); });
-    // a listener means no native file dialog opens; nothing is ever chosen
-    page.on('filechooser', () => this.event('fileUploadRefused', { tab: id }));
+    // a listener means no native file dialog opens; files are chosen only from the uploads of the running click
+    page.on('filechooser', fileChooser => {
+      if (this.fileChoosersDuringAction) this.fileChoosersDuringAction.push(this.onFileChooser(id, fileChooser));
+      else this.event('fileUploadRefused', { tab: id, why: 'outside an action' });
+    });
     page.on('close', () => {
       this.tabs.delete(id);
       if (this.activeTab === id) this.activeTab = this.tabs.keys().next().value ?? null;
@@ -535,6 +547,16 @@ export class BrowserSession {
   async navigateTab(tab, url) {
     this.downloadsDuringAction = [...this.downloadsOutsideAction];
     this.downloadsOutsideAction = [];
+    this.fileChoosersDuringAction = [];
+    this.uploadsForClick = null;
+    if (request.uploadIds) {
+      const refusal = this.uploadRefusal(request.uploadIds);
+      if (refusal) {
+        this.fileChoosersDuringAction = null;
+        return outcome(refusal.reason, { tab: tab.id, ref: request.ref, message: refusal.message });
+      }
+      this.uploadsForClick = request.uploadIds.map(uploadId => this.uploads.get(uploadId));
+    }
     try {
       const result = await this.navigateTabOnce(tab, url);
       const downloads = await Promise.all(this.downloadsDuringAction);
@@ -677,6 +699,8 @@ export class BrowserSession {
         this.disarmReleases();
         this.downloadsOutsideAction.push(...this.downloadsDuringAction);
         this.downloadsDuringAction = null;
+        this.fileChoosersDuringAction = null;
+        this.uploadsForClick = null;
         return outcome(/Timeout/i.test(message) ? 'ACTION_TIMEOUT' : 'ACTION_FAILED', { tab: tab.id, ref: request.ref, message: clip(message, 200) });
       }
     }
@@ -685,6 +709,11 @@ export class BrowserSession {
     // a download the action started: stored or refused, never silently (each waits for its file, DOWNLOAD_WAIT_MS)
     const downloads = await Promise.all(this.downloadsDuringAction ?? []);
     this.downloadsDuringAction = null;
+    // a file chooser the action opened: filled with the click's uploads, or refused with the reason
+    const fileChoosers = await Promise.all(this.fileChoosersDuringAction ?? []);
+    this.fileChoosersDuringAction = null;
+    const uploadsWereGiven = this.uploadsForClick !== null;
+    this.uploadsForClick = null;
     const navigated = tab.navigationId !== navigationBefore;
     const submissions = this.submissionsSince(submissionsBefore);
     const facts = await this.pageFacts(tab);
@@ -699,6 +728,7 @@ export class BrowserSession {
     const result = {
       tab: tab.id, url: facts.url, title: facts.title, navigated, changed,
       newTabs: this.popupsDuringAction, dialogs: tab.dialogs.slice(dialogsBefore), released: this.releasedDuringAction, downloads,
+      ...(fileChoosers.length || uploadsWereGiven ? { fileChoosers: fileChoosers.length ? fileChoosers : [{ state: 'none', message: 'the click opened no file chooser; nothing was chosen' }] } : {}),
       ...(request.releaseToken ? { releaseUsed: this.releasedDuringAction.length > 0 } : {}),
     };
     this.popupsDuringAction = null;
@@ -1014,6 +1044,74 @@ export class BrowserSession {
     return outcome('OK', { events, nextSeq: this.eventSeq, open: !this.closed, navigations: this.navigationCount, transferBytes: this.transferBytes, createdAt: new Date(this.createdAt).toISOString() });
   }
 
+  // ---- file uploads (a session opened with allowFileUploads; the caller chooses the files, never the page)
+
+  /**
+   * One part of a file for a later click's file chooser.
+   *
+   * @param {{uploadId: string|null, name?: string, mimeType?: string, content: string, offset: number, final: boolean}} request
+   */
+  uploadAction(request) {
+    if (!this.options.allowFileUploads) return outcome('UPLOADS_OFF', { message: 'this session takes no file uploads (the host did not switch them on)' });
+    const bytes = Buffer.from(request.content, 'base64');
+    let upload;
+    let uploadId = request.uploadId;
+    if (uploadId) {
+      upload = this.uploads.get(uploadId);
+      if (!upload) return outcome('UPLOAD_UNKNOWN', { uploadId, message: 'no such upload in this session' });
+      if (upload.complete) return outcome('UPLOAD_COMPLETE', { uploadId, message: 'the upload is complete already' });
+      if (request.offset !== upload.size) return outcome('UPLOAD_OFFSET', { uploadId, size: upload.size, message: `the next part starts at ${upload.size}` });
+    } else {
+      uploadId = `u${++this.uploadSeq}`;
+      upload = { name: request.name, mimeType: request.mimeType, parts: [], size: 0, complete: false };
+      this.uploads.set(uploadId, upload);
+    }
+    if (upload.size + bytes.length > SETTINGS.uploadMaxBytes || this.uploadBytes + bytes.length > SETTINGS.uploadSessionBytes) {
+      this.uploadBytes -= upload.size;
+      this.uploads.delete(uploadId);
+      this.event('uploadRefused', { uploadId, name: upload.name, why: 'TOO_LARGE' });
+      return outcome('TOO_LARGE', { uploadId, message: `an upload may have at most ${SETTINGS.uploadMaxBytes} bytes, the session's uploads ${SETTINGS.uploadSessionBytes}` });
+    }
+    upload.parts.push(bytes);
+    upload.size += bytes.length;
+    this.uploadBytes += bytes.length;
+    upload.complete = request.final;
+    if (upload.complete) this.event('uploadReceived', { uploadId, name: upload.name, size: upload.size });
+    return outcome('OK', { uploadId, name: upload.name, size: upload.size, complete: upload.complete });
+  }
+
+  /**
+   * @param {string[]} uploadIds
+   * @returns {{reason: string, message: string}|null}
+   */
+  uploadRefusal(uploadIds) {
+    if (!this.options.allowFileUploads) return { reason: 'UPLOADS_OFF', message: 'this session takes no file uploads (the host did not switch them on)' };
+    const missing = uploadIds.filter(uploadId => !this.uploads.get(uploadId)?.complete);
+    return missing.length ? { reason: 'UPLOAD_UNKNOWN', message: `not uploaded completely: ${missing.join(', ')}` } : null;
+  }
+
+  /**
+   * A file chooser during an action: filled with the click's complete uploads (their names count as typed text, so a
+   * request that carries them needs the operator's yes), else refused with the reason.
+   */
+  async onFileChooser(tabId, fileChooser) {
+    const uploads = this.uploadsForClick;
+    if (!this.options.allowFileUploads || !uploads) {
+      const reason = this.options.allowFileUploads ? 'NO_FILES' : 'UPLOADS_OFF';
+      this.event('fileUploadRefused', { tab: tabId, why: reason });
+      return { state: 'refused', reason, message: reason === 'UPLOADS_OFF' ? 'file uploads are switched off for this session' : 'the click named no files to choose' };
+    }
+    const chosen = fileChooser.isMultiple() ? uploads : uploads.slice(0, 1);
+    try {
+      await fileChooser.setFiles(chosen.map(upload => ({ name: upload.name, mimeType: upload.mimeType, buffer: Buffer.concat(upload.parts) })));
+    } catch (error) {
+      return { state: 'refused', reason: 'CHOOSER_FAILED', message: clip(String(error.message ?? error).split('\n')[0], 200) };
+    }
+    for (const upload of chosen) this.typedTexts.add(upload.name);
+    this.event('fileUploadChosen', { tab: tabId, files: chosen.map(upload => upload.name) });
+    return { state: 'filled', files: chosen.map(upload => ({ name: upload.name, size: upload.size })), ...(chosen.length < uploads.length ? { message: 'the field takes one file; only the first was chosen' } : {}) };
+  }
+
   limitsView() {
     return {
       maxTabs: this.limits.maxTabs, idleSeconds: this.limits.idleMs / 1000, idleWithConsentSeconds: this.limits.idleWithConsentMs / 1000,
@@ -1022,6 +1120,9 @@ export class BrowserSession {
       captureStoreBytes: this.captureStore.maxBytes, assetMaxFileBytes: SETTINGS.assetMaxFileBytes,
       acceptClickDownloads: Boolean(this.options.acceptClickDownloads), maxDownloadBytes: this.maxDownloadBytes,
       downloadSessionBytes: SETTINGS.downloadSessionBytes,
+      allowFileUploads: Boolean(this.options.allowFileUploads), uploadMaxBytes: SETTINGS.uploadMaxBytes,
+      uploadSessionBytes: SETTINGS.uploadSessionBytes, uploadMaxFilesPerClick: SETTINGS.uploadMaxFilesPerClick,
+      snapshotMaxChars: SETTINGS.snapshotMaxChars,
     };
   }
 }

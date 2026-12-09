@@ -67,6 +67,37 @@ class BrowserWebPageTextSourceServiceTest extends TestCase
         self::assertSame([], $browserWebPageTextSourceService->scriptedBrowserRendererService->receivedRequests);
     }
 
+    public function testAPdfIsReadAsTextOverHttpAndNeverInTheBrowser(): void
+    {
+        $browserWebPageTextSourceService = new ConfiguredBrowserWebPageTextSourceService();
+        $pdfUrl = 'https://www.example.com/files/preise.pdf';
+        $browserWebPageTextSourceService->scriptedGuardedHttpFetchService->resultsByUrl[$pdfUrl] = ScriptedGuardedHttpFetchService::createHtmlResult($pdfUrl, "%PDF-1.4\n% price list", 200, 'application/pdf');
+        $webPageMarkdown = $browserWebPageTextSourceService->getWebPageAsMarkdown($pdfUrl);
+        self::assertTrue($webPageMarkdown->ok);
+        self::assertSame("## Page 1\n\nPrice list\n\n## Page 2\n\nOpening hours", $webPageMarkdown->markdown);
+        self::assertSame('preise.pdf', $webPageMarkdown->title);
+        self::assertSame([], $browserWebPageTextSourceService->scriptedBrowserRendererService->receivedRequests, 'a short PDF is not thin: the browser would only show its viewer');
+        self::assertContains('application/pdf', $browserWebPageTextSourceService->scriptedGuardedHttpFetchService->allowedContentTypesOfFetches[0]);
+        self::assertSame('preise.pdf', $browserWebPageTextSourceService->scriptedDocumentTextExtractionService->extractedFiles[0]->fileName);
+    }
+
+    public function testACutPdfOrBytesThatAreNoPdfAreRefusedAndPdfCanBeSwitchedOff(): void
+    {
+        $browserWebPageTextSourceService = new ConfiguredBrowserWebPageTextSourceService();
+        $pdfUrl = 'https://www.example.com/files/huge.pdf';
+        $cutResult = ScriptedGuardedHttpFetchService::createHtmlResult($pdfUrl, '%PDF-1.4 cut', 200, 'application/pdf');
+        $cutResult->isTruncated = true;
+        $browserWebPageTextSourceService->scriptedGuardedHttpFetchService->resultsByUrl[$pdfUrl] = $cutResult;
+        self::assertSame(WebPageMarkdown::REASON_TOO_LARGE, $browserWebPageTextSourceService->getWebPageAsMarkdown($pdfUrl)->reason);
+
+        $fakeUrl = 'https://www.example.com/files/fake.pdf';
+        $browserWebPageTextSourceService->scriptedGuardedHttpFetchService->resultsByUrl[$fakeUrl] = ScriptedGuardedHttpFetchService::createHtmlResult($fakeUrl, '<html>not a pdf</html>', 200, 'application/pdf');
+        self::assertSame(WebPageMarkdown::REASON_UNSUPPORTED_TYPE, $browserWebPageTextSourceService->readWebPageOverHttp($fakeUrl, null)->reason);
+
+        $browserWebPageTextSourceService->pageTextSettings['httpContentTypes'] = ['text/html', 'text/plain', 'image/svg+xml'];
+        self::assertSame(['text/html', 'text/plain'], $browserWebPageTextSourceService->getHttpContentTypes(), 'only HTML, plain text and PDF are readable');
+    }
+
     public function testAThinPageIsReadAgainInTheBrowserAndTheSessionIsClosed(): void
     {
         $browserWebPageTextSourceService = new ConfiguredBrowserWebPageTextSourceService();

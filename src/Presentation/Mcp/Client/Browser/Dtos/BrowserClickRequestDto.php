@@ -24,4 +24,11 @@ class BrowserClickRequestDto extends RequestDto
     /** @var string|null With `download`: a folder of the own drive (`research/prices`) */
     #[Parameter(in: Parameter::BODY, required: false)]
     public ?string $folder = null;
+
+    /**
+     * @var string[]|null Files of the own drive (`drive/812` or a path) for the file chooser this click opens (an upload
+     *      button or file field); only where the platform allows uploads, after the operator's yes
+     */
+    #[Parameter(in: Parameter::BODY, required: false)]
+    public ?array $upload = null;
 }

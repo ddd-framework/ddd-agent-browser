@@ -45,13 +45,14 @@ class BrowserRendererContract
     public const string SESSION_ACTION_SAVE_ASSETS = 'saveAssets';
     /** @var string The logo candidates with a contact sheet, or the files of one candidate (feature `logoCandidates`) */
     public const string SESSION_ACTION_LOGO = 'logo';
+    public const string SESSION_ACTION_UPLOAD = 'upload';
 
     /** @var string[] Every session route segment */
     public const array SESSION_ACTIONS = [
         self::SESSION_ACTION_OPEN, self::SESSION_ACTION_NAVIGATE, self::SESSION_ACTION_SNAPSHOT, self::SESSION_ACTION_ACT,
         self::SESSION_ACTION_SCREENSHOT, self::SESSION_ACTION_TABS, self::SESSION_ACTION_ANALYSE, self::SESSION_ACTION_FILES,
         self::SESSION_ACTION_LOG, self::SESSION_ACTION_CLOSE, self::SESSION_ACTION_PAGE_SNAPSHOT, self::SESSION_ACTION_ASSETS,
-        self::SESSION_ACTION_SAVE_ASSETS, self::SESSION_ACTION_LOGO,
+        self::SESSION_ACTION_SAVE_ASSETS, self::SESSION_ACTION_LOGO, self::SESSION_ACTION_UPLOAD,
     ];
 
     /** @var string The analysis that answers a page as files for a download (without bytes) */
@@ -77,6 +78,18 @@ class BrowserRendererContract
 
     /** @var string `/healthz` features: the per-request caps `maxFileBytes`, `maxBytes`, `maxDownloadBytes` and the session's `limits` */
     public const string FEATURE_REQUEST_CAPS = 'requestCaps';
+
+    /** @var string Feature: `upload` and a click's `uploadIds` fill a page's file chooser (a session opened with `allowFileUploads`) */
+    public const string FEATURE_FILE_UPLOADS = 'fileUploads';
+
+    /** @var string Feature: the limits come from the environment and `/healthz` names them (`snapshotMaxChars`, `maxTabs`, …) */
+    public const string FEATURE_CONFIGURABLE_LIMITS = 'configurableLimits';
+
+    /** @var int The longest snapshot page a renderer without `configurableLimits` takes (`maxChars`) */
+    public const int LEGACY_SNAPSHOT_MAX_CHARS = 20000;
+
+    /** @var int The bytes one `upload` call carries (base64 inside the renderer's 64 KB JSON body) */
+    public const int UPLOAD_CHUNK_BYTES = 45000;
 
     /** @var string The analysis that exports stylesheets, logo, screenshots and fonts with their bytes */
     public const string ANALYSIS_ASSETS = 'assets';

@@ -149,8 +149,10 @@ class BrowserRendererService extends Service
      * The host's settings a call carries, set unless the caller set them: a call that opens a session (`open`, a
      * `navigate` without key) the click downloads (`AI.Browser.downloads.acceptClickDownloads`, default off, and
      * `maxDownloadBytes`, default 50 MiB); a call that stores files of the page (`analyse assets|capture`,
-     * `saveAssets`, `logo`) the per-file cap `AI.Browser.files.maxFileBytes`. The renderer caps every byte value at its
-     * own limit and ignores fields it does not know (an image before the web tooling routes).
+     * `saveAssets`, `logo`) the per-file cap `AI.Browser.files.maxFileBytes`; an opening call also the file uploads
+     * switch (`AI.Browser.sessions.allowFileUploads`); a snapshot page is shortened to the renderer's
+     * `snapshotMaxChars`. The renderer caps every byte value at its own limit and ignores fields it does not know (an
+     * image before the web tooling routes).
      */
     public function prepareSessionRequest(BrowserSessionRequest $browserSessionRequest): void
     {
@@ -160,8 +162,15 @@ class BrowserRendererService extends Service
                 $browserSessionRequest->maxDownloadBytes ??= $this->getMaxDownloadBytes();
             }
         }
+        if ($browserSessionRequest->opensSession()) {
+            $browserSessionRequest->allowFileUploads ??= $this->allowsFileUploads();
+        }
         if ($browserSessionRequest->storesFilesUnderFileCap()) {
             $browserSessionRequest->maxFileBytes ??= $this->getMaxFileBytes();
+        }
+        // a snapshot page never longer than the renderer takes (an older renderer answers 400 above 20,000)
+        if ($browserSessionRequest->maxChars !== null) {
+            $browserSessionRequest->maxChars = min($browserSessionRequest->maxChars, $this->findRendererSnapshotMaxCharacters());
         }
     }
 
@@ -189,26 +198,61 @@ class BrowserRendererService extends Service
     /** @var int Default of `AI.Browser.files.maxFileBytes` */
     public const int DEFAULT_MAX_FILE_BYTES = 26214400;
 
-    /** @var array<string, int> The renderer's `maxTypedChars` per sessions deployment, as an opening answer named it */
-    protected array $maxTypedCharactersByBaseUrl = [];
+    /** @var string The renderer limit `maxTypedChars` (one typed text) */
+    public const string RENDERER_LIMIT_MAX_TYPED_CHARS = 'maxTypedChars';
+
+    /** @var string The renderer limit `snapshotMaxChars` (the longest snapshot page) */
+    public const string RENDERER_LIMIT_SNAPSHOT_MAX_CHARS = 'snapshotMaxChars';
+
+    /** @var array<string, int> The renderer's limits per sessions deployment and limit name, as an answer named them */
+    protected array $rendererLimitsByKey = [];
 
     /**
-     * Keeps the limits an opening answer names (`limits.maxTypedChars`) for the sessions deployment, shared for ten
-     * minutes: a typed text the renderer would refuse is refused before the call.
+     * Keeps the limits an opening answer (or `/healthz`) names (`maxTypedChars`, `snapshotMaxChars`) for the sessions
+     * deployment, shared for ten minutes: a call the renderer would refuse is shortened or refused before it.
      */
     public function rememberSessionLimits(BrowserSessionAnswer $browserSessionAnswer): void
     {
-        $maxTypedCharacters = $browserSessionAnswer->sessionLimits?->maxTypedCharacters;
-        $sessionBaseUrl = $this->getSessionBaseUrl();
-        if ($maxTypedCharacters === null || $sessionBaseUrl === null) {
+        $browserSessionLimits = $browserSessionAnswer->sessionLimits;
+        if ($browserSessionLimits === null) {
             return;
         }
-        $this->maxTypedCharactersByBaseUrl[$sessionBaseUrl] = $maxTypedCharacters;
+        $this->rememberRendererLimit(static::RENDERER_LIMIT_MAX_TYPED_CHARS, $browserSessionLimits->maxTypedCharacters);
+        $this->rememberRendererLimit(static::RENDERER_LIMIT_SNAPSHOT_MAX_CHARS, $browserSessionLimits->snapshotMaxCharacters);
+    }
+
+    protected function rememberRendererLimit(string $limitName, ?int $limitValue): void
+    {
+        $sessionBaseUrl = $this->getSessionBaseUrl();
+        if ($limitValue === null || $sessionBaseUrl === null) {
+            return;
+        }
+        $limitKey = 'browser.renderer.' . $limitName . '.' . hash('sha256', $sessionBaseUrl);
+        $this->rendererLimitsByKey[$limitKey] = $limitValue;
         try {
-            Cache::instance(Cache::CACHE_GROUP_APC)->set('browser.renderer.maxTypedChars.' . hash('sha256', $sessionBaseUrl), $maxTypedCharacters, Cache::CACHE_TTL_TEN_MINUTES);
+            Cache::instance(Cache::CACHE_GROUP_APC)->set($limitKey, $limitValue, Cache::CACHE_TTL_TEN_MINUTES);
         } catch (Throwable) {
             // without APCu the limit holds for this process
         }
+    }
+
+    /** One limit the sessions deployment named in the last ten minutes; null when none did */
+    public function findRendererLimit(string $limitName): ?int
+    {
+        $sessionBaseUrl = $this->getSessionBaseUrl();
+        if ($sessionBaseUrl === null) {
+            return null;
+        }
+        $limitKey = 'browser.renderer.' . $limitName . '.' . hash('sha256', $sessionBaseUrl);
+        if (isset($this->rendererLimitsByKey[$limitKey])) {
+            return $this->rendererLimitsByKey[$limitKey];
+        }
+        try {
+            $cachedLimit = Cache::instance(Cache::CACHE_GROUP_APC)->get($limitKey);
+        } catch (Throwable) {
+            return null;
+        }
+        return is_int($cachedLimit) && $cachedLimit > 0 ? $cachedLimit : null;
     }
 
     /**
@@ -217,19 +261,22 @@ class BrowserRendererService extends Service
      */
     public function findRendererMaxTypedCharacters(): ?int
     {
-        $sessionBaseUrl = $this->getSessionBaseUrl();
-        if ($sessionBaseUrl === null) {
-            return null;
-        }
-        if (isset($this->maxTypedCharactersByBaseUrl[$sessionBaseUrl])) {
-            return $this->maxTypedCharactersByBaseUrl[$sessionBaseUrl];
-        }
-        try {
-            $cachedMaxTypedCharacters = Cache::instance(Cache::CACHE_GROUP_APC)->get('browser.renderer.maxTypedChars.' . hash('sha256', $sessionBaseUrl));
-        } catch (Throwable) {
-            return null;
-        }
-        return is_int($cachedMaxTypedCharacters) && $cachedMaxTypedCharacters > 0 ? $cachedMaxTypedCharacters : null;
+        return $this->findRendererLimit(static::RENDERER_LIMIT_MAX_TYPED_CHARS);
+    }
+
+    /**
+     * The longest snapshot page the renderer takes: its `snapshotMaxChars` (`RENDER_SNAPSHOT_MAX_CHARS`, 60,000 from
+     * 0.10.0), else the 20,000 of a renderer before `configurableLimits`.
+     */
+    public function findRendererSnapshotMaxCharacters(): int
+    {
+        return $this->findRendererLimit(static::RENDERER_LIMIT_SNAPSHOT_MAX_CHARS) ?? BrowserRendererContract::LEGACY_SNAPSHOT_MAX_CHARS;
+    }
+
+    /** Whether a session fills a page's file chooser with files of the owner's drive (`AI.Browser.sessions.allowFileUploads`) */
+    public function allowsFileUploads(): bool
+    {
+        return (bool)(Config::get('AI.Browser.sessions.allowFileUploads') ?? false);
     }
 
     /**

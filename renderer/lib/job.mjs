@@ -1,5 +1,6 @@
 // The render job as the calling application sends it (already validated there); checked again here so a wrong caller
 // gets a 400 instead of a strange render.
+import { SETTINGS } from './settings.mjs';
 
 const badRequest = message => Object.assign(new Error(message), { statusCode: 400 });
 
@@ -37,13 +38,13 @@ export const validateScreenshotJob = body => {
   const job = {
     url: body.url,
     device: choiceField(body, 'device', 'desktop', ['desktop', 'mobile']),
-    viewportWidth: integerInRange(body, 'viewportWidth', 1024, 320, 1920),
-    viewportHeight: integerInRange(body, 'viewportHeight', 768, 320, 8000),
+    viewportWidth: integerInRange(body, 'viewportWidth', 1024, 320, SETTINGS.pageViewportMaxWidth),
+    viewportHeight: integerInRange(body, 'viewportHeight', 768, 320, SETTINGS.pageViewportMaxHeight),
     fullPage: booleanField(body, 'fullPage', false),
-    maxPageHeight: integerInRange(body, 'maxPageHeight', 20000, 1000, 20000),
-    format: choiceField(body, 'format', 'png', ['png', 'jpeg']),
+    maxPageHeight: integerInRange(body, 'maxPageHeight', Math.min(20000, SETTINGS.screenshotMaxHeight), 1000, SETTINGS.screenshotMaxHeight),
+    format: choiceField(body, 'format', SETTINGS.screenshotFormats[0], SETTINGS.screenshotFormats),
     quality: integerInRange(body, 'quality', 80, 0, 100),
-    density: integerInRange(body, 'density', 1, 1, 3),
+    density: integerInRange(body, 'density', 1, 1, SETTINGS.pageMaxDensity),
     waitUntil: choiceField(body, 'waitUntil', 'domcontentloaded', ['domcontentloaded', 'load', 'networkidle0', 'networkidle2']),
     minWaitSeconds: numberInRange(body, 'minWaitSeconds', 2, 0, 10),
     domTimeoutSeconds: integerInRange(body, 'domTimeoutSeconds', 20, 5, 45),

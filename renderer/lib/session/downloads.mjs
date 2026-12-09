@@ -5,9 +5,10 @@
 // capture store (one capture of kind `download`) and the temporary file deleted. The click's answer names the stored
 // file; the caller takes its bytes with `files`. Never opened, never executed.
 import fs from 'node:fs';
+import { SETTINGS } from '../settings.mjs';
 
 /** How long a click waits for its download to finish before the download is cancelled. */
-export const DOWNLOAD_WAIT_MS = 30_000;
+export const DOWNLOAD_WAIT_MS = SETTINGS.downloadWaitMs;
 const POLL_MS = 200;
 
 /**

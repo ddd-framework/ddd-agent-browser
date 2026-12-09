@@ -6,11 +6,12 @@ import { launchChrome, LOCALE, TIMEZONE } from './chrome.mjs';
 import { AddressGuard } from './guard.mjs';
 import { detectBotChallenge } from './challenge.mjs';
 import { ConsentHandler } from './consent.mjs';
+import { SETTINGS } from './settings.mjs';
 
-const MAX_IMAGE_BYTES = 15_000_000;
-const MAX_TRANSFER_BYTES = 20_000_000;
-const CONSENT_BUDGET_MS = 4000;
-const NETWORK_IDLE_MS = 500;
+const MAX_IMAGE_BYTES = SETTINGS.screenshotMaxBytes;
+const MAX_TRANSFER_BYTES = SETTINGS.pageMaxTransferBytes;
+const CONSENT_BUDGET_MS = SETTINGS.consentBudgetMs;
+const NETWORK_IDLE_MS = SETTINGS.networkIdleMs;
 
 const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 

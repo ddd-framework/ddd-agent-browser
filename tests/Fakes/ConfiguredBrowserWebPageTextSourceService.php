@@ -7,6 +7,7 @@ namespace DDD\Tests\Browser\Fakes;
 use DDD\Domain\AI\Services\Browser\BrowserHtmlMarkdownService;
 use DDD\Domain\AI\Services\Browser\BrowserRendererService;
 use DDD\Domain\AI\Services\Browser\PageText\BrowserWebPageTextSourceService;
+use DDD\Domain\AI\Services\Documents\AgentDocumentTextExtractionService;
 use DDD\Infrastructure\Services\GuardedHttpFetchService;
 
 /** The page reader with its settings, its fetch and its renderer set by the test */
@@ -19,10 +20,18 @@ class ConfiguredBrowserWebPageTextSourceService extends BrowserWebPageTextSource
 
     public BrowserRendererService $scriptedBrowserRendererService;
 
+    public ScriptedDocumentTextExtractionService $scriptedDocumentTextExtractionService;
+
     public function __construct()
     {
         $this->scriptedGuardedHttpFetchService = new ScriptedGuardedHttpFetchService();
         $this->scriptedBrowserRendererService = new ScriptedSessionBrowserRendererService();
+        $this->scriptedDocumentTextExtractionService = new ScriptedDocumentTextExtractionService();
+    }
+
+    protected function getDocumentTextExtractionService(): ?AgentDocumentTextExtractionService
+    {
+        return $this->scriptedDocumentTextExtractionService;
     }
 
     protected function readPageTextSetting(string $settingName, mixed $default): mixed

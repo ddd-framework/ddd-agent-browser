@@ -289,6 +289,22 @@ class AgentWebSessionSavesTest extends TestCase
         self::assertSame(BrowserRendererService::DEFAULT_MAX_FILE_BYTES, $scriptedRenderer->receivedRequests[2]->maxFileBytes, 'AI.Browser.files.maxFileBytes is no dead key');
     }
 
+    public function testASnapshotPageIsShortenedToWhatTheRendererTakes(): void
+    {
+        $scriptedRenderer = $this->wiredBrowserDownloadsService->scriptedDownloadRendererService;
+        $snapshotRequest = BrowserSessionRequest::forAction(BrowserRendererContract::SESSION_ACTION_SNAPSHOT, 's9');
+        $snapshotRequest->maxChars = 60000;
+        $scriptedRenderer->runSessionAction($snapshotRequest);
+        self::assertSame(BrowserRendererContract::LEGACY_SNAPSHOT_MAX_CHARS, $scriptedRenderer->receivedRequests[0]->maxChars, 'a renderer before 0.10.0 refuses more than 20,000');
+
+        $scriptedRenderer->scriptedAnswers[] = $this->answer(BrowserRendererContract::SESSION_ACTION_OPEN, (object)['reason' => 'OK', 'sessionKey' => 's9', 'limits' => (object)['snapshotMaxChars' => 60000, 'maxTabs' => 6]]);
+        $scriptedRenderer->runSessionAction(BrowserSessionRequest::forAction(BrowserRendererContract::SESSION_ACTION_OPEN));
+        $nextSnapshotRequest = BrowserSessionRequest::forAction(BrowserRendererContract::SESSION_ACTION_SNAPSHOT, 's9');
+        $nextSnapshotRequest->maxChars = 60000;
+        $scriptedRenderer->runSessionAction($nextSnapshotRequest);
+        self::assertSame(60000, $scriptedRenderer->receivedRequests[2]->maxChars);
+    }
+
     public function testASessionWithClickDownloadsOnSendsTheCap(): void
     {
         $clickDownloadsRenderer = new ClickDownloadsOnBrowserRendererService();
@@ -296,7 +312,7 @@ class AgentWebSessionSavesTest extends TestCase
         $clickDownloadsRenderer->runSessionAction($openRequest);
         self::assertTrue($clickDownloadsRenderer->receivedRequests[0]->acceptClickDownloads);
         self::assertSame(52428800, $clickDownloadsRenderer->receivedRequests[0]->maxDownloadBytes);
-        self::assertSame(['acceptClickDownloads' => true, 'maxDownloadBytes' => 52428800], $clickDownloadsRenderer->receivedRequests[0]->toRendererBody());
+        self::assertSame(['acceptClickDownloads' => true, 'maxDownloadBytes' => 52428800, 'allowFileUploads' => false], $clickDownloadsRenderer->receivedRequests[0]->toRendererBody(), 'file uploads off unless the host switched them on');
     }
 
     protected function buildAnswersService(): BrowserDownloadAnswersService

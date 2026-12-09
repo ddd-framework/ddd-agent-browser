@@ -4,7 +4,7 @@ requiredAccountRights: ['useBrowser']
 decisionCriteria: "The task needs a real browser on a website: several steps on a site, a click, a field, a menu, a cookie banner, a look at the page as it is now."
 shortDescription: "drives a real browser: open pages, read them by snapshot, click, type, screenshots, tabs"
 description: >-
-  Interactive browser session for staff (one per conversation, no logins). Open pages with browserNavigate,
+  Interactive browser session (one per conversation, no logins). Open pages with browserNavigate,
   read them with browserSnapshot (outline, interactive refs, text), act by ref with browserClick, browserType,
   browserSelectOption, browserPressKey, browserScroll, see the current state with browserScreenshot, manage tabs
   with browserTabs, end with browserClose. Use when the task is to find something on a site across pages, follow
@@ -29,6 +29,10 @@ say so.
 
 **Forms.** A form that sends data stops before anything leaves: the tool names the target, the fields and the values
 and asks the operator. After the operator's yes, repeat exactly the same action once.
+
+**Files into a page.** An upload button or file field: `browserClick` on it with `upload` (files of the own drive,
+`drive/812` or a path). Only files the operator means; the tool asks the operator unless they named the file. Where
+uploads are switched off the answer says so: tell the operator to upload it themselves, do not look for a way around.
 
 **Refusals.** `BLOCKED` (a private address): do not retry. `BOT_CHALLENGE`: never worked around, one attempt per site.
 `BUSY`: wait the seconds named. `SESSION_GONE`: navigate again.

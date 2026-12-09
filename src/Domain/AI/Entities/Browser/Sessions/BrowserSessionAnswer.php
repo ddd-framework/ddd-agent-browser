@@ -24,6 +24,8 @@ use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserAssetFile;
 use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserAssetFiles;
 use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserClickDownload;
 use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserClickDownloads;
+use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserFileChooserOutcome;
+use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserFileChooserOutcomes;
 use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserLogoCandidate;
 use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserLogoCandidates;
 use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserPageAsset;
@@ -156,6 +158,18 @@ class BrowserSessionAnswer extends ValueObject
     /** @var BrowserClickDownloads|null `act` and `navigate`: the downloads the action started, stored or refused */
     public ?BrowserClickDownloads $clickDownloads = null;
 
+    /** @var BrowserFileChooserOutcomes|null The file choosers a click opened (`fileChoosers[]`; only when it had uploads or opened one) */
+    public ?BrowserFileChooserOutcomes $fileChooserOutcomes = null;
+
+    /** @var string|null The renderer's `message` beside a reason (why an upload or action was refused) */
+    public ?string $reasonMessage = null;
+
+    /** @var string|null The id of an upload (`u1`, answer of `upload`) */
+    public ?string $uploadId = null;
+
+    /** @var bool|null Whether the upload is complete (answer of `upload`) */
+    public ?bool $uploadComplete = null;
+
     /** @var BrowserPageAssets|null `assets`: one page of the asset list */
     public ?BrowserPageAssets $pageAssets = null;
 
@@ -267,6 +281,10 @@ class BrowserSessionAnswer extends ValueObject
         }
         $this->sessionLimits = BrowserSessionLimits::fromRendererData($data->limits ?? null);
         $this->clickDownloads = static::readClickDownloads($data);
+        $this->fileChooserOutcomes = static::readFileChooserOutcomes($data);
+        $this->uploadId = static::readString($data, 'uploadId');
+        $this->reasonMessage = static::readString($data, 'message');
+        $this->uploadComplete = is_bool($data->complete ?? null) ? $data->complete : null;
         if ($this->action === BrowserRendererContract::SESSION_ACTION_ASSETS) {
             $this->pageAssets = static::readPageAssets($data);
             return;
@@ -469,6 +487,30 @@ class BrowserSessionAnswer extends ValueObject
             $browserSubmissions->add($browserSubmission);
         }
         return $browserSubmissions;
+    }
+
+    protected static function readFileChooserOutcomes(object $data): ?BrowserFileChooserOutcomes
+    {
+        if (!is_array($data->fileChoosers ?? null)) {
+            return null;
+        }
+        $browserFileChooserOutcomes = new BrowserFileChooserOutcomes();
+        foreach ($data->fileChoosers as $chooserData) {
+            if (!is_object($chooserData)) {
+                continue;
+            }
+            $browserFileChooserOutcome = new BrowserFileChooserOutcome();
+            $browserFileChooserOutcome->state = static::readString($chooserData, 'state');
+            $browserFileChooserOutcome->reason = static::readString($chooserData, 'reason');
+            $browserFileChooserOutcome->message = static::readString($chooserData, 'message');
+            foreach (is_array($chooserData->files ?? null) ? $chooserData->files : [] as $fileData) {
+                if (is_object($fileData) && is_string($fileData->name ?? null)) {
+                    $browserFileChooserOutcome->fileNames[] = $fileData->name;
+                }
+            }
+            $browserFileChooserOutcomes->add($browserFileChooserOutcome);
+        }
+        return $browserFileChooserOutcomes;
     }
 
     protected static function readClickDownloads(object $data): ?BrowserClickDownloads

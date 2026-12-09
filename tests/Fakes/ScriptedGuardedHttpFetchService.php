@@ -16,6 +16,9 @@ class ScriptedGuardedHttpFetchService extends GuardedHttpFetchService
     /** @var string[] The URLs fetched */
     public array $fetchedUrls = [];
 
+    /** @var string[][] The allowed content types of each fetch */
+    public array $allowedContentTypesOfFetches = [];
+
     public function fetch(
         string $url,
         int $maxBytes = self::DEFAULT_MAX_BYTES,
@@ -25,6 +28,7 @@ class ScriptedGuardedHttpFetchService extends GuardedHttpFetchService
         array $requestHeaders = []
     ): GuardedHttpFetchResult {
         $this->fetchedUrls[] = $url;
+        $this->allowedContentTypesOfFetches[] = $allowedContentTypes;
         if (isset($this->resultsByUrl[$url])) {
             return $this->resultsByUrl[$url];
         }

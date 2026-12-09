@@ -33,9 +33,12 @@ application never renders or executes foreign content itself.
 3. `php bin/console app:agent-browser:check-renderer` in the deploy: exit 1 when a deployment is unreachable, not ready,
    speaks an incompatible contract, or the sessions deployment serves no session routes.
 4. Tables (through the schema diff): `BrowserSessions`, `BrowserSessionEvents`.
-5. Switch sessions on: `AI.Browser.sessions.enabled` (`config/app/AI/Browser/sessions.php`). Interactive browsing is for
-   staff only: by default an admin account (`BrowserAccessService::isInteractiveBrowsingAllowed()`, override in a
-   same-path subclass).
+5. Switch sessions on: `AI.Browser.sessions.enabled` (`config/app/AI/Browser/sessions.php`). Who may browse is the
+   right `useBrowser` (item 8); `BrowserAccessService::isInteractiveBrowsingAllowed()` only needs an account (a host
+   that wants admins only overrides it in a same-path subclass; up to 0.9.x it allowed admin accounts only).
+   Further keys: `maxTypedTextCharacters` (200), `maxAnswerCharacters` (6000; a snapshot page is shortened to the
+   renderer's `snapshotMaxChars`), `allowFileUploads` (false: `browserClick` `upload` fills a page's file chooser with
+   files of the operator's drive, sent when a session opens), `maxUploadBytes` (10 MiB), `retentionDays` (90).
 6. A file sink for exported assets and design token files: a service implementing
    `DDD\Domain\AI\Services\Browser\BrowserFileSink` (autoconfigured, tag `browser.file_sink`). It is the host's upload
    intake: type from the bytes, executable content refused, malware scan; the file lands in the workspace as
@@ -57,14 +60,14 @@ application never renders or executes foreign content itself.
    ```
    The three session save packages (snapshot, assets, logo) are offered only when the renderer names their feature in
    `/healthz` and a file sink is installed; binding them early is harmless.
-   The session and design skills are gated for staff. `Agent.Web.Pages` (`BrowserAISkill::AGENT_WEB_PAGES`) is a
+   The session and design skills require the right `useBrowser`. `Agent.Web.Pages` (`BrowserAISkill::AGENT_WEB_PAGES`) is a
    sub-skill: add it to the `subSkillNames` of the host's web search skill, and drop ddd-agents' `Web.PageView` from
    it; see "Tool names").
 8. Rights (`BrowserAccountRights`): the session and design packages require `useBrowser`, the page screenshot
    `useWeb`, each as `#[MCPRequiresAccountRights]` on the package and `requiredAccountRights` on its skill. ddd-agents
    0.3's default mapping (`AI.accountRights`) gives `useBrowser` to the superadmins and `useWeb` to every account that
-   may talk to the agent; a host with its own rights model answers both names. The staff rule of
-   `BrowserAccessService` still applies to sessions.
+   may talk to the agent; a host with its own rights model answers both names. Sessions need nothing beyond the right
+   (a host that relied on the former admin-only rule restricts `useBrowser` to admins).
 9. With sessions on: the tables `BrowserSessions` and `BrowserSessionEvents` and a daily cron for
    `app:agent-browser:purge-sessions` (`AI.Browser.sessions.retentionDays`, default 90). With sessions off, ddd-agents'
    (≥ 0.5.0) `app:agent:check-installation` does not require the two tables.
@@ -118,12 +121,18 @@ endpoint when the source throws.
 | `never` | HTTP only |
 
 - **HTTP:** `GuardedHttpFetchService` (public addresses only, every redirect hop guarded, `httpMaxBytes`,
-  `httpTimeoutSeconds`, HTML / XHTML / plain text only), the HTML parsed by `SafeXml::loadHtml()` and turned into
-  markdown by `BrowserHtmlMarkdownService` (main region, headings, lists, links made absolute, tables, code; no
-  scripts, navigation, footers, forms or pictures).
+  `httpTimeoutSeconds`, the types of `httpContentTypes`: HTML / XHTML / plain text and `application/pdf`), the HTML
+  parsed by `SafeXml::loadHtml()` and turned into markdown by `BrowserHtmlMarkdownService` (main region, headings,
+  lists, links made absolute, tables, code; no scripts, navigation, footers, forms or pictures).
+- **PDF:** read as text by ddd-agents' `AgentDocumentTextExtractionService` (kind from the bytes, poppler `pdftotext`
+  as an `IsolatedProcess`, OCR for a scan; its settings `AI.documents`), a `## Page N` heading per page; up to
+  `httpMaxDocumentBytes` (25 MiB; a longer PDF answers `TOO_LARGE`, a cut PDF cannot be read), never read again in the
+  browser (`BrowserHttpPageRead::$isDocument`). Needs poppler-utils in the image that runs the agent; without
+  ddd-agents' extraction the type is left out of the fetch.
 - **Browser:** the session deployment of the renderer, no contract change: `navigate` without a session key opens a
-  session, `snapshot` in mode `text` reads the main region (`browserCharactersPerPage`, at most `browserMaxPages`
-  pages), `close` ends it. No session row is written and no consent is asked: the read sends nothing but the URL the
+  session, `snapshot` in mode `text` reads the main region (`browserCharactersPerPage`, 60,000, shortened to the
+  renderer's `snapshotMaxChars`; at most `browserMaxPages` pages), `close` ends it. A deadline with less than
+  `minimumBrowserSeconds` (20) left keeps the HTTP read. No session row is written and no consent is asked: the read sends nothing but the URL the
   web research was given.
 - Each page names its reader in `WebPageMarkdown::$fetchedVia` (`http` or `browser`). Successful reads are cached
   for `cacheTtlSeconds` (3600; `noCache` reads again). The rights of the tool stay with ddd-agents
@@ -183,7 +192,16 @@ Session rules:
 - **Submissions:** the renderer aborts every request that would send data (a non-GET navigation, typed text to
   another site) and answers `CONSENT_REQUIRED` with target, fields and values. After the operator's yes the tool
   repeats the same action once with the renderer's release token.
-- **No credentials:** password and payment fields are refused in the renderer; no uploads, no logins, no profile.
+- **No credentials:** password and payment fields are refused in the renderer; no logins, no profile.
+- **Uploads** only with `AI.Browser.sessions.allowFileUploads` (default off): `browserClick` `upload` takes files of
+  the operator's drive by reference (`drive/812`) or path, read by the drive store under the call's rights (ddd-agents'
+  `AgentDriveFileContentReader`, at most `maxUploadBytes`); the operator confirms the files and the target host unless
+  an operator message names every file (`BrowserAgentSessionsService::uploadDriveFilesIntoSession()`); the bytes go to
+  the renderer in parts (`upload`) and fill only the file chooser that click opens; the form's submission asks again
+  (the file names count as typed text). Off, or a session opened before the switch, the answer says so and nothing is
+  clicked; the click names the chooser's outcome (`BrowserSessionAnswer::$fileChooserOutcomes`,
+  `BrowserFileChooserOutcomes` of `BrowserFileChooserOutcome`); the handed files and the consent are a
+  `BrowserSessionUploads`.
 - **SSRF:** a navigation target that is not a public http(s) host is refused before the call; the renderer checks
   every request and redirect hop again.
 - Sessions and their log (navigations with redirects, typed texts, consent questions and releases, refusals, stored

@@ -13,6 +13,4 @@ return [
     // bytes one file of the page may have: sent as `maxFileBytes` with the asset export, the page capture, saveAssets and
     // the logo (the renderer caps it at its own limit and refuses more)
     'maxFileBytes' => 26214400,
-    // assets one browserExportAssets call stores at most
-    'maxAssetsPerExport' => 20,
 ];

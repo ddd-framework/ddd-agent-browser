@@ -6,9 +6,10 @@
 //     on the page and of the same aspect ratio. An animated GIF or a file no larger than the drawing is not kept;
 //   - findDeclaredLogoCandidates(): the pictures a site declares as its logo (schema.org Organization logo, og:logo,
 //     apple-touch-icon), in that order, for a page where no visible element qualifies as the logo.
+import { SETTINGS } from '../settings.mjs';
 
-export const MAX_ORIGINAL_LOGO_BYTES = 2_000_000;
-export const MAX_DECLARED_LOGO_BYTES = 2_000_000;
+export const MAX_ORIGINAL_LOGO_BYTES = SETTINGS.logoMaxOriginalBytes;
+export const MAX_DECLARED_LOGO_BYTES = SETTINGS.logoMaxDeclaredBytes;
 export const ASPECT_RATIO_TOLERANCE = 0.04;
 const RASTER_FORMATS = ['png', 'gif', 'jpeg', 'webp'];
 

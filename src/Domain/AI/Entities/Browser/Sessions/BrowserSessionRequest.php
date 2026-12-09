@@ -101,6 +101,24 @@ class BrowserSessionRequest extends ValueObject
     /** @var int|null The number of the candidate list (1–5) whose files `logo` stores */
     public ?int $candidate = null;
 
+    // file uploads (open / navigate without key, upload, act click)
+    /** @var bool|null Whether the session fills file choosers with uploads (`AI.Browser.sessions.allowFileUploads`) */
+    public ?bool $allowFileUploads = null;
+    /** @var string[]|null Upload ids (`u1`) a click hands to the file chooser it opens */
+    public ?array $uploadIds = null;
+    /** @var string|null The upload a later part continues */
+    public ?string $uploadId = null;
+    /** @var string|null The file name of a new upload */
+    public ?string $fileName = null;
+    /** @var string|null The type of a new upload */
+    public ?string $mimeType = null;
+    /** @var string|null One part of the bytes, base64 */
+    public ?string $content = null;
+    /** @var int|null Where the part starts */
+    public ?int $offset = null;
+    /** @var bool|null Whether the part is the last one */
+    public ?bool $final = null;
+
     /** Whether the call opens a session: `open`, or a `navigate` without a key */
     public function opensSession(): bool
     {
@@ -179,6 +197,14 @@ class BrowserSessionRequest extends ValueObject
             'form' => $this->form,
             'limit' => $this->limit,
             'candidate' => $this->candidate,
+            'allowFileUploads' => $this->allowFileUploads,
+            'uploadIds' => $this->uploadIds,
+            'uploadId' => $this->uploadId,
+            'name' => $this->action === BrowserRendererContract::SESSION_ACTION_UPLOAD ? $this->fileName : null,
+            'mimeType' => $this->mimeType,
+            'content' => $this->content,
+            'offset' => $this->offset,
+            'final' => $this->final,
         ];
         // the contract names the act's and the tabs' verb `action`, the analysis `name`
         if ($this->action === BrowserRendererContract::SESSION_ACTION_ACT) {

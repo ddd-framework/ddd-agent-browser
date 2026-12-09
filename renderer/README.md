@@ -35,7 +35,7 @@ A route of the other role answers `404`. The roles `session` and `all` also open
 | `GET /healthz` | `200 {"status":"ok","contractVersion":"0.1.0","chromeVersion":"…","role":"session","features":["pageCapture","pageSnapshot","assetList","clickDownloads","logoCandidates","requestCaps","fileFetch"],"limits":{"assetMaxFileBytes":25000000,"captureStoreBytes":96000000,"maxTypedChars":200,"downloadMaxBytes":52428800,"downloadSessionBytes":150000000},"sessions":{"prod":1},"pod":{"incarnation":"0f1e2d3c4b5a6978"},"caps":{"prod":4},"draining":false,"peerService":null}` once Chrome runs, `503 {"status":"starting",…}` before; no auth. `pod`, `caps`, `draining`, `peerService` only in the session roles; with peers also `"peers":{"seen":2,"reachable":2,"checkedAt":"…","drainingPeers":[],"unreachablePeers":[]}` ("Several session pods" › Peer table) and 200 only once the first peer round has ended (whatever it found). It never asks DNS or a peer itself, a lost peer never changes it, and it stays 200 while draining |
 | Contract version | the `version` of `package.json`, which the release workflow sets to the release tag. Within one major the contract only grows |
 | Features | `features` in `/healthz`: `pageCapture` (the `capture` analysis and the `files` action, role `session` or `all`), `pageSnapshot` (the `pageSnapshot` action), `assetList` (`assets`, `saveAssets`, asset ids in text snapshots), `clickDownloads` (`acceptClickDownloads` of `open`, `downloads[]` of `act` and `navigate`), `logoCandidates` (the `logo` action and the rebuilt logo ranking), `requestCaps` (the per-request caps `maxFileBytes`, `maxBytes`, `maxDownloadBytes` and the session's `limits`), `fileFetch` (`POST /browser/fetch`, every role). A caller offers a tool only when the renderer names its feature |
-| Limits | `limits` in `/healthz` (session roles too): the caps of the deployment (`RENDER_ASSET_MAX_FILE_BYTES`, `RENDER_CAPTURE_STORE_BYTES`, `RENDER_MAX_TYPED_CHARS`, `RENDER_DOWNLOAD_MAX_BYTES`, `RENDER_DOWNLOAD_SESSION_BYTES`). A request may ask for less (never more) |
+| Limits | `limits` in `/healthz` (session roles too): the caps of the deployment (`assetMaxFileBytes`, `captureStoreBytes`, `maxTypedChars`, `downloadMaxBytes`, `downloadSessionBytes`, `uploadMaxBytes`, `uploadSessionBytes`, `uploadMaxFilesPerClick`, `maxTabs`, `maxNavigations`, `maxTransferBytes`, `snapshotMaxChars`, `screenshotMaxBytes`, `screenshotFormats`, `filesPacketBytes`; "Environment"). A request may ask for less (never more). Features `fileUploads` and `configurableLimits` name this release |
 | Auth | header `X-Render-Token`. Every `RENDER_TOKENS_<CLASS>` variable defines a caller class (comma-separated tokens): `RENDER_TOKENS_PROD`, `RENDER_TOKENS_DEV`, or named callers such as `RENDER_TOKENS_ACME_PROD` (class `acme-prod`). Unknown or missing token: `401`. Without any token variable auth is off and every caller is `dev` (local runs only) |
 | Limits per class | `RENDER_MAX_PAGES_<CLASS>` parallel screenshots, `RENDER_MAX_SESSIONS_<CLASS>` open sessions, `RENDER_MAX_FETCHES_<CLASS>` parallel transfers of `/browser/fetch`. Defaults 2 / 3 / 4 for a class whose name ends in `prod`, 1 / 1 / 2 otherwise. Full: `429` with `Retry-After` |
 | Page outcomes | HTTP 200 `{"status":200,"data":{"reason":"OK"|…}}` |
@@ -80,9 +80,13 @@ the pod that holds the session, the secret (128 bit random) makes the key ungues
 caller class that opened it: a key works only with a token of the same class, so one caller can never address another
 caller's session. The renderer never learns who the user is, and never logs a key (at most its incarnation).
 
-**Limits:** 3 tabs; idle close after `RENDER_SESSION_IDLE_SECONDS` (300; `max(idle, 900)` while a submission waits
-for a release); at most `RENDER_SESSION_MAX_SECONDS` (1800); 60 navigations; 200 MB transfer; one action at a time per session (up to 3 queued, then `BUSY`); 1 s between
-two navigations of a session. Each action has a deadline (navigate 45 s, analyse 60 s, capture 180 s, files 60 s, others 30–40 s): `TIMEOUT`.
+**Limits** (each from the environment, see "Environment" › "Limits"): `RENDER_SESSION_MAX_TABS` tabs (6); idle close
+after `RENDER_SESSION_IDLE_SECONDS` (300; `max(idle, 900)` while a submission waits for a release); at most
+`RENDER_SESSION_MAX_SECONDS` (1800); `RENDER_SESSION_MAX_NAVIGATIONS` navigations (200);
+`RENDER_SESSION_MAX_TRANSFER_BYTES` transfer (500 MB); one action at a time per session (up to
+`RENDER_SESSION_MAX_QUEUED_ACTIONS`, 3, queued, then `BUSY`); `RENDER_SESSION_NAVIGATION_GAP_MS` (1 s) between two
+navigations of a session. Each action has a deadline (`RENDER_DEADLINE_<ACTION>_MS`: navigate 45 s, analyse 60 s,
+capture 180 s, files 60 s, pageSnapshot 180 s, upload 30 s, others 40–60 s): `TIMEOUT`.
 
 Every route is `POST /browser/session/<action>` with a JSON body. `sessionKey` is required except for `open` and for
 a `navigate` that opens a session. `tab` (`t1`, `t2`, …) defaults to the active tab. Every answer carries `sessionKey`
@@ -94,10 +98,11 @@ answering, or refused the peer token) and `504` (it did not answer within 240 s)
 
 | Action | Body | Answer `data` |
 |---|---|---|
-| `open` | `device` (desktop\|mobile), `viewportWidth` (1280), `viewportHeight` (800), `cookieBanners` (reject\|hide\|off), `acceptClickDownloads` (false), `maxDownloadBytes` (≤ `RENDER_DOWNLOAD_MAX_BYTES`) | `limits` (also `maxTypedChars`, `captureStoreBytes`, `assetMaxFileBytes`, `acceptClickDownloads`, `maxDownloadBytes`, `downloadSessionBytes`), `tabs` |
+| `open` | `device` (desktop\|mobile), `viewportWidth` (1280, ≤ `RENDER_SESSION_VIEWPORT_MAX_WIDTH`), `viewportHeight` (800, ≤ `RENDER_SESSION_VIEWPORT_MAX_HEIGHT`), `cookieBanners` (reject\|hide\|off), `acceptClickDownloads` (false), `maxDownloadBytes` (≤ `RENDER_DOWNLOAD_MAX_BYTES`), `allowFileUploads` (false) | `limits` (also `maxTypedChars`, `captureStoreBytes`, `assetMaxFileBytes`, `acceptClickDownloads`, `maxDownloadBytes`, `downloadSessionBytes`, `allowFileUploads`, `uploadMaxBytes`, `uploadSessionBytes`, `uploadMaxFilesPerClick`, `snapshotMaxChars`), `tabs` |
 | `navigate` | `url`, `tab`, `newTab`; without `sessionKey` also the `open` fields | `tab`, `finalUrl`, `statusCode`, `title`, `redirects[]`, `consent {cmp, action}`, `snapshot {mode: outline, text, nextCursor}`; a new session also `limits` |
-| `snapshot` | `mode` (outline\|interactive\|text), `ref` (subtree), `find` (text filter, ≤ 100), `cursor`, `maxChars` (500–20,000, default 6,000) | `mode`, `text`, `nextCursor` (null at the end), `shown`, `total`, `items` (interactive) |
-| `act` | `action` (click\|type\|select\|press\|scroll), `ref`, `text` (type, ≤ `RENDER_MAX_TYPED_CHARS`, 200), `submit` (type: Enter after), `values` (select: values or labels the page offers), `key` (press), `direction` (scroll: up\|down\|top\|bottom), `releaseToken` | `url`, `title`, `navigated`, `changed` (new lines of the snapshot, ≤ 1,500 characters; for scroll the elements now in view), `newTabs[]`, `dialogs[]`, `released[]`, `releaseUsed`, `downloads[]` (Click downloads), and `submissions[]` with `CONSENT_REQUIRED` |
+| `snapshot` | `mode` (outline\|interactive\|text), `ref` (subtree), `find` (text filter, ≤ 100), `cursor`, `maxChars` (500–`RENDER_SNAPSHOT_MAX_CHARS` 60,000, default `RENDER_SNAPSHOT_DEFAULT_CHARS` 6,000) | `mode`, `text`, `nextCursor` (null at the end), `shown`, `total`, `items` (interactive) |
+| `act` | `action` (click\|type\|select\|press\|scroll), `ref`, `text` (type, ≤ `RENDER_MAX_TYPED_CHARS`, 200), `submit` (type: Enter after), `values` (select: values or labels the page offers), `key` (press), `direction` (scroll: up\|down\|top\|bottom), `releaseToken`, `uploadIds` (click: the files for a file chooser, File uploads) | `url`, `title`, `navigated`, `changed` (new lines of the snapshot, ≤ 1,500 characters; for scroll the elements now in view), `newTabs[]`, `dialogs[]`, `released[]`, `releaseUsed`, `downloads[]` (Click downloads), `fileChoosers[]` (File uploads), and `submissions[]` with `CONSENT_REQUIRED` |
+| `upload` | `name`, `mimeType` (first part), `uploadId`, `offset` (later parts), `content` (base64, ≤ 45,000 bytes per call), `final` (true) | `uploadId` (`u1`), `name`, `size`, `complete`; `UPLOADS_OFF`, `TOO_LARGE`, `UPLOAD_OFFSET`, `UPLOAD_UNKNOWN` |
 | `screenshot` | `target` (viewport\|element\|fullPage), `ref`, `fromY`, `height` (≤ 20,000), `format` (png\|jpeg), `quality` | `content` (base64), `format`, `width`, `height`, `fromY`, `truncated`, `pageHeight` |
 | `tabs` | `action` (list\|open\|select\|close), `tab`, `url` (open) | `tabs[{tab, url, title, active}]` |
 | `analyse` | `name` (design\|inspect\|assets\|capture), `ref`, `properties` (inspect), `kinds` (assets), `parts` and `images` (capture), `maxFileBytes` (assets, capture: one file at most, ≤ `RENDER_ASSET_MAX_FILE_BYTES`) | see below |
@@ -352,6 +357,18 @@ Refusal reasons: `CLICK_DOWNLOADS_OFF`, `BLOCKED`, `UNRESOLVABLE`, `TOO_LARGE`, 
 `CAPTURE_STORE_FULL`, `TIMEOUT`, `FAILED`; each with a `message`. `name` and `suggestedFilename` come from the site:
 the caller sanitises the name and takes the type from the bytes.
 
+### File uploads
+
+Off by default. With `allowFileUploads: true` on `open` (or a `navigate` that opens) the caller hands files in parts
+of at most 45,000 bytes (`upload`: inside the 64 KB JSON body), each upload at most `RENDER_UPLOAD_MAX_BYTES`
+(10 MiB), all of a session `RENDER_UPLOAD_SESSION_BYTES` (50 MiB). A later `act click` with `uploadIds` (at most
+`RENDER_UPLOAD_MAX_FILES_PER_CLICK`, 5) fills the file chooser the click opens with those files (only the first for a
+single-file field); the page never chooses a file itself. The names of chosen files count as typed text: a request
+that carries one needs the operator's release (a form post answers `CONSENT_REQUIRED` as for typed text). The click's
+answer names what happened: `fileChoosers[{state: "filled", files[{name, size}]}]`, `{state: "refused", reason:
+"UPLOADS_OFF"|"NO_FILES"|"CHOOSER_FAILED", message}`, or `{state: "none"}` when the click opened no chooser. Without
+`allowFileUploads` a chooser is refused (`UPLOADS_OFF`) and logged (`fileUploadRefused`), as before.
+
 ## File fetch (`POST /browser/fetch`, every role)
 
 Body `url` (http/https), `offset` (bytes already received, default 0), optional `userAgent`, `referer`. The same
@@ -390,6 +407,57 @@ other outcome is the usual JSON `{"status":200,"data":{"reason":"BLOCKED"|"UNRES
 | `RENDER_PEER_PORT` | 8081 | the internal peer port (roles `session`, `all`); must differ from `PORT`; `0` picks a free port (tests) |
 | `RENDER_PEER_TOKEN` | — | **required in peer mode** (the start fails without it): the secret on the peer port (`X-Render-Peer-Token`), the same on every pod; surrounding white space is trimmed |
 | `RENDER_DRAIN_TIMEOUT_SECONDS` | 600 | peer mode only: how long a pod drains after SIGTERM |
+
+**Limits** (lib/settings.mjs; an unset, empty or invalid value keeps the default; `/healthz` `limits` and the
+session's `limits` name the values in force). New defaults in 0.10.0: tabs 6 (was 3), navigations 200 (was 60),
+transfer 500 MB (was 200 MB), snapshot 60,000 characters (was 20,000).
+
+| Variable | Default | |
+|---|---|---|
+| `RENDER_SESSION_MAX_TABS` | 6 | tabs of one session |
+| `RENDER_SESSION_MAX_NAVIGATIONS` | 200 | navigations of one session (`LIMIT_REACHED`) |
+| `RENDER_SESSION_MAX_TRANSFER_BYTES` | 500,000,000 | bytes one session may load (closed with `transferLimit`) |
+| `RENDER_SESSION_MAX_REDIRECT_HOPS` | 5 | redirect hops of one navigation |
+| `RENDER_SESSION_MAX_QUEUED_ACTIONS` | 3 | actions waiting per session before `BUSY` |
+| `RENDER_SESSION_MAX_EVENTS` | 1000 | events a session's log keeps |
+| `RENDER_SESSION_NAVIGATION_GAP_MS` | 1000 | gap between two navigations of a session |
+| `RENDER_SESSION_RELEASE_TTL_SECONDS` | 900 | how long a release token of a submission holds |
+| `RENDER_SESSION_DIALOGS` | `dismiss` | `dismiss` or `accept` JavaScript dialogs (a submission a dialog starts still needs the release) |
+| `RENDER_SESSION_PERMISSIONS` | — | permissions granted to every session, comma-separated from `geolocation`, `notifications`, `clipboard-read`, `clipboard-write` |
+| `RENDER_SESSION_VIEWPORT_MAX_WIDTH` / `_HEIGHT` | 1920 / 2000 | the session viewport a caller may ask for |
+| `RENDER_SNAPSHOT_MAX_CHARS` | 60,000 | the longest snapshot page a caller may ask for (`maxChars`) |
+| `RENDER_SNAPSHOT_DEFAULT_CHARS` | 6000 | a snapshot page without `maxChars` |
+| `RENDER_SCREENSHOT_MAX_BYTES` | 15,000,000 | one screenshot (session and stateless; `TOO_LARGE`) |
+| `RENDER_SCREENSHOT_MAX_HEIGHT` | 20,000 | one session screenshot's height and a stateless page's `maxPageHeight` |
+| `RENDER_SCREENSHOT_FORMATS` | `png,jpeg` | the formats a screenshot may have (the first is the default) |
+| `RENDER_PAGE_MAX_TRANSFER_BYTES` | 20,000,000 | what one stateless page may load |
+| `RENDER_PAGE_VIEWPORT_MAX_WIDTH` / `_HEIGHT` | 1920 / 8000 | the stateless viewport a caller may ask for |
+| `RENDER_PAGE_MAX_DENSITY` | 3 | the stateless pixel density a caller may ask for |
+| `RENDER_SELECT_MAX_VALUES` | 20 | values of one `act select` |
+| `RENDER_INSPECT_MAX_PROPERTIES` | 40 | properties of one `analyse inspect` |
+| `RENDER_FILES_MAX_IDS` | 5000 | file ids of one `files` call |
+| `RENDER_FILES_PACKET_BYTES` | 8,000,000 | bytes one `files` answer carries (the rest named) |
+| `RENDER_SAVE_ASSETS_MAX_IDS` | 20 | ids of one `saveAssets` |
+| `RENDER_ASSET_EXPORT_MAX_STYLESHEETS` / `_FONT_FILES` / `_BYTES` | 30 / 12 / 60,000,000 | the `analyse assets` export |
+| `RENDER_LOGO_MAX_ORIGINAL_BYTES` / `RENDER_LOGO_MAX_DECLARED_BYTES` | 2,000,000 / 2,000,000 | a logo's served original and a declared logo |
+| `RENDER_UPLOAD_MAX_BYTES` | 10,485,760 | one file for a file chooser (File uploads) |
+| `RENDER_UPLOAD_SESSION_BYTES` | 52,428,800 | every upload of one session together |
+| `RENDER_UPLOAD_MAX_FILES_PER_CLICK` | 5 | files one click may choose |
+| `RENDER_DOWNLOAD_WAIT_MS` | 30,000 | how long a click waits for its download |
+| `RENDER_ELEMENT_ACTION_TIMEOUT_MS` | 10,000 | one click, fill, select or key press on an element |
+| `RENDER_CONSENT_BUDGET_MS` | 4000 | the cookie banner after a navigation |
+| `RENDER_NETWORK_IDLE_MS` | 500 | quiet network that counts as idle (stateless) |
+| `RENDER_DEADLINE_<ACTION>_MS` | navigate 45,000, analyse 60,000, tabs 45,000, screenshot 40,000, files 60,000, act 45,000, page snapshot 180,000, assets 60,000, save assets 60,000, logo 60,000, upload 30,000 | the deadline of a session action (`RENDER_DEADLINE_PAGE_SNAPSHOT_MS`, `RENDER_DEADLINE_SAVE_ASSETS_MS`, …) |
+| `RENDER_DEADLINE_CAPTURE_MS` | 180,000 | `analyse capture` |
+| `RENDER_FALLBACK_EXTRA_MS` | 30,000 | extra time of a stateless screenshot for the fallback engine |
+| `RENDER_FETCH_TIMEOUT_MS` / `RENDER_FETCH_MAX_REDIRECTS` | 20,000 / 5 | the guarded fetch of one asset or logo file |
+
+Fixed, no setting: the address guard on every request and hop, http(s) only, no typing into password, PIN, TAN, IBAN
+or card fields or payment frames, cookie banners declined, foreign bytes stored and never executed, the decoder
+limits, service workers blocked (their requests would pass neither guard layer), the 64 KB JSON request body.
+
+| Variable | Default | |
+|---|---|---|
 | `RENDER_TEST_FIXTURE_HOSTS` | — | tests only: host names under `.test` that pass the guard |
 | `RENDER_TEST_FAKE_SESSIONS` | — | tests only, never in production: `1` serves stand-in sessions without Chrome (`test/fixtures/fake-sessions.mjs`) |
 | `RENDER_TEST_FAKE_CHROME_START_MS` | 0 | tests only, with `RENDER_TEST_FAKE_SESSIONS`: the stand-in is ready only after this long (a signal during the start) |

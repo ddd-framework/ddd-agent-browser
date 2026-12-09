@@ -7,7 +7,7 @@ import { MAX_LOGO_CANDIDATES } from '../analysis/logo-select.mjs';
 import { MAX_SESSION_KEY_CHARS, SESSION_KEY_PATTERN } from '../peer/session-key.mjs';
 import { SETTINGS } from '../settings.mjs';
 
-export const SESSION_ACTIONS = ['open', 'navigate', 'snapshot', 'act', 'screenshot', 'tabs', 'analyse', 'files', 'log', 'close', 'pageSnapshot', 'assets', 'saveAssets', 'logo'];
+export const SESSION_ACTIONS = ['open', 'navigate', 'snapshot', 'act', 'screenshot', 'tabs', 'analyse', 'files', 'log', 'close', 'pageSnapshot', 'assets', 'saveAssets', 'logo', 'upload'];
 export const ACT_KINDS = ['click', 'type', 'select', 'press', 'scroll'];
 export const KEYS = ['Enter', 'Tab', 'Shift+Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End', 'Backspace', 'Delete', 'Space'];
 /** One typed text: RENDER_MAX_TYPED_CHARS (200), named in the session's `limits`. */
@@ -44,6 +44,10 @@ const TAB = /^t\d{1,4}$/;
 const CAPTURE_ID = /^c\d{1,9}$/;
 const FILE_ID = /^f\d{1,7}$/;
 const ASSET_ID = /^a\d{1,7}$/;
+const UPLOAD_ID = /^u\d{1,6}$/;
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+/** The bytes one upload call carries (base64 inside the 64 KB JSON body). */
+export const UPLOAD_CHUNK_BYTES = 45_000;
 
 /** A byte cap a request may ask for: a whole number of at least 1, or absent (the renderer's cap). */
 const byteCap = (body, field) => integer(body, field, null, 1, Number.MAX_SAFE_INTEGER);
@@ -67,11 +71,12 @@ const url = (body, field, required) => {
 
 const openOptions = body => ({
   device: choice(body, 'device', 'desktop', ['desktop', 'mobile']),
-  viewportWidth: integer(body, 'viewportWidth', body.device === 'mobile' ? 390 : 1280, 320, 1920),
-  viewportHeight: integer(body, 'viewportHeight', body.device === 'mobile' ? 844 : 800, 320, 2000),
+  viewportWidth: integer(body, 'viewportWidth', body.device === 'mobile' ? 390 : 1280, 320, SETTINGS.sessionViewportMaxWidth),
+  viewportHeight: integer(body, 'viewportHeight', body.device === 'mobile' ? 844 : 800, 320, SETTINGS.sessionViewportMaxHeight),
   cookieBanners: choice(body, 'cookieBanners', 'reject', ['reject', 'hide', 'off']),
   acceptClickDownloads: bool(body, 'acceptClickDownloads', false),
   maxDownloadBytes: byteCap(body, 'maxDownloadBytes'),
+  allowFileUploads: bool(body, 'allowFileUploads', false),
 });
 
 /**
@@ -100,11 +105,17 @@ export const validateSessionRequest = (action, body) => {
         ref: optionalString(body, 'ref', 12, REF),
         find: optionalString(body, 'find', 100) ?? '',
         cursor: integer(body, 'cursor', 0, 0, 1_000_000),
-        maxChars: integer(body, 'maxChars', 6000, 500, 20000),
+        maxChars: integer(body, 'maxChars', Math.min(SETTINGS.snapshotDefaultChars, SETTINGS.snapshotMaxChars), 500, SETTINGS.snapshotMaxChars),
       };
     case 'act': {
       const kind = choice(body, 'action', null, ACT_KINDS);
-      const request = { ...base, action: kind, ref: optionalString(body, 'ref', 12, REF), releaseToken: optionalString(body, 'releaseToken', 32, RELEASE_TOKEN) };
+      const request = { ...base, action: kind, ref: optionalString(body, 'ref', 12, REF), releaseToken: optionalString(body, 'releaseToken', 32, RELEASE_TOKEN), uploadIds: null };
+      if (body.uploadIds !== undefined && body.uploadIds !== null) {
+        const uploadIds = body.uploadIds;
+        if (kind !== 'click') throw badRequest('uploadIds only go with a click');
+        if (!Array.isArray(uploadIds) || uploadIds.length === 0 || uploadIds.length > SETTINGS.uploadMaxFilesPerClick || uploadIds.some(id => typeof id !== 'string' || !UPLOAD_ID.test(id))) throw badRequest(`uploadIds must be 1–${SETTINGS.uploadMaxFilesPerClick} upload ids (u1)`);
+        request.uploadIds = [...new Set(uploadIds)];
+      }
       if ((kind === 'click' || kind === 'type' || kind === 'select') && !request.ref) throw badRequest(`ref is required for ${kind}`);
       if (kind === 'type') {
         if (typeof body.text !== 'string') throw badRequest('text is required for type');
@@ -114,7 +125,7 @@ export const validateSessionRequest = (action, body) => {
       }
       if (kind === 'select') {
         const values = body.values;
-        if (!Array.isArray(values) || values.length === 0 || values.length > 20 || values.some(value => typeof value !== 'string' || value.length > 200)) throw badRequest('values must be 1–20 option values or labels');
+        if (!Array.isArray(values) || values.length === 0 || values.length > SETTINGS.selectMaxValues || values.some(value => typeof value !== 'string' || value.length > 200)) throw badRequest(`values must be 1–${SETTINGS.selectMaxValues} option values or labels`);
         request.values = values;
       }
       if (kind === 'press') request.key = choice(body, 'key', null, KEYS);
@@ -130,8 +141,8 @@ export const validateSessionRequest = (action, body) => {
         target,
         ref: optionalString(body, 'ref', 12, REF),
         fromY: integer(body, 'fromY', 0, 0, 200_000),
-        height: integer(body, 'height', 20000, 100, 20000),
-        format: choice(body, 'format', 'png', ['png', 'jpeg']),
+        height: integer(body, 'height', SETTINGS.screenshotMaxHeight, 100, SETTINGS.screenshotMaxHeight),
+        format: choice(body, 'format', SETTINGS.screenshotFormats[0], SETTINGS.screenshotFormats),
         quality: integer(body, 'quality', 80, 0, 100),
       };
       if (target === 'element' && !request.ref) throw badRequest('ref is required for an element screenshot');
@@ -148,7 +159,7 @@ export const validateSessionRequest = (action, body) => {
       if (name === 'inspect' && !request.ref) throw badRequest('ref is required for inspect');
       if (name === 'inspect') {
         const properties = body.properties ?? [];
-        if (!Array.isArray(properties) || properties.length > 40 || properties.some(property => typeof property !== 'string' || !/^-{0,2}[a-z][a-z0-9-]{0,60}$/.test(property))) throw badRequest('properties must be at most 40 CSS property names');
+        if (!Array.isArray(properties) || properties.length > SETTINGS.inspectMaxProperties || properties.some(property => typeof property !== 'string' || !/^-{0,2}[a-z][a-z0-9-]{0,60}$/.test(property))) throw badRequest(`properties must be at most ${SETTINGS.inspectMaxProperties} CSS property names`);
         request.properties = properties;
       }
       if (name === 'assets') {
@@ -168,7 +179,7 @@ export const validateSessionRequest = (action, body) => {
       const captureId = optionalString(body, 'captureId', 10, CAPTURE_ID);
       if (!captureId) throw badRequest('captureId is required');
       const fileIds = body.fileIds;
-      if (!Array.isArray(fileIds) || fileIds.length === 0 || fileIds.length > 5000 || fileIds.some(fileId => typeof fileId !== 'string' || !FILE_ID.test(fileId))) throw badRequest('fileIds must be a list of file ids of the capture');
+      if (!Array.isArray(fileIds) || fileIds.length === 0 || fileIds.length > SETTINGS.filesMaxIds || fileIds.some(fileId => typeof fileId !== 'string' || !FILE_ID.test(fileId))) throw badRequest('fileIds must be a list of file ids of the capture');
       return { ...base, captureId, fileIds: [...new Set(fileIds)] };
     }
     case 'pageSnapshot':
@@ -180,13 +191,26 @@ export const validateSessionRequest = (action, body) => {
     }
     case 'saveAssets': {
       const ids = body.ids ?? null;
-      if (ids !== null && (!Array.isArray(ids) || ids.length === 0 || ids.length > 20 || ids.some(id => typeof id !== 'string' || !ASSET_ID.test(id)))) throw badRequest('ids must be 1–20 asset ids (a12)');
+      if (ids !== null && (!Array.isArray(ids) || ids.length === 0 || ids.length > SETTINGS.saveAssetsMaxIds || ids.some(id => typeof id !== 'string' || !ASSET_ID.test(id)))) throw badRequest(`ids must be 1–${SETTINGS.saveAssetsMaxIds} asset ids (a12)`);
       const request = { ...base, ids: ids ? [...new Set(ids)] : null, ref: optionalString(body, 'ref', 12, REF), form: choice(body, 'form', 'source', ASSET_SAVE_FORMS), maxFileBytes: byteCap(body, 'maxFileBytes') };
       if (!request.ids && !request.ref) throw badRequest('ids or ref is required');
       return request;
     }
     case 'logo':
       return { ...base, ref: optionalString(body, 'ref', 12, REF), candidate: integer(body, 'candidate', null, 1, MAX_LOGO_CANDIDATES), maxFileBytes: byteCap(body, 'maxFileBytes') };
+    case 'upload': {
+      const content = body.content;
+      if (typeof content !== 'string' || !BASE64.test(content) || content.length > Math.ceil(UPLOAD_CHUNK_BYTES / 3) * 4) throw badRequest(`content must be base64 of at most ${UPLOAD_CHUNK_BYTES} bytes`);
+      const uploadId = optionalString(body, 'uploadId', 8, UPLOAD_ID);
+      const request = { ...base, uploadId, content, offset: integer(body, 'offset', 0, 0, Number.MAX_SAFE_INTEGER), final: bool(body, 'final', true) };
+      if (!uploadId) {
+        if (request.offset !== 0) throw badRequest('the first part of an upload starts at offset 0');
+        request.name = optionalString(body, 'name', 200);
+        if (!request.name || /[\\/\u0000-\u001f\u007f]/.test(request.name)) throw badRequest('name is required: a file name without a path or control characters');
+        request.mimeType = optionalString(body, 'mimeType', 100, /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/i) ?? 'application/octet-stream';
+      }
+      return request;
+    }
     case 'log':
       return { ...base, since: integer(body, 'since', 0, 0, 1_000_000_000) };
     case 'close':

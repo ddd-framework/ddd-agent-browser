@@ -6,13 +6,13 @@
 //   - `download` (a file a click downloaded): one capture per download, kept until its file was delivered once.
 // Closing the session drops everything.
 import crypto from 'node:crypto';
-import { integerFromEnv } from '../settings.mjs';
+import { SETTINGS, integerFromEnv } from '../settings.mjs';
 
 /** Bytes one session's captures may hold together. */
 export const CAPTURE_STORE_BYTES = integerFromEnv('RENDER_CAPTURE_STORE_BYTES', 96_000_000);
 
 /** Raw bytes of one `files` answer (a single larger file goes alone). */
-export const FILES_PACKET_BYTES = 8_000_000;
+export const FILES_PACKET_BYTES = SETTINGS.filesPacketBytes;
 
 /** Kinds of which only the newest capture is kept. */
 const REPLACED_KINDS = new Set(['page', 'save']);

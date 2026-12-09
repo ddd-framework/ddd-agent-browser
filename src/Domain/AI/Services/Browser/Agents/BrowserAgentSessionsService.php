@@ -14,7 +14,12 @@ use DDD\Domain\AI\Services\Conversations\Agent\OwnerConsentsService;
 use DDD\Domain\AI\Entities\Browser\Files\BrowserFileSinkContext;
 use DDD\Domain\AI\Entities\Browser\Origins\BrowserOriginTexts;
 use DDD\Domain\AI\Entities\Browser\Renderer\BrowserRendererContract;
+use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserFileChooserOutcome;
 use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserSubmission;
+use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSessionUploads;
+use DDD\Domain\AI\Entities\Drives\AgentDriveFileContent;
+use DDD\Domain\AI\Services\Drives\AgentDriveFileContentReader;
+use DDD\Domain\AI\Services\Drives\AgentDriveStoresService;
 use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSession;
 use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSessionAnswer;
 use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSessionEvent;
@@ -37,7 +42,7 @@ use DDD\Infrastructure\Services\Service;
 class BrowserAgentSessionsService extends Service
 {
     /**
-     * Refuses a call that may not browse interactively: sessions off, or an account that is not staff.
+     * Refuses a call that may not browse interactively: sessions off, or no account (a host's override may refuse more).
      * @throws ForbiddenException
      */
     public function requireInteractiveBrowsing(): void
@@ -47,7 +52,7 @@ class BrowserAgentSessionsService extends Service
             throw new ForbiddenException('Interactive browsing is switched off on this platform (AI.Browser.sessions.enabled).');
         }
         if (!$browserAccessService->isInteractiveBrowsingAllowed(AuthService::instance()->getAccount())) {
-            throw new ForbiddenException('Interactive browsing is for staff only: nothing was opened. Use the page tools (markdown, screenshot) instead.');
+            throw new ForbiddenException('Interactive browsing is not allowed for this account: nothing was opened. Use the page tools (markdown, screenshot) instead.');
         }
     }
 
@@ -200,6 +205,147 @@ class BrowserAgentSessionsService extends Service
             'the text goes to ' . $host,
             $toolName . '|' . $host . '|' . hash('sha256', $text)
         ));
+    }
+
+    /** @var string The ddd-agents service that resolves drive references and paths of a call */
+    protected const string DRIVE_STORES_SERVICE_CLASS = 'DDD\\Domain\\AI\\Services\\Drives\\AgentDriveStoresService';
+
+    /**
+     * Hands files of the operator's drive to the session for the file chooser of the next click: refused while the host
+     * has uploads off (`AI.Browser.sessions.allowFileUploads`) or the renderer cannot take them; each file read through
+     * its drive store under the call's rights (at most `AI.Browser.sessions.maxUploadBytes`); the operator confirms the
+     * files and the target unless an operator message names every file; then the bytes go to the renderer in parts.
+     * The page only gets them when the click opens a file chooser, and they leave the browser only with the form,
+     * whose submission asks the operator again.
+     * @param string[] $fileArguments Drive references (`drive/812`) or paths of the own drive
+     * @throws BadRequestException
+     */
+    public function uploadDriveFilesIntoSession(AgentToolCallProvenance $callProvenance, BrowserSession $browserSession, array $fileArguments, string $toolName): BrowserSessionUploads
+    {
+        $browserRendererService = $this->getBrowserRendererService();
+        if (!$browserRendererService->allowsFileUploads()) {
+            throw new BadRequestException('File uploads are switched off on this platform (AI.Browser.sessions.allowFileUploads): nothing was chosen or clicked. Tell the operator to upload the file on the page themselves.');
+        }
+        if (!$browserRendererService->hasSessionFeature(BrowserRendererContract::FEATURE_FILE_UPLOADS)) {
+            throw new BadRequestException('The browser renderer of this platform cannot fill file fields yet (feature fileUploads): nothing was chosen or clicked.');
+        }
+        if ($fileArguments === [] || count($fileArguments) > static::MAX_UPLOAD_FILES_PER_CLICK) {
+            throw new BadRequestException('`upload` takes 1–' . static::MAX_UPLOAD_FILES_PER_CLICK . ' files of the own drive (drive/812 or a path).');
+        }
+        $agentDriveFileContents = [];
+        foreach ($fileArguments as $fileArgument) {
+            $agentDriveFileContents[] = $this->readDriveFileForUpload($callProvenance, trim((string)$fileArgument));
+        }
+        $browserSessionUploads = new BrowserSessionUploads();
+        foreach ($agentDriveFileContents as $agentDriveFileContent) {
+            $browserSessionUploads->fileNames[] = static::buildUploadFileName($agentDriveFileContent->fileName);
+        }
+        $browserSessionUploads->ownerConsentReservation = $this->requireConsentForUpload($callProvenance, $fileArguments, $browserSessionUploads->fileNames, $agentDriveFileContents, $browserSession->currentUrl, $toolName);
+        foreach ($agentDriveFileContents as $fileIndex => $agentDriveFileContent) {
+            $browserSessionUploads->uploadIds[] = $this->sendUploadToRenderer($browserSession, $agentDriveFileContent, $browserSessionUploads->fileNames[$fileIndex], $toolName);
+        }
+        return $browserSessionUploads;
+    }
+
+    /** @var int Files one click may choose (the renderer's default `RENDER_UPLOAD_MAX_FILES_PER_CLICK`) */
+    public const int MAX_UPLOAD_FILES_PER_CLICK = 5;
+
+    /**
+     * One file of the operator's drive with its bytes, read by its store under the call's rights.
+     * @throws BadRequestException
+     */
+    protected function readDriveFileForUpload(AgentToolCallProvenance $callProvenance, string $fileArgument): AgentDriveFileContent
+    {
+        if (!class_exists(static::DRIVE_STORES_SERVICE_CLASS)) {
+            throw new BadRequestException('This platform has no drive the browser can read files from: nothing was chosen or clicked.');
+        }
+        /** @var AgentDriveStoresService $agentDriveStoresService */
+        $agentDriveStoresService = DDDService::instance()->getService(AgentDriveStoresService::class);
+        $agentDrivePath = $agentDriveStoresService->resolveDrivePath($agentDriveStoresService->findMountsOfCall($callProvenance), $fileArgument);
+        $agentDriveStore = $agentDriveStoresService->requireDriveStoreOfPath($agentDrivePath);
+        if (!$agentDriveStore instanceof AgentDriveFileContentReader) {
+            throw new BadRequestException('The files of ' . $fileArgument . ' cannot be read here: nothing was chosen or clicked.');
+        }
+        $maxUploadBytes = $this->getBrowserAccessService()->getMaxUploadBytes();
+        $agentDriveFileContent = $agentDriveStore->readDriveFileContent($callProvenance, $agentDrivePath, $maxUploadBytes);
+        if ($agentDriveFileContent->sizeBytes > $maxUploadBytes) {
+            throw new BadRequestException($fileArgument . ' has ' . $agentDriveFileContent->sizeBytes . ' bytes; an upload may have at most ' . $maxUploadBytes . ' (AI.Browser.sessions.maxUploadBytes): nothing was chosen or clicked.');
+        }
+        return $agentDriveFileContent;
+    }
+
+    /** The name the page sees: the file's own name without a path, control or text-direction characters */
+    public static function buildUploadFileName(string $fileName): string
+    {
+        $baseName = basename(str_replace('\\', '/', $fileName));
+        $safeName = trim((string)preg_replace('/[\x00-\x1f\x7f]|[\x{200B}-\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}\x{FEFF}]/u', '', $baseName));
+        return $safeName !== '' && $safeName !== '.' && $safeName !== '..' ? mb_substr($safeName, 0, 200) : 'upload';
+    }
+
+    /**
+     * The operator's yes before files of the drive go to a page; none needed when an operator message names every file.
+     * @param string[] $fileArguments
+     * @param string[] $fileNames
+     * @param AgentDriveFileContent[] $agentDriveFileContents
+     */
+    protected function requireConsentForUpload(AgentToolCallProvenance $callProvenance, array $fileArguments, array $fileNames, array $agentDriveFileContents, ?string $pageUrl, string $toolName): ?OwnerConsentReservation
+    {
+        $browserOriginRulesService = $this->getBrowserOriginRulesService();
+        $browserOriginTexts = $this->buildOriginTexts($callProvenance);
+        $namedByOperator = true;
+        foreach ($fileArguments as $fileArgument) {
+            if (!$browserOriginRulesService->isTextFromOperator(trim((string)$fileArgument), $browserOriginTexts)) {
+                $namedByOperator = false;
+            }
+        }
+        if ($namedByOperator) {
+            return null;
+        }
+        $host = $pageUrl !== null ? ($browserOriginRulesService->extractHost($pageUrl) ?? $pageUrl) : 'the page';
+        $fileHashes = [];
+        foreach ($agentDriveFileContents as $agentDriveFileContent) {
+            $fileHashes[] = $agentDriveFileContent->sha256;
+        }
+        return $this->getOwnerConsentsService()->requireOwnerConsentForStep($callProvenance, OwnerConsentRequest::forAction(
+            $toolName,
+            'hand files of the drive to a website',
+            implode(', ', $fileNames) . ' into the file field on ' . $host,
+            'the files go to ' . $host . ' when the page sends its form',
+            $toolName . '|upload|' . $host . '|' . hash('sha256', implode(',', $fileHashes))
+        ));
+    }
+
+    /**
+     * The bytes of one file in parts of {@see BrowserRendererContract::UPLOAD_CHUNK_BYTES}; the renderer's upload id.
+     * @throws BadRequestException
+     */
+    protected function sendUploadToRenderer(BrowserSession $browserSession, AgentDriveFileContent $agentDriveFileContent, string $fileName, string $toolName): string
+    {
+        $bytes = $agentDriveFileContent->getBytes();
+        $uploadId = null;
+        $offset = 0;
+        do {
+            $chunk = substr($bytes, $offset, BrowserRendererContract::UPLOAD_CHUNK_BYTES);
+            $browserSessionRequest = BrowserSessionRequest::forAction(BrowserRendererContract::SESSION_ACTION_UPLOAD, $browserSession->sessionKey);
+            $browserSessionRequest->uploadId = $uploadId;
+            if ($uploadId === null) {
+                $browserSessionRequest->fileName = $fileName;
+                $browserSessionRequest->mimeType = $agentDriveFileContent->contentType ?? 'application/octet-stream';
+            }
+            $browserSessionRequest->offset = $offset;
+            $browserSessionRequest->content = base64_encode($chunk);
+            $offset += strlen($chunk);
+            $browserSessionRequest->final = $offset >= strlen($bytes);
+            $browserSessionAnswer = $this->runAction($browserSession, $browserSessionRequest, $toolName);
+            if ($browserSessionAnswer->reason === BrowserFileChooserOutcome::REASON_UPLOADS_OFF) {
+                throw new BadRequestException('This browser session was opened before file uploads were switched on: close it with browserClose, open the page again with browserNavigate and repeat the click. Nothing was chosen or clicked.');
+            }
+            if (!$browserSessionAnswer->isOk() || $browserSessionAnswer->uploadId === null) {
+                throw new BadRequestException($fileName . ' could not be handed to the browser (' . ($browserSessionAnswer->reason ?? $browserSessionAnswer->error ?? 'no answer') . ($browserSessionAnswer->reasonMessage !== null ? ': ' . $browserSessionAnswer->reasonMessage : '') . '). Nothing was clicked.');
+            }
+            $uploadId = $browserSessionAnswer->uploadId;
+        } while ($offset < strlen($bytes));
+        return $uploadId;
     }
 
     public function markConsentUsed(?AgentToolCallProvenance $callProvenance, ?OwnerConsentReservation $ownerConsentReservation): void

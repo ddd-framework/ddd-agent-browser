@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace DDD\Domain\AI\Services\Browser\PageText;
 
+use DDD\Domain\AI\Entities\Browser\PageText\BrowserHttpPageRead;
 use DDD\Domain\AI\Entities\Browser\PageText\BrowserPageText;
+use DDD\Domain\AI\Entities\Documents\AgentDocumentText;
+use DDD\Domain\AI\Entities\Drives\AgentDriveFileContent;
 use DDD\Domain\AI\Entities\Browser\Renderer\BrowserRendererContract;
 use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSessionAnswer;
 use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSessionRequest;
@@ -12,6 +15,7 @@ use DDD\Domain\AI\Entities\WebSearch\WebPageMarkdown;
 use DDD\Domain\AI\Entities\WebSearch\WebPageMarkdowns;
 use DDD\Domain\AI\Services\Browser\BrowserHtmlMarkdownService;
 use DDD\Domain\AI\Services\Browser\BrowserRendererService;
+use DDD\Domain\AI\Services\Documents\AgentDocumentTextExtractionService;
 use DDD\Domain\AI\Services\WebSearch\WebPageTextSource;
 use DDD\Infrastructure\Cache\Cache;
 use DDD\Infrastructure\Libs\Config;
@@ -46,7 +50,19 @@ class BrowserWebPageTextSourceService extends Service implements WebPageTextSour
     public const array RENDER_MODES = [self::RENDER_AUTO, self::RENDER_ALWAYS, self::RENDER_NEVER];
 
     /** @var string[] The document types read over HTTP */
-    public const array HTTP_CONTENT_TYPES = ['text/html', 'application/xhtml+xml', 'text/plain'];
+    public const array HTTP_CONTENT_TYPES = ['text/html', 'application/xhtml+xml', 'text/plain', 'application/pdf'];
+
+    /** @var string The document type an HTTP read takes as text (through ddd-agents' document text extraction) */
+    public const string PDF_CONTENT_TYPE = 'application/pdf';
+
+    /** @var string[] The types `httpContentTypes` may name: HTML, plain text, PDF */
+    public const array SUPPORTED_HTTP_CONTENT_TYPES = ['text/html', 'application/xhtml+xml', 'text/plain', 'application/pdf'];
+
+    /** @var int Bytes of a PDF read over HTTP unless `httpMaxDocumentBytes` says otherwise */
+    public const int DEFAULT_HTTP_MAX_DOCUMENT_BYTES = 26214400;
+
+    /** @var string The ddd-agents service that reads a PDF's text (poppler as an isolated process, OCR fallback) */
+    protected const string DOCUMENT_TEXT_EXTRACTION_SERVICE_CLASS = 'DDD\\Domain\\AI\\Services\\Documents\\AgentDocumentTextExtractionService';
 
     /** @var int Seconds a browser read needs at least; with less time left the browser is not started */
     public const int MINIMUM_BROWSER_SECONDS = 20;
@@ -114,8 +130,10 @@ class BrowserWebPageTextSourceService extends Service implements WebPageTextSour
             }
             return $this->readWebPageOverHttp($url, $deadline);
         }
-        $httpWebPageMarkdown = $this->readWebPageOverHttp($url, $deadline);
-        if ($renderMode === self::RENDER_NEVER || !$this->needsBrowserRead($httpWebPageMarkdown)) {
+        $browserHttpPageRead = $this->readPageOverHttp($url, $deadline);
+        $httpWebPageMarkdown = $browserHttpPageRead->webPageMarkdown;
+        // a document (PDF) is read over HTTP only: the browser would show it in its viewer
+        if ($renderMode === self::RENDER_NEVER || $browserHttpPageRead->isDocument || !$this->needsBrowserRead($httpWebPageMarkdown)) {
             return $httpWebPageMarkdown;
         }
         $browserWebPageMarkdown = $this->readWebPageInBrowser($url, $deadline);
@@ -170,36 +188,118 @@ class BrowserWebPageTextSourceService extends Service implements WebPageTextSour
     }
 
     /**
-     * The page over HTTP (guarded fetch, HTML or plain text) as markdown.
+     * The page over HTTP (guarded fetch: HTML, plain text or a PDF, `httpContentTypes`) as markdown.
      */
     public function readWebPageOverHttp(string $url, ?float $deadline): WebPageMarkdown
+    {
+        return $this->readPageOverHttp($url, $deadline)->webPageMarkdown;
+    }
+
+    /**
+     * The types an HTTP read takes (`httpContentTypes`, only HTML, plain text and PDF); a PDF only while ddd-agents'
+     * document text extraction is installed.
+     * @return string[]
+     */
+    public function getHttpContentTypes(): array
+    {
+        $configuredContentTypes = $this->readPageTextSetting('httpContentTypes', static::HTTP_CONTENT_TYPES);
+        $httpContentTypes = [];
+        foreach (is_array($configuredContentTypes) ? $configuredContentTypes : static::HTTP_CONTENT_TYPES as $configuredContentType) {
+            $contentType = is_string($configuredContentType) ? strtolower(trim($configuredContentType)) : '';
+            if (in_array($contentType, static::SUPPORTED_HTTP_CONTENT_TYPES, true)
+                && ($contentType !== static::PDF_CONTENT_TYPE || class_exists(static::DOCUMENT_TEXT_EXTRACTION_SERVICE_CLASS))
+            ) {
+                $httpContentTypes[] = $contentType;
+            }
+        }
+        return $httpContentTypes !== [] ? array_values(array_unique($httpContentTypes)) : ['text/html', 'application/xhtml+xml', 'text/plain'];
+    }
+
+    protected function readPageOverHttp(string $url, ?float $deadline): BrowserHttpPageRead
     {
         $timeoutSeconds = (float)$this->readPageTextSetting('httpTimeoutSeconds', 10);
         if ($deadline !== null) {
             $timeoutSeconds = min($timeoutSeconds, $deadline - microtime(true));
             if ($timeoutSeconds < 1.0) {
-                return WebPageMarkdown::fromRefusedUrl($url, WebPageMarkdown::REASON_TIMEOUT);
+                return BrowserHttpPageRead::of(WebPageMarkdown::fromRefusedUrl($url, WebPageMarkdown::REASON_TIMEOUT));
             }
         }
         $maxBytes = max(65536, (int)$this->readPageTextSetting('httpMaxBytes', 3145728));
+        $httpContentTypes = $this->getHttpContentTypes();
+        $readsDocuments = in_array(static::PDF_CONTENT_TYPE, $httpContentTypes, true);
+        $maxDocumentBytes = max(65536, (int)$this->readPageTextSetting('httpMaxDocumentBytes', static::DEFAULT_HTTP_MAX_DOCUMENT_BYTES));
         $guardedHttpFetchResult = $this->getGuardedHttpFetchService()->fetch(
             $url,
-            $maxBytes,
+            $readsDocuments ? max($maxBytes, $maxDocumentBytes) : $maxBytes,
             $timeoutSeconds,
             max(0, (int)$this->readPageTextSetting('httpMaxRedirects', 4)),
-            static::HTTP_CONTENT_TYPES,
-            ['Accept' => 'text/html,application/xhtml+xml,text/plain;q=0.9', 'Accept-Language' => 'en,de;q=0.8']
+            $httpContentTypes,
+            ['Accept' => 'text/html,application/xhtml+xml,text/plain;q=0.9' . ($readsDocuments ? ',application/pdf;q=0.8' : ''), 'Accept-Language' => 'en,de;q=0.8']
         );
         if (!$guardedHttpFetchResult->isSuccessful()) {
-            return WebPageMarkdown::fromRefusedUrl($url, $this->mapHttpFailureReason($guardedHttpFetchResult));
+            return BrowserHttpPageRead::of(WebPageMarkdown::fromRefusedUrl($url, $this->mapHttpFailureReason($guardedHttpFetchResult)));
         }
         $contentType = UntrustedContentHeaders::normalizeContentType($guardedHttpFetchResult->contentType);
+        if ($contentType === static::PDF_CONTENT_TYPE) {
+            return BrowserHttpPageRead::of($this->readPdfOverHttp($url, $guardedHttpFetchResult, $maxDocumentBytes), true);
+        }
         $browserHtmlMarkdownService = $this->getBrowserHtmlMarkdownService();
         $browserPageText = $contentType === 'text/plain'
             ? $browserHtmlMarkdownService->convertPlainTextToPageText($guardedHttpFetchResult->body, $guardedHttpFetchResult->finalUrl)
             : $browserHtmlMarkdownService->convertHtmlToPageText($guardedHttpFetchResult->body, $guardedHttpFetchResult->finalUrl, $maxBytes);
         $browserPageText->fetchedVia = BrowserPageText::FETCHED_VIA_HTTP;
+        return BrowserHttpPageRead::of($this->buildWebPageMarkdown($url, $browserPageText));
+    }
+
+    /**
+     * A PDF an HTTP read answered, as text page by page: ddd-agents' `AgentDocumentTextExtractionService` (the kind
+     * from the bytes, poppler `pdftotext` as an isolated process, OCR for a scan; nothing of the file is executed). A cut
+     * PDF (over `httpMaxDocumentBytes`), bytes that are no PDF or a PDF without text answer a refusal.
+     */
+    protected function readPdfOverHttp(string $url, GuardedHttpFetchResult $guardedHttpFetchResult, int $maxDocumentBytes): WebPageMarkdown
+    {
+        if ($guardedHttpFetchResult->isTruncated || strlen($guardedHttpFetchResult->body) > $maxDocumentBytes) {
+            return WebPageMarkdown::fromRefusedUrl($url, WebPageMarkdown::REASON_TOO_LARGE);
+        }
+        $documentTextExtractionService = $this->getDocumentTextExtractionService();
+        if ($documentTextExtractionService === null || !$documentTextExtractionService->isPdf($guardedHttpFetchResult->body)) {
+            return WebPageMarkdown::fromRefusedUrl($url, WebPageMarkdown::REASON_UNSUPPORTED_TYPE);
+        }
+        $fileName = basename((string)parse_url($guardedHttpFetchResult->finalUrl, PHP_URL_PATH)) ?: 'document.pdf';
+        try {
+            $agentDocumentText = $documentTextExtractionService->extractDocumentText(
+                AgentDriveFileContent::fromBytes($guardedHttpFetchResult->body, $fileName, static::PDF_CONTENT_TYPE)
+            );
+        } catch (Throwable $throwable) {
+            DDDService::instance()->getLogger()->warning('[BrowserPageText] the PDF could not be read', ['url' => $url, 'reason' => $throwable->getMessage()]);
+            return WebPageMarkdown::fromRefusedUrl($url, WebPageMarkdown::REASON_NO_CONTENT);
+        }
+        if (!$agentDocumentText->hasText()) {
+            return WebPageMarkdown::fromRefusedUrl($url, WebPageMarkdown::REASON_NO_CONTENT);
+        }
+        $browserPageText = new BrowserPageText();
+        $browserPageText->fetchedVia = BrowserPageText::FETCHED_VIA_HTTP;
+        $browserPageText->finalUrl = $guardedHttpFetchResult->finalUrl;
+        $browserPageText->title = $fileName;
+        $browserPageText->markdown = $this->buildPdfMarkdown($agentDocumentText);
         return $this->buildWebPageMarkdown($url, $browserPageText);
+    }
+
+    /** The pages of a PDF as markdown: a heading per page, the pages left out named at the end */
+    public function buildPdfMarkdown(AgentDocumentText $agentDocumentText): string
+    {
+        $markdownParts = [];
+        foreach (array_values($agentDocumentText->pageTexts) as $pageIndex => $pageText) {
+            $pageText = trim((string)$pageText);
+            if ($pageText !== '') {
+                $markdownParts[] = '## Page ' . ($pageIndex + 1) . "\n\n" . $pageText;
+            }
+        }
+        $extractedPageCount = $agentDocumentText->countExtractedPages();
+        if ($agentDocumentText->totalPageCount > $extractedPageCount) {
+            $markdownParts[] = '… (' . $extractedPageCount . ' of ' . $agentDocumentText->totalPageCount . ' pages read)';
+        }
+        return implode("\n\n", $markdownParts);
     }
 
     /**
@@ -213,7 +313,7 @@ class BrowserWebPageTextSourceService extends Service implements WebPageTextSour
         if (!$browserRendererService->isSessionEndpointConfigured()) {
             return null;
         }
-        if ($deadline !== null && $deadline - microtime(true) < static::MINIMUM_BROWSER_SECONDS) {
+        if ($deadline !== null && $deadline - microtime(true) < max(1, (int)$this->readPageTextSetting('minimumBrowserSeconds', static::MINIMUM_BROWSER_SECONDS))) {
             return null;
         }
         $navigateRequest = BrowserSessionRequest::forAction(BrowserRendererContract::SESSION_ACTION_NAVIGATE);
@@ -247,7 +347,8 @@ class BrowserWebPageTextSourceService extends Service implements WebPageTextSour
 
     protected function readPageTextOfSession(BrowserRendererService $browserRendererService, string $sessionKey, ?string $tab, ?float $deadline): string
     {
-        $charactersPerPage = min(20000, max(500, (int)$this->readPageTextSetting('browserCharactersPerPage', 20000)));
+        // shortened to the renderer's snapshotMaxChars when the call is prepared (BrowserRendererService::prepareSessionRequest)
+        $charactersPerPage = max(500, (int)$this->readPageTextSetting('browserCharactersPerPage', 60000));
         $maxPages = max(1, (int)$this->readPageTextSetting('browserMaxPages', 3));
         $pageTexts = [];
         $cursor = null;
@@ -388,6 +489,17 @@ class BrowserWebPageTextSourceService extends Service implements WebPageTextSour
         /** @var BrowserHtmlMarkdownService $browserHtmlMarkdownService */
         $browserHtmlMarkdownService = DDDService::instance()->getService(BrowserHtmlMarkdownService::class);
         return $browserHtmlMarkdownService;
+    }
+
+    /** ddd-agents' document text extraction; null when the installed ddd-agents has none */
+    protected function getDocumentTextExtractionService(): ?AgentDocumentTextExtractionService
+    {
+        if (!class_exists(static::DOCUMENT_TEXT_EXTRACTION_SERVICE_CLASS)) {
+            return null;
+        }
+        /** @var AgentDocumentTextExtractionService $agentDocumentTextExtractionService */
+        $agentDocumentTextExtractionService = DDDService::instance()->getService(AgentDocumentTextExtractionService::class);
+        return $agentDocumentTextExtractionService;
     }
 
     protected function getBrowserRendererService(): BrowserRendererService

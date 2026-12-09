@@ -9,8 +9,9 @@ use DDD\Infrastructure\Libs\Config;
 use DDD\Infrastructure\Services\Service;
 
 /**
- * Who may browse interactively. Interactive sessions are for staff agents only: by default an admin account. A host
- * overrides {@see isInteractiveBrowsingAllowed()} in a same-path subclass (e.g. superadmins only, or a staff role).
+ * Who may browse interactively. The right `useBrowser` (`BrowserAccountRights::USE_BROWSER`, mapped by the host) decides
+ * who is offered the session tools; this check only needs an account. A host that wants more (e.g. admins only)
+ * overrides {@see isInteractiveBrowsingAllowed()} in a same-path subclass.
  */
 class BrowserAccessService extends Service
 {
@@ -25,12 +26,18 @@ class BrowserAccessService extends Service
      */
     public function isInteractiveBrowsingAllowed(?Account $account): bool
     {
-        return $account !== null && ($account->roles?->isAdmin() ?? false);
+        return $account !== null;
     }
 
     public function getMaxTypedTextCharacters(): int
     {
         return max(1, (int)(Config::get('AI.Browser.sessions.maxTypedTextCharacters') ?? 200));
+    }
+
+    /** Bytes one file handed to a page's file chooser may have (`AI.Browser.sessions.maxUploadBytes`) */
+    public function getMaxUploadBytes(): int
+    {
+        return max(1, (int)(Config::get('AI.Browser.sessions.maxUploadBytes') ?? 10485760));
     }
 
     public function getMaxAnswerCharacters(): int

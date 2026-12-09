@@ -5,6 +5,64 @@
 Renderer image first: deploy the renderer image of the release before the PHP, as always. PHP alone keeps working
 with an older renderer; a tool is only offered for a feature the renderer names in `/healthz`.
 
+Limits and switches (configurable limits, file uploads, PDF page text, the access rule):
+
+- **Behaviour change** (feat!): `BrowserAccessService::isInteractiveBrowsingAllowed()` no longer requires an admin
+  account; the right `useBrowser` (`BrowserAccountRights::USE_BROWSER`) decides who browses. A host that relied on the
+  admin-only rule restricts `useBrowser` to admins (`AI.accountRights` or its own rights model), or overrides the method
+  in a same-path subclass.
+- feat(renderer): every limit from the environment (`renderer/lib/settings.mjs`; `/healthz` `limits` and the
+  session's `limits` name the values in force; feature `configurableLimits`). New defaults:
+  `RENDER_SESSION_MAX_TABS` 6 (was 3), `RENDER_SESSION_MAX_NAVIGATIONS` 200 (was 60),
+  `RENDER_SESSION_MAX_TRANSFER_BYTES` 500,000,000 (was 200 MB), `RENDER_SNAPSHOT_MAX_CHARS` 60,000 (was 20,000).
+  Today's value as the default: `RENDER_SNAPSHOT_DEFAULT_CHARS` 6000, `RENDER_SESSION_MAX_REDIRECT_HOPS` 5,
+  `RENDER_SESSION_MAX_QUEUED_ACTIONS` 3, `RENDER_SESSION_MAX_EVENTS` 1000, `RENDER_SESSION_NAVIGATION_GAP_MS` 1000,
+  `RENDER_SESSION_RELEASE_TTL_SECONDS` 900, `RENDER_SESSION_DIALOGS` `dismiss` (or `accept`),
+  `RENDER_SESSION_PERMISSIONS` none (from geolocation, notifications, clipboard-read, clipboard-write),
+  `RENDER_SESSION_VIEWPORT_MAX_WIDTH` 1920 / `_HEIGHT` 2000, `RENDER_SCREENSHOT_MAX_BYTES` 15,000,000,
+  `RENDER_SCREENSHOT_MAX_HEIGHT` 20,000 (also the stateless `maxPageHeight`), `RENDER_SCREENSHOT_FORMATS` `png,jpeg`,
+  `RENDER_PAGE_MAX_TRANSFER_BYTES` 20,000,000, `RENDER_PAGE_VIEWPORT_MAX_WIDTH` 1920 / `_HEIGHT` 8000,
+  `RENDER_PAGE_MAX_DENSITY` 3, `RENDER_SELECT_MAX_VALUES` 20, `RENDER_INSPECT_MAX_PROPERTIES` 40,
+  `RENDER_FILES_MAX_IDS` 5000, `RENDER_FILES_PACKET_BYTES` 8,000,000, `RENDER_SAVE_ASSETS_MAX_IDS` 20,
+  `RENDER_ASSET_EXPORT_MAX_STYLESHEETS` 30, `RENDER_ASSET_EXPORT_MAX_FONT_FILES` 12, `RENDER_ASSET_EXPORT_MAX_BYTES`
+  60,000,000, `RENDER_LOGO_MAX_ORIGINAL_BYTES` 2,000,000, `RENDER_LOGO_MAX_DECLARED_BYTES` 2,000,000,
+  `RENDER_DOWNLOAD_WAIT_MS` 30,000, `RENDER_ELEMENT_ACTION_TIMEOUT_MS` 10,000, `RENDER_CONSENT_BUDGET_MS` 4000,
+  `RENDER_NETWORK_IDLE_MS` 500, `RENDER_DEADLINE_<ACTION>_MS` (navigate 45,000, analyse 60,000, tabs 45,000,
+  screenshot 40,000, files 60,000, act 45,000, page snapshot 180,000, assets 60,000, save assets 60,000, logo 60,000,
+  upload 30,000), `RENDER_DEADLINE_CAPTURE_MS` 180,000, `RENDER_FALLBACK_EXTRA_MS` 30,000, `RENDER_FETCH_TIMEOUT_MS`
+  20,000, `RENDER_FETCH_MAX_REDIRECTS` 5. Fixed (no setting): the address guard on every hop, http(s) only, no typing
+  into password, PIN, TAN, IBAN or card fields or payment frames, cookie banners declined, foreign bytes never
+  executed, decoder limits, service workers blocked (their requests would pass neither guard layer), the 64 KB JSON
+  body. — renderer/README.md › "Environment" › "Limits".
+- feat(renderer): file uploads (feature `fileUploads`): `open` takes `allowFileUploads` (default false); `upload`
+  takes a file in base64 parts of at most 45,000 bytes (`RENDER_UPLOAD_MAX_BYTES` 10,485,760 per file,
+  `RENDER_UPLOAD_SESSION_BYTES` 52,428,800 per session); `act click` with `uploadIds` (at most
+  `RENDER_UPLOAD_MAX_FILES_PER_CLICK`, 5) fills the file chooser the click opens; the names count as typed text, so the
+  form's submission needs the release. The click answers `fileChoosers[]` (filled, refused `UPLOADS_OFF` / `NO_FILES` /
+  `CHOOSER_FAILED`, none). — renderer/README.md › "File uploads".
+- feat: `browserClick` takes `upload` (files of the own drive, `drive/812` or a path) where the host switched uploads
+  on (`AI.Browser.sessions.allowFileUploads`, default `false`, sent when a session opens;
+  `AI.Browser.sessions.maxUploadBytes`, default `10485760`). The file is read by the drive store under the call's
+  rights (ddd-agents' `AgentDriveFileContentReader`), the operator confirms files and target unless an operator
+  message names every file, the bytes go to the renderer in parts. Off (or a session opened before the switch) the
+  answer says it was refused and why; nothing is clicked.
+- feat: the page reader reads PDFs over HTTP: `AI.Browser.pageText.httpContentTypes` (default `['text/html',
+  'application/xhtml+xml', 'text/plain', 'application/pdf']`), the text through ddd-agents'
+  `AgentDocumentTextExtractionService` (poppler as an `IsolatedProcess`, OCR fallback), `httpMaxDocumentBytes`
+  (default `26214400`; a longer PDF answers `TOO_LARGE`); a PDF is never read again in the browser. Also
+  `minimumBrowserSeconds` (default `20`, was a constant); `browserCharactersPerPage` default `60000` (was `20000`).
+- feat: a snapshot page is shortened to the renderer's `snapshotMaxChars` (60,000 from this renderer, 20,000 before):
+  `BrowserRendererService::prepareSessionRequest()`, `findRendererSnapshotMaxCharacters()`. `TAB_LIMIT` names the
+  renderer's limit instead of "3 tabs".
+- refactor: the dead key `AI.Browser.files.maxAssetsPerExport` is gone (never read); the asset export's counts are the
+  renderer's `RENDER_ASSET_EXPORT_MAX_*`.
+
+Host notes for the limits: the renderer's new defaults apply as soon as its image is deployed (set the old values in
+the environment to keep them); a session pod's memory grows with tabs and transfer (measure before raising pods'
+sessions). PDF page text needs poppler-utils in the image that runs the agent. A copied `sessions.php` adds
+`allowFileUploads` and `maxUploadBytes`, a copied `pageText.php` `httpContentTypes`, `httpMaxDocumentBytes` and
+`minimumBrowserSeconds` (a host file replaces the whole file; a missing key falls back to the default in code).
+
 PHP (the tools on the renderer's web tooling routes):
 
 - feat: `browserSavePageSnapshot` (package `agent.web.downloads.snapshot`, `AgentWebPageSnapshotMCPPackage`, feature

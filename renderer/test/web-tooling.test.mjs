@@ -18,7 +18,10 @@ const KEY = '0123456789abcdef.0123456789abcdef0123456789abcdef';
 
 test('caps: the environment sets them, a request may only lower them; typed text has its own setting', () => {
   const defaults = readSettings({});
-  assert.deepEqual(defaults, { assetMaxFileBytes: 25_000_000, maxTypedChars: 200, downloadMaxBytes: 52_428_800, downloadSessionBytes: 150_000_000 });
+  assert.equal(defaults.assetMaxFileBytes, 25_000_000);
+  assert.equal(defaults.maxTypedChars, 200);
+  assert.equal(defaults.downloadMaxBytes, 52_428_800);
+  assert.equal(defaults.downloadSessionBytes, 150_000_000);
   const raised = readSettings({ RENDER_ASSET_MAX_FILE_BYTES: '52428800', RENDER_MAX_TYPED_CHARS: '500', RENDER_DOWNLOAD_MAX_BYTES: '1000', RENDER_DOWNLOAD_SESSION_BYTES: 'x' });
   assert.equal(raised.assetMaxFileBytes, 52_428_800);
   assert.equal(raised.maxTypedChars, 500);

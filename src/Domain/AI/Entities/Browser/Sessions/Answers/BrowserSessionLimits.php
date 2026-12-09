@@ -31,6 +31,18 @@ class BrowserSessionLimits extends ValueObject
     /** @var int|null `downloadSessionBytes`: bytes a session may download by clicks in all */
     public ?int $downloadSessionBytes = null;
 
+    /** @var int|null `snapshotMaxChars`: the longest snapshot page (`RENDER_SNAPSHOT_MAX_CHARS`) */
+    public ?int $snapshotMaxCharacters = null;
+
+    /** @var bool|null `allowFileUploads`: whether the session fills file choosers */
+    public ?bool $allowsFileUploads = null;
+
+    /** @var int|null `uploadMaxBytes`: bytes of one upload (`RENDER_UPLOAD_MAX_BYTES`) */
+    public ?int $uploadMaxBytes = null;
+
+    /** @var int|null `uploadMaxFilesPerClick`: files one click may choose */
+    public ?int $uploadMaxFilesPerClick = null;
+
     /**
      * Reads the renderer's `limits` object; null when it is no object.
      * @param mixed $limitsData
@@ -48,6 +60,10 @@ class BrowserSessionLimits extends ValueObject
         $browserSessionLimits->acceptsClickDownloads = is_bool($limitsData->acceptClickDownloads ?? null) ? $limitsData->acceptClickDownloads : null;
         $browserSessionLimits->maxDownloadBytes = static::readPositiveInteger($limitsData->maxDownloadBytes ?? $limitsData->downloadMaxBytes ?? null);
         $browserSessionLimits->downloadSessionBytes = static::readPositiveInteger($limitsData->downloadSessionBytes ?? null);
+        $browserSessionLimits->snapshotMaxCharacters = static::readPositiveInteger($limitsData->snapshotMaxChars ?? null);
+        $browserSessionLimits->allowsFileUploads = is_bool($limitsData->allowFileUploads ?? null) ? $limitsData->allowFileUploads : null;
+        $browserSessionLimits->uploadMaxBytes = static::readPositiveInteger($limitsData->uploadMaxBytes ?? null);
+        $browserSessionLimits->uploadMaxFilesPerClick = static::readPositiveInteger($limitsData->uploadMaxFilesPerClick ?? null);
         return $browserSessionLimits;
     }
 

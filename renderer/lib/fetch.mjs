@@ -16,7 +16,7 @@ export const MAX_FETCH_BYTES = SETTINGS.assetMaxFileBytes;
  * @param {{maxBytes?: number, timeoutMs?: number, maxRedirects?: number, headers?: Record<string, string>, guard?: AddressGuard}} options
  * @returns {Promise<{reason: string, url: string, finalUrl?: string, statusCode?: number, contentType?: string, body?: Buffer}>}
  */
-export const guardedFetch = async (url, { maxBytes = MAX_FETCH_BYTES, timeoutMs = 20_000, maxRedirects = 5, headers = {}, guard = new AddressGuard() } = {}) => {
+export const guardedFetch = async (url, { maxBytes = MAX_FETCH_BYTES, timeoutMs = SETTINGS.fetchTimeoutMs, maxRedirects = SETTINGS.fetchMaxRedirects, headers = {}, guard = new AddressGuard() } = {}) => {
   const deadline = Date.now() + timeoutMs;
   let currentUrl = url;
   for (let hop = 0; hop <= maxRedirects; hop++) {

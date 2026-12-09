@@ -6,6 +6,7 @@ namespace DDD\Domain\AI\Services\Browser\Agents;
 
 use DDD\Domain\AI\Entities\MCPPackages\ToolResultUntrustedSegments;
 use DDD\Domain\AI\Entities\Browser\Renderer\BrowserRendererContract;
+use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserFileChooserOutcome;
 use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSessionAnswer;
 use DDD\Domain\AI\Services\Browser\BrowserAccessService;
 use DDD\Infrastructure\Libs\PhotoUtils\PhotoUtils;
@@ -54,7 +55,8 @@ class BrowserAgentAnswersService extends Service
             BrowserRendererContract::REASON_RELEASE_INVALID => 'RELEASE_INVALID: the operator\'s release no longer fits (expired after 15 minutes, other values, or another session). Nothing was sent. Repeat the action to ask the operator again.',
             BrowserRendererContract::REASON_ACTION_FAILED => 'ACTION_FAILED: the page did not take the action (element hidden, covered or disabled). Take a snapshot, scroll it into view or pick another ref; do not repeat it unchanged.',
             BrowserRendererContract::REASON_ACTION_TIMEOUT => 'ACTION_TIMEOUT: the page did not react in time. Take a snapshot to see its state before you try again.',
-            BrowserRendererContract::REASON_TAB_LIMIT => 'TAB_LIMIT: a session has at most 3 tabs. Close one with browserTabs (action close) first.',
+            BrowserRendererContract::REASON_TAB_LIMIT => 'TAB_LIMIT: the session has as many tabs as it may (' . ($browserSessionAnswer->reasonMessage ?? 'the renderer\'s limit') . '). Close one with browserTabs (action close) first.',
+            BrowserFileChooserOutcome::REASON_UPLOADS_OFF => 'UPLOADS_OFF: this browser session takes no files (opened before uploads were switched on, or the platform has them off). Nothing was chosen or clicked.',
             BrowserRendererContract::REASON_NO_SUCH_TAB => 'NO_SUCH_TAB: that tab does not exist. List the tabs with browserTabs.',
             BrowserRendererContract::REASON_LIMIT_REACHED => 'LIMIT_REACHED: the session used up its navigations, time or transfer. Close it with browserClose and say what you found so far; open a new session only if the task needs it.',
             BrowserRendererContract::REASON_OUT_OF_RANGE => 'OUT_OF_RANGE: that part or position is beyond the page. Use a smaller part number (part 1 is the top).',

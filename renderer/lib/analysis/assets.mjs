@@ -7,11 +7,12 @@ import { MAX_FETCH_BYTES, guardedFetch } from '../fetch.mjs';
 import { exportBestLogo } from './logo.mjs';
 import { CONSENT_STYLE_MARKER } from '../consent.mjs';
 import { sanitizeSvg } from './svg.mjs';
+import { SETTINGS } from '../settings.mjs';
 
 export const ASSET_KINDS = ['stylesheets', 'logo', 'screenshots', 'fonts'];
-const MAX_STYLESHEETS = 30;
-const MAX_FONT_FILES = 12;
-const MAX_TOTAL_BYTES = 60_000_000;
+const MAX_STYLESHEETS = SETTINGS.assetExportMaxStylesheets;
+const MAX_FONT_FILES = SETTINGS.assetExportMaxFontFiles;
+const MAX_TOTAL_BYTES = SETTINGS.assetExportMaxBytes;
 const FONT_NOTE = 'Web fonts are licensed to their website. Keep them for analysis; use the free alternative in anything you make.';
 
 export { sanitizeSvg };
