@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.3
 
 Renderer image first (as always): the Referer rule, the longer wait of a click download and `pendingUrl` /
 `failedUrl` need the renderer image of this release; an older renderer ignores them and answers as before.
