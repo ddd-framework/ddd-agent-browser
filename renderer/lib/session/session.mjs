@@ -547,16 +547,6 @@ export class BrowserSession {
   async navigateTab(tab, url) {
     this.downloadsDuringAction = [...this.downloadsOutsideAction];
     this.downloadsOutsideAction = [];
-    this.fileChoosersDuringAction = [];
-    this.uploadsForClick = null;
-    if (request.uploadIds) {
-      const refusal = this.uploadRefusal(request.uploadIds);
-      if (refusal) {
-        this.fileChoosersDuringAction = null;
-        return outcome(refusal.reason, { tab: tab.id, ref: request.ref, message: refusal.message });
-      }
-      this.uploadsForClick = request.uploadIds.map(uploadId => this.uploads.get(uploadId));
-    }
     try {
       const result = await this.navigateTabOnce(tab, url);
       const downloads = await Promise.all(this.downloadsDuringAction);
@@ -643,6 +633,17 @@ export class BrowserSession {
     const dialogsBefore = tab.dialogs.length;
     this.popupsDuringAction = [];
     this.releasedDuringAction = [];
+    // the click's uploads (refused before anything happens) and the file choosers it opens
+    this.fileChoosersDuringAction = [];
+    this.uploadsForClick = null;
+    if (request.uploadIds) {
+      const refusal = this.uploadRefusal(request.uploadIds);
+      if (refusal) {
+        this.fileChoosersDuringAction = null;
+        return outcome(refusal.reason, { tab: tab.id, ref: request.ref, message: refusal.message });
+      }
+      this.uploadsForClick = request.uploadIds.map(uploadId => this.uploads.get(uploadId));
+    }
     this.downloadsDuringAction = [...this.downloadsOutsideAction];
     this.downloadsOutsideAction = [];
     try {
