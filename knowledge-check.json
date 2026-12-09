@@ -6,8 +6,6 @@
     ],
     "consistencyExceptions": [
         {"pattern": "DelayStamp", "reason": "a Symfony Messenger stamp (symfony/messenger), not a class of the DDD packages"},
-        {"pattern": "AgentStorageFactsProvider", "reason": "the storage facts port of ddd-agents 0.45.0 and later; the package develops on its ddd-agents floor 0.16.0, which has no such class"},
-        {"pattern": "AgentStorageFactsService", "reason": "the storage facts service of ddd-agents 0.45.0 and later (describeStoredUnder()); the package develops on its ddd-agents floor 0.16.0, which has no such class"},
         {"pattern": "AdminUiProvider", "reason": "the provider component of the peer package @mgamadeus/ddd-admin-ui, which the screens need above them"}
     ]
 }

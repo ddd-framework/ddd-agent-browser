@@ -5,7 +5,7 @@
 - **Breaking (hosts):** the ddd-agents floor is now 0.46.0 (Composer `conflict` `<0.46.0`, before `<0.16.0`): the web
   tools report their outcomes through ddd-agents 0.46. A host updates ddd-agents in the same step.
 - feat(agents): the conversation view of ddd-agents sees what the browser tools did and
-  stored. Needs the ddd-agents release after 0.45.0 (`ToolCallOutcome`, `AgentToolCallProvenance::reportOutcome()` /
+  stored. Needs ddd-agents 0.46.0 (`ToolCallOutcome`, `AgentToolCallProvenance::reportOutcome()` /
   `startPhase()`, the tagged `AgentConversationFilesRecorder`); the model's text of every tool is unchanged.
   - Outcomes (`BrowserDownloadOutcomesService`, through `reportOutcome()`): `web.pageSaved`, `web.siteSaved`,
     `web.filesSaved`, `web.assetsSaved`, `web.snapshotSaved`, `web.logoSaved` / `web.logoCandidatesListed`,

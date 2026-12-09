@@ -171,6 +171,11 @@ stalls.
 What the ddd-agents conversation view reads of a browser call; the model's text is
 unchanged.
 
+- Since 0.11.0 the ddd-agents floor is 0.46.0 (Composer `conflict` `<0.46.0`, before `<0.16.0`): `ToolCallOutcome`,
+  `reportOutcome()` / `startPhase()` and the recorder port come from that release.
+- **Addresses:** the target URL, issue addresses and the `web.redirected` target are shortened by ddd-agents
+  (`ToolCallOutcomeText::shortenAddress()`: host and path, no query, no fragment); the source address of a recorded
+  file likewise when ddd-agents writes the row.
 - **Outcome** (`BrowserDownloadOutcomesService`, reported through `AgentToolCallProvenance::reportOutcome()`): a
   download tool reports `web.pageSaved` / `web.siteSaved` / `web.filesSaved` / `web.assetsSaved` /
   `web.snapshotSaved` / `web.logoSaved` / `web.clickDownloadSaved` / `web.downloadChecked`
@@ -181,11 +186,13 @@ unchanged.
   `web.assetsListed` (`assets`), `browserExportAssets` `web.assetsExported`, `browserFindLogo` the attempt key
   `logo@<host>` (`web.logoCandidatesListed` for a list, `web.logoSaved` for a chosen candidate, NOT_FOUND without
   candidates), so the view groups the tries.
-- **Phases**: `capture` (budget = the detach window, followed by `backgroundJob`) around the page or site run of the
-  call (`runJobOfCall()`), `download` around the file run of `saveWebFile`.
+- **Phases** (`AgentToolCallProvenance::startPhase()`): `capture` (`AgentWebSavesMCPPackage::PHASE_CAPTURE`, budget =
+  the detach window, followed by `backgroundJob` = `AgentWebSavesMCPPackage::PHASE_FOLLOWED_BY_BACKGROUND_JOB`) around
+  the page or site run of the call (`runJobOfCall()`), `download` (`AgentWebSavesMCPPackage::PHASE_DOWNLOAD`) around the
+  file run of `saveWebFile`.
 - **File list**: each stored file once (`BrowserDownloadFileOrigins::$isRecordedInConversation`) through ddd-agents'
   tagged `AgentConversationFilesRecorder` (`BrowserDownloadConversationFilesService`): at the end of the call under
-  the call; after each worker slice of a detached job under its background job, before the job may end; a worker
+  the call (`BrowserDownloadsService::recordFilesOfCall()`, nothing without background jobs); after each worker slice of a detached job under its background job, before the job may end; a worker
   slice inside the call's window leaves its files to the call. `browserExportAssets` records its own files. A status
   check records nothing. Without a recorder (no ddd-clouddrive) nothing is written.
 
