@@ -239,6 +239,24 @@ class BrowserAgentAnswersService extends Service
     /** @var string A click with `download: true` after which the renderer waited and nothing changed (`%d` = seconds) */
     public const string NO_DOWNLOAD_WITHIN_WAIT_TEXT = 'No download started within %d s of the click.';
 
+    /**
+     * @var string Added to {@see CLICK_OPENED_OVERLAY_TEXT} when the fragment is Google's ad interstitial
+     *      (`#google_vignette`): the page without the fragment shows no interstitial (`%s` = that address, as page text)
+     */
+    public const string GOOGLE_VIGNETTE_TEXT = ' The interstitial is Google\'s ad vignette: if Escape and a second click do not reach the file, open the page again without #google_vignette (browserNavigate to %s) and click the link there.';
+
+    /** @var string The fragment of Google's ad interstitial */
+    public const string GOOGLE_VIGNETTE_FRAGMENT = 'google_vignette';
+
+    /**
+     * @var string A click whose navigation had not answered when the wait ended (`%s` = the address, as page text): a
+     *      download that begins later is named in the answer of the next browser action
+     */
+    public const string PENDING_CLICK_NAVIGATION_TEXT = 'The click requested %s, which had not answered when the wait ended; a download it starts later is named in the answer of the next browser action.';
+
+    /** @var string A click whose navigation failed (`%1$s` = the address, as page text; `%2$s` = the browser's error) */
+    public const string FAILED_CLICK_NAVIGATION_TEXT = 'The click\'s request of %1$s failed (%2$s).';
+
     /** @var string The address of the file a waiting page names (`%s` = the address, as page text) */
     public const string FILE_ADDRESS_OF_WAITING_PAGE_TEXT = 'The file\'s address appears to be %s — save it with saveWebFile.';
 
@@ -247,7 +265,10 @@ class BrowserAgentAnswersService extends Service
      * address (`#google_vignette`) or a layer appeared over the whole viewport (the renderer's `overlay`), the click
      * opened an overlay (an ad interstitial) instead of the download: the line says so and names the next move. When
      * the renderer waited for the download (`downloadWait` `none`), the line says that no download started yet — on a
-     * waiting page it may start later — and names the file's address when the page names one.
+     * waiting page it may start later — and names the file's address when the page names one, and the address of a
+     * navigation of the click that had not answered ({@see PENDING_CLICK_NAVIGATION_TEXT}) or failed
+     * ({@see FAILED_CLICK_NAVIGATION_TEXT}). On Google's ad vignette the overlay line adds the page without the fragment
+     * ({@see GOOGLE_VIGNETTE_TEXT}).
      */
     public function buildNoClickDownloadText(BrowserSessionAnswer $browserSessionAnswer, ?string $urlBeforeClick): string
     {
@@ -271,9 +292,28 @@ class BrowserAgentAnswersService extends Service
             if ($browserClickDownloadWait->fileUrl !== null) {
                 $waitText .= ' ' . sprintf(static::FILE_ADDRESS_OF_WAITING_PAGE_TEXT, ToolResultUntrustedSegments::wrapSingleLine(static::UNTRUSTED_SOURCE, $browserClickDownloadWait->fileUrl));
             }
+            if ($browserClickDownloadWait->pendingUrl !== null) {
+                $waitText .= ' ' . sprintf(static::PENDING_CLICK_NAVIGATION_TEXT, ToolResultUntrustedSegments::wrapSingleLine(static::UNTRUSTED_SOURCE, $browserClickDownloadWait->pendingUrl));
+            } elseif ($browserClickDownloadWait->failedUrl !== null) {
+                $waitText .= ' ' . sprintf(static::FAILED_CLICK_NAVIGATION_TEXT, ToolResultUntrustedSegments::wrapSingleLine(static::UNTRUSTED_SOURCE, $browserClickDownloadWait->failedUrl), $browserClickDownloadWait->failure ?? 'no answer');
+            }
             return $waitText;
         }
-        return sprintf(static::CLICK_OPENED_OVERLAY_TEXT, implode('; ', $overlayParts));
+        $overlayText = sprintf(static::CLICK_OPENED_OVERLAY_TEXT, implode('; ', $overlayParts));
+        if ($newFragment !== null && str_starts_with(strtolower($newFragment), static::GOOGLE_VIGNETTE_FRAGMENT)) {
+            $pageUrlWithoutFragment = static::removeFragment((string)$browserSessionAnswer->finalUrl);
+            if (preg_match('~^https?://~i', $pageUrlWithoutFragment) === 1) {
+                $overlayText .= sprintf(static::GOOGLE_VIGNETTE_TEXT, ToolResultUntrustedSegments::wrapSingleLine(static::UNTRUSTED_SOURCE, mb_substr($pageUrlWithoutFragment, 0, 2048)));
+            }
+        }
+        return $overlayText;
+    }
+
+    /** A URL without its fragment (`https://example.com/a#google_vignette` → `https://example.com/a`) */
+    public static function removeFragment(string $url): string
+    {
+        $fragmentPosition = strpos($url, '#');
+        return $fragmentPosition === false ? $url : substr($url, 0, $fragmentPosition);
     }
 
     /**

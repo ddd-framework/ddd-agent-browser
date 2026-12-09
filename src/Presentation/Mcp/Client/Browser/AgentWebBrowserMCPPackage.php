@@ -118,7 +118,7 @@ class AgentWebBrowserMCPPackage extends AgentWebSavesMCPPackage
         }
         $browserAgentSessionsService->markConsentUsed($callProvenance, $ownerConsentReservation);
         $this->throwIfRefused($browserSessionAnswer, $browserAgentAnswersService);
-        return BrowserMcpResponseDto::withText($browserAgentAnswersService->buildNavigationText($browserSessionAnswer));
+        return static::appendDownloadsNotSaved(BrowserMcpResponseDto::withText($browserAgentAnswersService->buildNavigationText($browserSessionAnswer)), $browserSessionAnswer);
     }
 
     /**
@@ -249,9 +249,7 @@ class AgentWebBrowserMCPPackage extends AgentWebSavesMCPPackage
             ) {
                 $browserGuidedMcpResponseDto->addGuidanceLine(static::CLICK_DOWNLOADS_OFF_GUIDANCE);
             }
-            return 'Download refused: ' . static::describeSiteFileName($downloadName)
-                . ($browserClickDownload->url !== null ? ' from ' . ToolResultUntrustedSegments::wrapSingleLine(BrowserAgentAnswersService::UNTRUSTED_SOURCE, $browserClickDownload->url) : '')
-                . ' · ' . ($browserClickDownload->reason ?? 'FAILED') . ($browserClickDownload->message !== null ? ' (' . $browserClickDownload->message . ')' : '');
+            return static::buildRefusedDownloadLine($browserClickDownload);
         }
         if (!$browserFileSinksService->hasFileSink()) {
             return 'Download held by the browser, not saved: ' . static::describeSiteFileName($downloadName) . ' (this installation has no drive for files).';
@@ -589,7 +587,43 @@ class AgentWebBrowserMCPPackage extends AgentWebSavesMCPPackage
         $browserSessionRequest->sessionKey = $browserSession->sessionKey;
         $browserSessionAnswer = $browserAgentSessionsService->runActWithSubmissionRule($callProvenance, $browserSession, $browserSessionRequest, $toolName);
         $this->throwIfRefused($browserSessionAnswer, $browserAgentAnswersService);
-        return BrowserMcpResponseDto::withText($browserAgentAnswersService->buildActText($browserSessionAnswer, $actDescription));
+        return static::appendDownloadsNotSaved(BrowserMcpResponseDto::withText($browserAgentAnswersService->buildActText($browserSessionAnswer, $actDescription)), $browserSessionAnswer);
+    }
+
+    /**
+     * The downloads an answer other than a click's names (a navigation that answered a file, a download a page began
+     * after an earlier action ended): never silent. A refused one with the renderer's reason and its address, a stored
+     * one as held by the browser and not saved (only browserClick saves a download into the drive).
+     */
+    public static function appendDownloadsNotSaved(BrowserMcpResponseDto $browserMcpResponseDto, BrowserSessionAnswer $browserSessionAnswer): BrowserMcpResponseDto
+    {
+        foreach ($browserSessionAnswer->clickDownloads?->getElements() ?? [] as $browserClickDownload) {
+            $browserMcpResponseDto->text .= "\n" . ($browserClickDownload->isStored()
+                ? static::buildHeldDownloadLine($browserClickDownload)
+                : static::buildRefusedDownloadLine($browserClickDownload));
+        }
+        return $browserMcpResponseDto;
+    }
+
+    /** @var string A download held by the browser that an answer other than a click's names (`%s` = name and address, as page text) */
+    public const string HELD_DOWNLOAD_NOT_SAVED_TEXT = 'Download held by the browser, not saved: %s (only browserClick with download: true saves a download into the drive; saveWebFile saves a file by its address).';
+
+    /** The line of a download the browser holds that this answer does not save: its name and address, marked as page text */
+    public static function buildHeldDownloadLine(BrowserClickDownload $browserClickDownload): string
+    {
+        return sprintf(static::HELD_DOWNLOAD_NOT_SAVED_TEXT, static::describeSiteFileName($browserClickDownload->suggestedFilename ?? $browserClickDownload->name ?? 'a file')
+            . ($browserClickDownload->url !== null ? ' from ' . ToolResultUntrustedSegments::wrapSingleLine(BrowserAgentAnswersService::UNTRUSTED_SOURCE, $browserClickDownload->url) : ''));
+    }
+
+    /**
+     * The line of a refused or cancelled download: its name, its address marked as page text, the renderer's reason
+     * (`TOO_LARGE`, `SESSION_DOWNLOAD_LIMIT`, `BLOCKED`, `TIMEOUT`, …) and its sentence
+     */
+    public static function buildRefusedDownloadLine(BrowserClickDownload $browserClickDownload): string
+    {
+        return 'Download refused: ' . static::describeSiteFileName($browserClickDownload->suggestedFilename ?? $browserClickDownload->name ?? 'a file')
+            . ($browserClickDownload->url !== null ? ' from ' . ToolResultUntrustedSegments::wrapSingleLine(BrowserAgentAnswersService::UNTRUSTED_SOURCE, $browserClickDownload->url) : '')
+            . ' · ' . ($browserClickDownload->reason ?? 'FAILED') . ($browserClickDownload->message !== null ? ' (' . $browserClickDownload->message . ')' : '');
     }
 
     /**

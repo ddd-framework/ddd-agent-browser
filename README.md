@@ -453,8 +453,10 @@ contract only grows: the renderer is deployed first, then the PHP release that r
     `expectDownload` (click, renderer 0.10.2 and newer; `browserClick` with `download: true` sends it
     (`BrowserSessionRequest::$expectDownload`)): the renderer waits for a download that starts late (a waiting page)
     and takes a file the click's navigation answered (a PDF the browser shows) as the download; the answer carries
-    `downloadWait {state: download|fileResponse|none, waitedMs, waitingPage, fileUrl}`
-    (`BrowserSessionAnswer::$clickDownloadWait`, `BrowserClickDownloadWait`) and `frameUrls[]` (frames the action
+    `downloadWait {state: download|fileResponse|none, waitedMs, waitingPage, fileUrl, pendingUrl?, failedUrl?,
+    failure?}` (`BrowserSessionAnswer::$clickDownloadWait`, `BrowserClickDownloadWait`; renderer 0.10.3 and newer: the
+    wait goes on while a navigation of the click has not answered, `pendingUrl` names one that still had not,
+    `failedUrl` / `failure` one whose request failed) and `frameUrls[]` (frames the action
     loaded, `BrowserSessionAnswer::$frameUrls`; `buildActText()` names them as page text). An older renderer ignores
     the field and sends neither.
   - `CONSENT_REQUIRED`: `submissions[{kind, method, target (origin + path), url, resourceType, frame, fields[{name,

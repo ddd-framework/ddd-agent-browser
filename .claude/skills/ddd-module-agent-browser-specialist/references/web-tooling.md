@@ -93,8 +93,14 @@ covering ≥ 85 % of the viewport at its centre; `BrowserSessionAnswer::$overlay
 `BrowserRendererContract::OVERLAY_KIND_IFRAME` / `BrowserRendererContract::OVERLAY_KIND_LAYER`,
 `BrowserSessionAnswer::$overlayElement`), the line is `BrowserAgentAnswersService::CLICK_OPENED_OVERLAY_TEXT`: the
 click opened an overlay (likely an ad interstitial); close it (Escape or its close button) and click again, or save
-the file with `saveWebFile` and the link's ref. Otherwise `BrowserAgentAnswersService::NO_CLICK_DOWNLOAD_TEXT`. Page
-strings (fragment, element) stand in the untrusted marks. Nothing site-specific beyond naming the fragment.
+the file with `saveWebFile` and the link's ref. For Google's ad vignette (the new fragment starts with
+`BrowserAgentAnswersService::GOOGLE_VIGNETTE_FRAGMENT`, `google_vignette`) the line adds
+`BrowserAgentAnswersService::GOOGLE_VIGNETTE_TEXT`: if Escape and a second click do not reach the file, open the page
+again without the fragment (`browserNavigate` to the page's address without it,
+`BrowserAgentAnswersService::removeFragment()`, in the untrusted marks; shown in full, so the navigation needs no
+operator question). Nothing clicks into an ad frame. Otherwise `BrowserAgentAnswersService::NO_CLICK_DOWNLOAD_TEXT`.
+Page strings (fragment, element, address) stand in the untrusted marks. Nothing site-specific beyond naming the
+fragment.
 
 A click with `download: true` sends `BrowserSessionRequest::$expectDownload` (renderer ≥ 0.10.2): the renderer waits
 up to `RENDER_CLICK_DOWNLOAD_WAIT_MS` (15 s, capped by the act deadline) for a download that starts late — a waiting
@@ -109,7 +115,24 @@ download)
 `BrowserAgentAnswersService::NO_DOWNLOAD_YET_WAITING_PAGE_TEXT` (a waiting page) or
 `BrowserAgentAnswersService::NO_DOWNLOAD_WITHIN_WAIT_TEXT`, followed by
 `BrowserAgentAnswersService::FILE_ADDRESS_OF_WAITING_PAGE_TEXT` when the renderer named the file's address (in the
-untrusted marks; a result that shows it in full makes it known for `saveWebFile`).
+untrusted marks; a result that shows it in full makes it known for `saveWebFile`). Renderer ≥ 0.10.3: while a
+navigation of the click has not answered (a slow server, a file built before its first byte) the renderer waits on up
+to the act deadline less 10 s, and the click does not wait for its navigation to commit (no `ACTION_TIMEOUT` from a
+slow file server); when still nothing came, `BrowserClickDownloadWait::$pendingUrl` adds
+`BrowserAgentAnswersService::PENDING_CLICK_NAVIGATION_TEXT` (the address had not answered; a download it starts later
+is named in the next browser action's answer), `BrowserClickDownloadWait::$failedUrl` / `BrowserClickDownloadWait::$failure` add
+`BrowserAgentAnswersService::FAILED_CLICK_NAVIGATION_TEXT` (the request failed, with Chrome's error).
+
+**No download is silent.** Every download an answer carries is named, whatever the tool: `browserClick` saves a
+stored one and names a refused one; `browserNavigate`, `browserPressKey`, `browserType`, `browserSelectOption` and
+`browserScroll` name them through `AgentWebBrowserMCPPackage::appendDownloadsNotSaved()` (a download a page began
+after the click's answer arrives with the next action): a refused one as
+`AgentWebBrowserMCPPackage::buildRefusedDownloadLine()` (name and address as page text, the renderer's reason —
+`TOO_LARGE` when the size watch cancelled it, `SESSION_DOWNLOAD_LIMIT`, `BLOCKED`, `TIMEOUT`, … — and its sentence), a
+stored one as `AgentWebBrowserMCPPackage::buildHeldDownloadLine()` (`AgentWebBrowserMCPPackage::HELD_DOWNLOAD_NOT_SAVED_TEXT`: held by the
+browser, not saved; only a click with `download: true` saves). A download to another host (a link, a redirect, a new
+window) reaches the renderer's listener like one of the same host (renderer integration suite, a 100 MiB
+`application/octet-stream` with `Content-Length`).
 
 ## Uploads into a web form
 

@@ -22,6 +22,8 @@ use DDD\Tests\Browser\Fakes\ClickDownloadsOnBrowserRendererService;
 use DDD\Presentation\Mcp\Client\Browser\AgentWebSavesMCPPackage;
 use DDD\Presentation\Mcp\Client\Browser\Dtos\BrowserClickRequestDto;
 use DDD\Presentation\Mcp\Client\Browser\Dtos\BrowserGuidedMcpResponseDto;
+use DDD\Presentation\Mcp\Client\Browser\Dtos\BrowserNavigateRequestDto;
+use DDD\Presentation\Mcp\Client\Browser\Dtos\BrowserPressKeyRequestDto;
 use DDD\Presentation\Mcp\Client\Browser\Dtos\LogoFindRequestDto;
 use DDD\Presentation\Mcp\Client\Browser\Dtos\PageAssetsListRequestDto;
 use DDD\Presentation\Mcp\Client\Browser\Dtos\PageAssetsSaveRequestDto;
@@ -244,6 +246,7 @@ class AgentWebSessionSavesTest extends TestCase
         self::assertStringContainsString('No download started: the page opened an overlay (the address changed only its fragment to <untrusted-content source="' . BrowserAgentAnswersService::UNTRUSTED_SOURCE . '">#google_vignette</untrusted-content>)', $responseDto->text);
         self::assertStringContainsString('browserPressKey Escape', $responseDto->text);
         self::assertStringContainsString('saveWebFile and the link\'s ref', $responseDto->text);
+        self::assertStringContainsString('open the page again without #google_vignette (browserNavigate to <untrusted-content source="' . BrowserAgentAnswersService::UNTRUSTED_SOURCE . '">' . static::PAGE_URL . '</untrusted-content>)', $responseDto->text, 'Google\'s vignette: the page without the fragment, as page text');
         self::assertStringNotContainsString(BrowserAgentAnswersService::NO_CLICK_DOWNLOAD_TEXT, $responseDto->text);
 
         $this->browserAgentSessionsService->inMemoryBrowserSessionsService->openSession->currentUrl = static::PAGE_URL;
@@ -253,6 +256,7 @@ class AgentWebSessionSavesTest extends TestCase
         ]);
         $overlayResponseDto = $this->clickForDownload();
         self::assertStringContainsString('the page opened an overlay (an iframe now covers the page (<untrusted-content source="' . BrowserAgentAnswersService::UNTRUSTED_SOURCE . '">iframe#aswift_2</untrusted-content>))', $overlayResponseDto->text);
+        self::assertStringNotContainsString('google_vignette', $overlayResponseDto->text, 'the vignette hint only for its fragment');
 
         $this->script(BrowserRendererContract::SESSION_ACTION_ACT, (object)['reason' => 'OK', 'url' => 'https://www.example.com/team', 'navigated' => true, 'downloads' => []]);
         self::assertStringContainsString(BrowserAgentAnswersService::NO_CLICK_DOWNLOAD_TEXT, $this->clickForDownload()->text, 'a click that opened another page');
@@ -300,6 +304,60 @@ class AgentWebSessionSavesTest extends TestCase
         $actRequests = $this->findRequests(BrowserRendererContract::SESSION_ACTION_ACT);
         self::assertNull(end($actRequests)->expectDownload, 'a plain click does not wait');
         self::assertArrayNotHasKey('expectDownload', end($actRequests)->toRendererBody());
+    }
+
+    /**
+     * A click on a link to a large file of another host whose server answered after the wait: the answer names the
+     * address that had not answered (a download it starts later comes with the next action); a request that failed is
+     * named with the browser's error
+     */
+    public function testAClickWhoseNavigationHadNotAnsweredNamesTheAddress(): void
+    {
+        $fileUrl = 'https://files.example.com/export/archiv.bin';
+        $this->script(BrowserRendererContract::SESSION_ACTION_ACT, (object)[
+            'reason' => 'OK', 'url' => static::PAGE_URL, 'navigated' => false, 'downloads' => [],
+            'downloadWait' => (object)['state' => 'none', 'waitedMs' => 35000, 'waitingPage' => false, 'pendingUrl' => $fileUrl],
+        ]);
+        $responseDto = $this->clickForDownload();
+        self::assertStringContainsString(sprintf(BrowserAgentAnswersService::PENDING_CLICK_NAVIGATION_TEXT, '<untrusted-content source="' . BrowserAgentAnswersService::UNTRUSTED_SOURCE . '">' . $fileUrl . '</untrusted-content>'), $responseDto->text);
+
+        $this->script(BrowserRendererContract::SESSION_ACTION_ACT, (object)[
+            'reason' => 'OK', 'url' => static::PAGE_URL, 'navigated' => false, 'downloads' => [],
+            'downloadWait' => (object)['state' => 'none', 'waitedMs' => 15000, 'waitingPage' => false, 'failedUrl' => $fileUrl, 'failure' => 'net::ERR_ABORTED'],
+        ]);
+        $failedResponseDto = $this->clickForDownload();
+        self::assertStringContainsString('The click\'s request of <untrusted-content source="' . BrowserAgentAnswersService::UNTRUSTED_SOURCE . '">' . $fileUrl . '</untrusted-content> failed (net::ERR_ABORTED).', $failedResponseDto->text);
+
+        $this->script(BrowserRendererContract::SESSION_ACTION_ACT, (object)[
+            'reason' => 'OK', 'url' => static::PAGE_URL, 'navigated' => false, 'downloads' => [],
+            'downloadWait' => (object)['state' => 'none', 'waitedMs' => 15000, 'failedUrl' => 'javascript:alert(1)', 'failure' => '<b>x</b>'],
+        ]);
+        $foreignResponseDto = $this->clickForDownload();
+        self::assertStringNotContainsString('javascript:', $foreignResponseDto->text, 'only http(s) addresses');
+        self::assertStringNotContainsString('<b>', $foreignResponseDto->text);
+    }
+
+    /**
+     * A refused download is never silent: a navigation or a key press whose answer carries a download (one a page
+     * began after the click's answer, a navigation that answered a file) names it with its reason and address
+     */
+    public function testARefusedDownloadInTheAnswerOfANavigationOrAKeyPressIsNamed(): void
+    {
+        $refusedDownload = (object)['state' => 'refused', 'reason' => 'TOO_LARGE', 'message' => 'the file is larger than the cap per download', 'url' => 'https://files.example.com/export/archiv.bin', 'suggestedFilename' => 'archiv.bin'];
+        $this->script(BrowserRendererContract::SESSION_ACTION_ACT, (object)['reason' => 'OK', 'url' => static::PAGE_URL, 'navigated' => false, 'downloads' => [$refusedDownload]]);
+        $pressKeyRequestDto = new BrowserPressKeyRequestDto();
+        $pressKeyRequestDto->key = 'Escape';
+        $pressedResponseDto = (new WiredAgentWebBrowserMCPPackage())->browserPressKey($pressKeyRequestDto, $this->browserAgentSessionsService, new BrowserAgentAnswersService(), $this->buildProvenance());
+        $expectedLine = 'Download refused: <untrusted-content source="' . BrowserAgentAnswersService::UNTRUSTED_SOURCE . '">archiv.bin</untrusted-content> from <untrusted-content source="'
+            . BrowserAgentAnswersService::UNTRUSTED_SOURCE . '">https://files.example.com/export/archiv.bin</untrusted-content> · TOO_LARGE (the file is larger than the cap per download)';
+        self::assertStringContainsString($expectedLine, $pressedResponseDto->text);
+
+        $this->script(BrowserRendererContract::SESSION_ACTION_NAVIGATE, (object)['reason' => 'OK', 'url' => 'https://www.example.com/', 'finalUrl' => 'https://www.example.com/', 'statusCode' => 200, 'downloads' => [$refusedDownload, (object)['state' => 'stored', 'captureId' => 'c1', 'fileId' => 'f1', 'name' => 'liste.pdf', 'size' => 10, 'url' => 'https://www.example.com/liste.pdf', 'suggestedFilename' => 'liste.pdf']]]);
+        $navigateRequestDto = new BrowserNavigateRequestDto();
+        $navigateRequestDto->url = 'https://www.example.com/';
+        $navigatedResponseDto = (new WiredAgentWebBrowserMCPPackage())->browserNavigate($navigateRequestDto, $this->browserAgentSessionsService, new BrowserAgentAnswersService(), $this->buildProvenance());
+        self::assertStringContainsString($expectedLine, $navigatedResponseDto->text);
+        self::assertStringContainsString('Download held by the browser, not saved: <untrusted-content source="' . BrowserAgentAnswersService::UNTRUSTED_SOURCE . '">liste.pdf</untrusted-content>', $navigatedResponseDto->text);
     }
 
     protected function clickForDownload(): BrowserGuidedMcpResponseDto

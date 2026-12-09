@@ -309,6 +309,12 @@ class BrowserSessionAnswer extends ValueObject
             $browserClickDownloadWait->waitingPage = is_bool($data->downloadWait->waitingPage ?? null) ? $data->downloadWait->waitingPage : null;
             $fileUrl = static::readString($data->downloadWait, 'fileUrl');
             $browserClickDownloadWait->fileUrl = $fileUrl !== null && preg_match('~^https?://~i', $fileUrl) === 1 ? mb_substr($fileUrl, 0, 2048) : null;
+            $pendingUrl = static::readString($data->downloadWait, 'pendingUrl');
+            $browserClickDownloadWait->pendingUrl = $pendingUrl !== null && preg_match('~^https?://~i', $pendingUrl) === 1 ? mb_substr($pendingUrl, 0, 2048) : null;
+            $failedUrl = static::readString($data->downloadWait, 'failedUrl');
+            $browserClickDownloadWait->failedUrl = $failedUrl !== null && preg_match('~^https?://~i', $failedUrl) === 1 ? mb_substr($failedUrl, 0, 2048) : null;
+            $failure = static::readString($data->downloadWait, 'failure');
+            $browserClickDownloadWait->failure = $browserClickDownloadWait->failedUrl !== null && $failure !== null && preg_match('/^[A-Za-z0-9_:.\- ]{1,120}$/', $failure) === 1 ? $failure : null;
             $this->clickDownloadWait = $browserClickDownloadWait;
         }
         $this->fileChooserOutcomes = static::readFileChooserOutcomes($data);
