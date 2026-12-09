@@ -1,70 +1,74 @@
-# Knowledge check 0.10.8
+# Knowledge check 0.10.9
 
-Version: 0.10.8
-Since: v0.10.7
+Version: 0.10.9
+Since: v0.10.8
 
 ## Changelog entries
 
-- feat(storage): beside ddd-agents with the storage port, the web download folder states its place for
-  `describeStorage` (`BrowserStorageFactsProviderService`: `<web root>/<domain>/` from `AI.Browser.downloads.rootFolder`,
-  living as the own drive keeps that folder, `lifetimeFromDrivePath`), and every download answer's platform note names
-  the folder and its lifetime (`BrowserDownloadAnswersService::buildStoredUnderLine()`; nothing beside an older
-  ddd-agents). — references/web-downloads.md › Where the files land (new paragraph "Storage facts (`describeStorage`)":
-  port, namespace gate `AgentBrowserModule::STORAGE_FACTS_PROVIDER_CLASS`, the one place and where its lifetime comes
-  from, no place without a file sink; added in this pass) and › the guidance table (new row `buildStoredUnderLine()`:
-  every job with a folder, beside ddd-agents ≥ 0.45.0; added in this pass); SKILL.md › Pieces (new row "Storage
-  facts"; description trigger "how long downloads stay"; added in this pass).
-- docs(skill): `Agent.Web.Downloads` names where files land and how long they stay, and the route for work over many
-  items. — the agent skill text itself (config/app/AI/Skills/Agent/Web/Downloads.md: "Where it lands", new paragraph
-  "Many items, one thing each"; the `describeStorage` call sits in an `ifToolOffered` block). The developer reference
-  already documents the tools it names (`browserFindLogo`, `browserListAssets`, `browserSaveAssets`).
+- feat(logo): `browserFindLogo` `saveIfClear: true` (bulk tasks): a clear best candidate is saved by the same call,
+  without storing or showing the contact sheet; otherwise the list as before. Clear: the renderer's `clear` (score
+  ≥ 50, ≥ 15 points ahead, no generic icon or GIF) or the site's header logo (`homeLink`/`topLogo`) as SVG with
+  confidence ≥ 0.5 (`BrowserLogoCandidates::findDirectSaveCandidate()`). The renderer still builds the sheet for the
+  ranking. — references/web-tooling.md › the logo bullet (what "clear" means, the second renderer call, the answer and
+  guidance, the renderer unchanged; added in this pass); references/web-downloads.md › the tool table row of
+  `browserFindLogo` (added in this pass); README › the package table (`saveIfClear`) and the paragraph on
+  `browserFindLogo` (added in this pass).
+- `Agent.Web.Downloads`: bulk web work in the agent's own turn, never in sub-agents; a clear logo is taken without
+  `viewImages`; doubts named in the summary; own intermediate files deleted once nothing depends on them. — the agent
+  skill text itself (config/app/AI/Skills/Agent/Web/Downloads.md, "Many items, one thing each" and "The logo"); the
+  cleanup and sub-agent rule is the shared one of ddd-agents 0.45.1 (`Agent.Storage`).
 
 ## New symbols
 
 | Symbol | Declared in | Knowledge |
 |---|---|---|
-| `AgentBrowserModule::STORAGE_FACTS_PROVIDER_CLASS` | src/Modules/AgentBrowser/AgentBrowserModule.php | .claude/skills/ddd-module-agent-browser-specialist/SKILL.md, references/web-downloads.md |
-| `BrowserDownloadAnswersService::buildStoredUnderLine()` | src/Domain/AI/Services/Browser/Agents/BrowserDownloadAnswersService.php | .claude/skills/ddd-module-agent-browser-specialist/SKILL.md, references/web-downloads.md |
-| `BrowserStorageFactsProviderService` | src/Domain/AI/Services/Browser/Agents/Storage/BrowserStorageFactsProviderService.php | .claude/skills/ddd-module-agent-browser-specialist/SKILL.md, references/web-downloads.md |
+| `BrowserLogoCandidates::findDirectSaveCandidate()` | src/Domain/AI/Entities/Browser/Sessions/Answers/BrowserLogoCandidates.php | references/web-tooling.md, references/web-downloads.md |
+| `BrowserLogoCandidates::HEADER_LOGO_SOURCES` | same | references/web-tooling.md |
+| `BrowserLogoCandidates::DIRECT_SAVE_HEADER_SVG_MINIMUM_CONFIDENCE` | same | references/web-tooling.md |
+| `AgentWebLogoMCPPackage::DIRECT_SAVE_GUIDANCE` | src/Presentation/Mcp/Client/Browser/AgentWebLogoMCPPackage.php | references/web-tooling.md, references/web-downloads.md |
+| `LogoFindRequestDto::$saveIfClear` | src/Presentation/Mcp/Client/Browser/Dtos/LogoFindRequestDto.php | references/web-tooling.md |
 
 ## Knowledge pass (a fresh session, not the one that built the change)
 
-- Status: DONE — `d53581c` since v0.10.7 reviewed against the code and `## Unreleased` by a session that did not
+- Status: DONE — `b5a4bbb` since v0.10.8 reviewed against the code and `## Unreleased` by a session that did not
   build it.
-- **Developer skill:** the change touched only the agent skill text; `ddd-module-agent-browser-specialist` did not name
-  the provider, its gate, when it registers or the new guidance line. Added in this pass (SKILL.md row, reference
-  paragraph and guidance-table row).
-- **Skill description:** trigger "how long downloads stay" added; two phrases shortened to stay within 1,024
-  characters (1,022, no `#`). No new skill.
-- **Stale knowledge:** no fixed lifetime in README, the skill, its references or the agent skill texts (`git grep` for
-  day counts outside CHANGELOG, PHP, TS and the lock: none). The example "lives 30 days" in the changelog and in the
-  docblock of `buildStoredUnderLine()` is an example of the drive's live answer, not a stated lifetime.
-- **ddd-standards:** no token, link, secret or env variable added; the folder is the existing setting
-  `AI.Browser.downloads.rootFolder` read through `BrowserFileSinksService::getWebRootFolder()` (Config), the lifetime
-  comes live from the drive's storage place.
-- **Floor:** the vendor stays on ddd-agents 0.16.0 (the package floor) on purpose: the provider test skips there
-  (2 skipped), `buildStoredUnderLine()` answers null through `interface_exists()` and the existing `buildGuidanceLines()`
-  tests run that path. Verified green against ddd-agents 0.45.0 in a scratch copy by the building session (not re-run
-  here).
+- **Developer skill:** the feature commit changed the agent skill text and code only; `ddd-module-agent-browser-specialist`
+  did not name `saveIfClear`, the clear rule or the direct-save answer. Added in this pass (both references, README);
+  `metadata.version` 0.10.9. The thresholds were checked against the renderer: `LOGO_CLEAR_MINIMUM_SCORE` 50,
+  `LOGO_CLEAR_MARGIN` 15 and the penalty for generic icons / GIFs in renderer/lib/analysis/logo-select.mjs.
+- **Skill description:** unchanged (1,022 characters, no `#`): the trigger "the agent should save a page, site, file or
+  logo" and the tool name `browserFindLogo` route it. No new skill.
+- **Stale knowledge:** the old agent-skill line "decision clear: save that candidate at once" is replaced by
+  `saveIfClear`; the developer references said `browserFindLogo` never saves without `candidate`, now qualified. "Look
+  at it with `viewImages` before you call it the logo" keeps its exception for a `saveIfClear` save in the agent text.
+- **ddd-standards:** no token, link, secret, setting or env variable.
+- **Floor:** the vendor stays on ddd-agents 0.16.0 on purpose; the two new tests run there.
+- **Version fields (not changed in this pass, for the release):** `composer.json`,
+  `BrowserRendererContract::CONTRACT_VERSION`, renderer/package.json and package-lock.json,
+  renderer/deploy/k8s/sessions/kustomization.yaml, web/package.json, web/i18n-keys.json read 0.10.8. The renderer is
+  unchanged (PHP only).
 
 ## Trigger questions
 
-- "Where do `saveWebSite` files land and how long does the agent say they are kept? Where does that number come
-  from?" → `ddd-module-agent-browser-specialist` (references/web-downloads.md › Where the files land, "Storage facts":
-  the drive's place of the web root, `buildStoredUnderLine()`).
-- "`describeStorage` lists no web download folder in our installation. Why?" → same skill (ddd-agents before 0.45.0:
-  the namespace gate; no file sink: no place).
+- "In a 40-company logo task the agent shows a contact sheet for every company; how do we make it save the obvious
+  logos directly, and what counts as obvious?" → `ddd-module-agent-browser-specialist` (references/web-tooling.md, the
+  logo bullet: `saveIfClear`, `findDirectSaveCandidate()`).
+- "The agent saved a logo without looking at it and without a gallery — is that intended?" → same skill (a
+  `saveIfClear` save of a clear ranking, `DIRECT_SAVE_GUIDANCE`).
 
 ## Findings of this pass
 
 - No blocking finding.
-- Not blocking: the provider's behaviour against 0.45.0 is covered only by the skipped test in this vendor; CI on the
-  floor does not exercise it.
+- Not blocking: the header-SVG branch applies neither a minimum score nor the renderer's penalty (`isPenalised`); a
+  lone low-scoring SVG in the home link (confidence 1.0 as the only candidate) is saved at once. A minimum score there
+  would match the renderer's rule.
+- Not blocking: the direct save is a second renderer ranking with the candidate number of the first; a page that
+  changed in between may number differently (the answer's `chosenLogoCandidate` names what was saved). Same as the
+  manual `candidate` path.
+- Not blocking: the image type is compared to the literal `'svg'`, no constant.
 
 ## Checks
 
-- `vendor/bin/phpunit`: 265 tests OK, 1806 assertions, 2 skipped (the provider test, ddd-agents 0.16.0 in the vendor).
-- `vendor/bin/ddd-knowledge-check release --since v0.10.7 --dir .` (composer.json version set to 0.10.8 for the run,
-  restored after): 3 new symbols, 3 named, 505 symbols and 2 links checked, 0 findings, OK. The first run found 3
-  consistency findings: `AgentStorageFactsProvider` and `AgentStorageFactsService` are not in the 0.16.0 vendor; both
-  are now `consistencyExceptions` in knowledge-check.json with that reason.
+- `vendor/bin/phpunit`: 267 tests OK, 1819 assertions, 2 skipped (the provider test, ddd-agents 0.16.0 in the vendor).
+- `vendor/bin/ddd-knowledge-check release --since v0.10.8 --dir .` (composer.json version set to 0.10.9 for the run,
+  restored after): 5 new symbols, 5 named, 513 symbols and 2 links checked, 0 findings, OK.

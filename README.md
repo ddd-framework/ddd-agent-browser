@@ -151,7 +151,7 @@ endpoint when the source throws.
 | `agent.web.downloads` (`Agent.Web.Downloads`, only beside a file sink and `pageCapture`) | `saveWebPage`, `saveWebSite`, `saveWebFile` (`url`, `urls`, a link's `ref`), `getWebDownload` (without `download`: the newest job) |
 | `agent.web.downloads.snapshot` (`Agent.Web.Downloads`; feature `pageSnapshot`, a file sink) | `browserSavePageSnapshot` (`folder`, `maxMegabytes`) |
 | `agent.web.downloads.assets` (`Agent.Web.Downloads`; feature `assetList`, a file sink) | `browserListAssets` (`kinds`, `cursor`, `limit`), `browserSaveAssets` (`ids` or `ref`, `form` source\|svg\|png, `folder`) |
-| `agent.web.downloads.logo` (`Agent.Web.Downloads` or `Agent.Web.BrowserDesign`; feature `logoCandidates`, a file sink) | `browserFindLogo` (`candidate` 1–5, `ref`) |
+| `agent.web.downloads.logo` (`Agent.Web.Downloads` or `Agent.Web.BrowserDesign`; feature `logoCandidates`, a file sink) | `browserFindLogo` (`candidate` 1–5, `saveIfClear`, `ref`) |
 
 `browserClick` takes `download: true` (and `folder`): a file the click downloads (feature `clickDownloads`, host
 setting `AI.Browser.downloads.acceptClickDownloads`) is saved into the drive as a job; the answer names it, or the
@@ -164,7 +164,7 @@ sink sets `BrowserStoredFile::$reference`; the path otherwise) and, for a pictur
 links of the page's own site to files (pdf, zip, office, media) as full addresses
 (`BrowserAgentAnswersService::expandFileLinks()`). `browserFindLogo` without `candidate` stores only the contact sheet
 (`logo-candidates.png`) and shows it to the operator as ddd-agents' `ImageGallery` widget (one tile, numbered
-candidates; only with a drive reference); its answer never claims a saved logo. `saveWebPage` (part `logo`) and
+candidates; only with a drive reference); its answer never claims a saved logo. With `saveIfClear: true` (bulk tasks) a clear best candidate (the renderer's decision `clear`, or the site's header logo as SVG with confidence of at least 0.5) is saved by the same call instead, without a contact sheet. `saveWebPage` (part `logo`) and
 `browserExportAssets` pass the renderer's `UNSURE` skip on with the candidates and a platform note to use
 `browserFindLogo`.
 

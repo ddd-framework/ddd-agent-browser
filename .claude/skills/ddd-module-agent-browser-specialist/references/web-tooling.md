@@ -40,7 +40,15 @@ server.
   `BrowserSessionAnswer::$logoDecision`: `BrowserRendererContract::LOGO_DECISION_CLEAR`,
   `BrowserRendererContract::LOGO_DECISION_UNSURE`, `BrowserRendererContract::LOGO_DECISION_NONE`) and a contact sheet
   (`BrowserCaptureFile::$isPreview`) shown to the operator as a gallery; `BrowserSessionRequest::$candidate` saves one
-  (`BrowserSessionAnswer::$chosenLogoCandidate`, compare its key). A logo the export or a capture skipped because no
+  (`BrowserSessionAnswer::$chosenLogoCandidate`, compare its key). `LogoFindRequestDto::$saveIfClear` (0.10.9) saves the
+  best at once when it is clear, by `BrowserLogoCandidates::findDirectSaveCandidate()`: "clear" is the renderer's
+  `LOGO_DECISION_CLEAR` (best score ≥ 50, ≥ 15 points ahead of the next, no generic icon or GIF; renderer `decideLogo()`)
+  OR the best is the site's own header logo (`BrowserLogoCandidates::HEADER_LOGO_SOURCES`: `homeLink`, `topLogo`) as
+  SVG with confidence ≥ `BrowserLogoCandidates::DIRECT_SAVE_HEADER_SVG_MINIMUM_CONFIDENCE` (0.5). The tool then runs a
+  second renderer call with that `candidate` (`AgentWebLogoMCPPackage::runCandidateSave()`), answers "Saved at once
+  (clear ranking)" with `AgentWebLogoMCPPackage::DIRECT_SAVE_GUIDANCE` and stores no contact sheet; close or unsure
+  candidates answer the list and the sheet as before. The renderer still renders the sheet for the ranking (skipping it
+  needs a renderer change; no image change in 0.10.9). A logo the export or a capture skipped because no
   candidate is clearly ahead: reason `BrowserRendererContract::SKIP_REASON_UNSURE`,
   `BrowserCaptureSkippedFile::isUnsureLogo()`, `BrowserDownloadAnswersService::hasUnsureLogo()`, guidance
   `BrowserDownloadAnswersService::LOGO_UNSURE_GUIDANCE` (list the candidates, never repeat the same save) and
