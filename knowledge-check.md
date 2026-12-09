@@ -1,55 +1,69 @@
-# Knowledge check 0.10.6
+# Knowledge check 0.10.7
 
-Version: 0.10.6
-Since: v0.10.5
+Version: 0.10.7
+Since: v0.10.6
 
 ## Changelog entries
 
-- fix(renderer): the guarded fetch verifies TLS certificates. `fetchFile` / `saveWebFile`, the guarded fetch of a click-navigated file (inline PDF), logo pictures and assets connected with `rejectUnauthorized: false` and so accepted any certificate. Every hop now verifies the server's certificate like a browser; a server whose certificate is expired, self-signed, has an incomplete chain or names another host is refused `TLS_INVALID` with its cause (`tls CERT_HAS_EXPIRED …`; renderer `CERTIFICATE_ERROR_CODES`, `isCertificateError()`). No switch and no fallback without the check. PHP: `BrowserRendererContract::REASON_TLS_INVALID` with its tool sentence; a click download names it as refusal reason `TLS_INVALID`. — renderer/README.md › `POST /browser/fetch` (**TLS.** paragraph: every hop verified, `TLS_INVALID` with `cause`, `CERTIFICATE_ERROR_CODES` / `isCertificateError()`, no switch, scope incl. click-navigated files, logo pictures, assets, and what is not covered) and › Click downloads (refusal reason `TLS_INVALID`); references/web-downloads.md › Size cap and fetch failures (`BrowserRendererContract::REASON_TLS_INVALID`, `TLS_INVALID` carries `BrowserFetchedFile::$cause`) and › Troubleshooting (row `TLS_INVALID: tls <code> …`); SKILL.md › Troubleshooting (download row names `TLS_INVALID`); the tool sentence in `BrowserAgentAnswersService::buildRefusalText()`.
+- fix(downloads): `saveWebPage` and `saveWebSite` no longer hold the tool call for a page capture. Before, the call worked on its job itself for the detach window and a capture started inside it ran to its end (PHP waits up to `BrowserRendererService::CAPTURE_TIMEOUT_SECONDS`, 190 s) before the rest became a background job: one call held a turn up to ~220 s. Now a page or site job by address whose call ddd-agents would move to the background (`BrowserDownloadBackgroundJobsService::mayRunJobOfCallInWorker()`: `decideAdmission(…, detachesRunningCall: true)`, which writes nothing) runs in the worker from the start: the call queues the first worker run at once (`BrowserDownloadMessage::$toolCallWindowEndsAt`) and reads the row every 500 ms (`BrowserDownloadsService::runJobInWorkerWithinWindow()`, `WINDOW_POLL_MILLISECONDS`). Ended in the window: the answer carries the result in the step, no background job, no notification. Still running at the window's end: the call starts the background job (`detachDownloadRunningInWorker()`, the worker run is not queued twice); a job the worker ended between the call's last read and that start is ended at once and stamped reported as the call's result (`endBackgroundJobAnsweredByTheCall()`: `claimEndOfJob()`, the outcome, `stampJobReported(TOOL_RESULT)`); an end the worker claimed first keeps its notification. A worker run inside the window (plus `BrowserDownloadsService::TOOL_CALL_WINDOW_GRACE_SECONDS`, 30 s) starts no background job of its own and hands the mark to its next run; after it a run without a job starts one as before, so a call that died in its window still gets its job reported. A run that cannot be queued stops the job (`NOT_QUEUED_REASON`, resumable) and the failure goes on. Unchanged: a file job (its transfer keeps to the window), a save of the browser session's page (the turn must not move the session while it is captured) and a call ddd-agents refuses (a sub-agent, a synchronous drive, an evaluation, too many jobs) work on the job in the call as before. Uses only ddd-agents APIs present since 0.16.0. A subclass overriding `BrowserDownloadsService::runJob()`, `queueJob()` or `runWorkerSlice()` adds the new optional last parameter `?int $toolCallWindowEndsAt = null`. The run of a call is the protected `AgentWebSavesMCPPackage::runJobOfCall()`, which answers the value object `BrowserDownloadCallRun` (`$browserDownload` as stored after the run, `$agentBackgroundJob` or null). — references/web-downloads.md › the job paragraph under Code (worker from the start, 500 ms reads, detach at the window's end, `endBackgroundJobAnsweredByTheCall()`, `isWithinToolCallWindow()`, `NOT_QUEUED_REASON`, `runJobOfCall()` → `BrowserDownloadCallRun`, the optional `$toolCallWindowEndsAt` parameter for subclasses), › Background jobs of ddd-agents (three new rows: admitted call, window end, worker run inside the window + grace), › Traps (no consumer: a page job by address makes no progress in its call; cold worker) and › Troubleshooting ("holds the turn for minutes", "always answers still running"); README.md › Web downloads (first bullet, Host line: keep the consumer running); SKILL.md › rule 10 (the one worker run without a background job) and › Symptom → where; the tool timeouts' reasons (`MCPToolExecutionTimeout` of `saveWebPage` / `saveWebSite`).
 
 ## New symbols
 
-- `BrowserRendererContract::REASON_TLS_INVALID` — references/web-downloads.md › Size cap and fetch failures.
-- renderer `CERTIFICATE_ERROR_CODES`, `isCertificateError()` (exports of `renderer/lib/fetch.mjs`, the renderer is no
-  npm package) — renderer/README.md › `POST /browser/fetch` › TLS.
+| Symbol | Declared in | Knowledge |
+|---|---|---|
+| `BrowserDownloadBackgroundJobsService::detachDownloadRunningInWorker()` | src/Domain/AI/Services/Browser/Agents/BackgroundJobs/BrowserDownloadBackgroundJobsService.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-downloads.md |
+| `BrowserDownloadBackgroundJobsService::endBackgroundJobAnsweredByTheCall()` | src/Domain/AI/Services/Browser/Agents/BackgroundJobs/BrowserDownloadBackgroundJobsService.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-downloads.md |
+| `BrowserDownloadBackgroundJobsService::mayRunJobOfCallInWorker()` | src/Domain/AI/Services/Browser/Agents/BackgroundJobs/BrowserDownloadBackgroundJobsService.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-downloads.md |
+| `BrowserDownloadCallRun` | src/Domain/AI/Entities/Browser/Agents/Downloads/BrowserDownloadCallRun.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-downloads.md |
+| `BrowserDownloadMessage::$toolCallWindowEndsAt` | src/Domain/AI/MessageHandlers/Browser/BrowserDownloadMessage.php | .claude/skills/ddd-module-agent-browser-specialist/SKILL.md |
+| `BrowserDownloadsService::NOT_QUEUED_REASON` | src/Domain/AI/Services/Browser/Downloads/BrowserDownloadsService.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-downloads.md |
+| `BrowserDownloadsService::TOOL_CALL_WINDOW_GRACE_SECONDS` | src/Domain/AI/Services/Browser/Downloads/BrowserDownloadsService.php | .claude/skills/ddd-module-agent-browser-specialist/SKILL.md |
+| `BrowserDownloadsService::WINDOW_POLL_MILLISECONDS` | src/Domain/AI/Services/Browser/Downloads/BrowserDownloadsService.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-downloads.md |
+| `BrowserDownloadsService::isWithinToolCallWindow()` | src/Domain/AI/Services/Browser/Downloads/BrowserDownloadsService.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-downloads.md |
+| `BrowserDownloadsService::runJobInWorkerWithinWindow()` | src/Domain/AI/Services/Browser/Downloads/BrowserDownloadsService.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-downloads.md |
 
 ## Knowledge pass (a fresh session, not the one that built the change)
 
-- Status: DONE — `9dca370` since v0.10.5 reviewed against the code and the standards (`ddd-standards`,
-  `ddd-untrusted-input-specialist`). Renderer `node --test test/fetch.test.mjs test/downloads.test.mjs` 24 of 24;
-  phpunit 254 tests green. `ddd-knowledge-check release --since v0.10.5` green (below).
+- Status: DONE — `b5177cd` since v0.10.6 reviewed against the code and the standards (`ddd-standards`: no token,
+  link, secret or setting added; the two new timings are constants, the window stays ddd-agents'
+  `AI.backgroundJobs.detachWindowSeconds`). phpunit 263 tests green (incl. `BrowserDownloadCallInWorkerTest`).
+  `ddd-knowledge-check release --since v0.10.6` green (below).
 - Skills new or updated, their `description` triggers: `ddd-module-agent-browser-specialist` — the `description` now
-  routes "a file fails TLS_INVALID (certificate)" (1,021 characters, within 1,024; no '#'); its Troubleshooting row for
-  download jobs names `TLS_INVALID`; reference `web-downloads.md` (fetch failures, troubleshooting).
-- References and READMEs updated: renderer/README.md (TLS paragraph, click-download refusal reasons, cause of a
-  failure); references/web-downloads.md; CHANGELOG.
+  routes "saveWebPage holds the turn for minutes" (1,023 characters, within 1,024; no '#'; room made by shortening
+  wording, no trigger dropped); rule 10 names the one worker run without a background job (the call's window);
+  Symptom → where names `saveWebPage` / `saveWebSite` holding the turn.
+- References and READMEs updated: references/web-downloads.md (job paragraph with every new symbol by class, background
+  jobs table, Traps, Troubleshooting); README.md › Web downloads (first bullet, Host line); CHANGELOG.
 - Stale knowledge removed (renamed or removed symbols, contradictions, packages that link here):
-  - `renderer/lib/fetch.mjs` comment of `hopRequestOptions` still said "no cert check" → "the server certificate
-    verified".
-  - `renderer/server.mjs` docblock of `handleFetch`: "FETCH_FAILED and TIMEOUT carry `cause`" → with `TLS_INVALID`.
-  - `BrowserFetchedFile::$cause` and the `BrowserFetchFailureCause` class docblock: the outcomes with a cause now name
-    `TLS_INVALID`.
-  - references/web-downloads.md, `FETCH_FAILED` troubleshooting row: phase `tls` is a broken handshake; a certificate
-    that does not verify is `TLS_INVALID`.
-  - Lists checked and left as they are: `BrowserFetchedFile::$reason` and README.md › click downloads /
-    `buildRefusalText()` lists end in "…" (not complete); README.md › session reasons list is the session acts'
-    reasons, which never yield `TLS_INVALID` (page loads run with `ignoreHTTPSErrors`). No symbol renamed or removed;
-    no other package links the changed sections.
-- Standards: no own variant of a concern with a standard. The SSRF guard (public-only lookup, per-hop address check,
-  hop limit, byte cap) is unchanged; the certificate check is fixed — no setting, env variable or host switch to turn
-  it off, no fallback without the check.
+  - SKILL.md rule 10 said "never a worker run without a background job": a run queued by the call inside its window
+    (plus `TOOL_CALL_WINDOW_GRACE_SECONDS`) is one now → the exception added.
+  - references/web-downloads.md › Traps, "No consumer": a page or site job by address no longer progresses in its call
+    at all without a consumer → said so.
+  - `BrowserDownloadsService`: the docblock of `hasBackgroundJobs()` stood above the new `currentTime()` (two
+    docblocks in a row) → moved back to `hasBackgroundJobs()`, `pauseMilliseconds()` got its own.
+  - Checked and left: no knowledge says a page capture runs in the call for every save, or describes `runJobOfCall()`
+    with a by-reference parameter (only the value object `BrowserDownloadCallRun` is documented); the `saveWebPage` /
+    `saveWebSite` timeout reasons were rewritten with the change; `AgentWebPageSnapshotMCPPackage`,
+    `AgentWebAssetsMCPPackage`, `AgentWebLogoMCPPackage` keep working in the call (held files), as documented; the
+    agent skill text `config/app/AI/Skills/Agent/Web/Downloads.md` ("Done within 30 seconds: the answer has the
+    result") still holds; ddd-clouddrive's `browser-file-sink.md` names no call timing. No symbol renamed or removed.
+- Cold-worker risk documented: references/web-downloads.md › Traps (a downloads worker scaled to zero or started on
+  demand spends the window starting; keep at least one consumer of `agent_browser_downloads` running), › Troubleshooting
+  (a small page always answers "still running in the background"), README.md › Host line.
+- Standards: no own variant of a concern with a standard; no new env variable or setting.
 - Trigger questions (1–2 per feature, a fresh session picks the right skill):
-  1. "saveWebFile of a supplier's price list fails with `TLS_INVALID: tls CERT_HAS_EXPIRED` — can we switch the
-     certificate check off for that host?" → `ddd-module-agent-browser-specialist` (description: "a file fails
-     TLS_INVALID (certificate)") → references/web-downloads.md › Troubleshooting (`TLS_INVALID` row: no switch, tell
-     the owner) and renderer/README.md › TLS.
-  2. "A click download of a PDF the click opened answers refused `TLS_INVALID` — what does that mean?" →
-     `ddd-module-agent-browser-specialist` → renderer/README.md › Click downloads (refusal reasons) and › TLS.
+  1. "saveWebPage blocks the agent's turn for three minutes before it answers — why, and how do we stop it?" →
+     `ddd-module-agent-browser-specialist` (description: "saveWebPage holds the turn for minutes") → SKILL.md ›
+     Symptom → where → references/web-downloads.md › Troubleshooting (session-page save, refused call, package before
+     0.10.7).
+  2. "Since the update every saveWebPage of a tiny page answers 'still running in the background as download dl-N' —
+     what is wrong?" → `ddd-module-agent-browser-specialist` ("a download job is stuck") → references/web-downloads.md
+     › Troubleshooting (cold or busy downloads worker) and › Traps (keep a consumer running).
 
 ## Findings of this pass
 
-1. Not blocking, for the owner: the certificate check covers the renderer's guarded fetch only. Pages the browser loads
-   (renders, sessions) and a click download Chrome takes itself still run with `ignoreHTTPSErrors: true`
-   (`renderer/lib/renderer.mjs`, `renderer/lib/session/session.mjs`), so a file reached by a click on a site with a
-   broken certificate is downloaded, while the same file by `saveWebFile` is refused `TLS_INVALID`. Documented as the
-   current scope in renderer/README.md › TLS; whether the browser contexts should verify too is a design decision.
+1. Not blocking, for the host: a page or site save by address now depends on a running consumer of
+   `agent_browser_downloads` even for its first 30 s. A host that scales that worker to zero should keep at least one
+   (documented in Traps, Troubleshooting and the README Host line).
+2. Not blocking: SKILL.md `metadata.version` still says 0.10.6; the release bump sets it with the other version
+   fields (as in 0.10.6: renderer `package.json` / lock, `BrowserRendererContract`, the sessions kustomization).

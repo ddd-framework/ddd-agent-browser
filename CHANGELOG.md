@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.10.7
+
+PHP only (renderer unchanged; the image 0.10.7 equals 0.10.6). Keep at least one consumer of the agent_browser_downloads transport running.
 
 - fix(downloads): `saveWebPage` and `saveWebSite` no longer hold the tool call for a page capture. Before, the call
   worked on its job itself for the detach window and a capture started inside it ran to its end (PHP waits up to
