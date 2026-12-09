@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.9
 
 - feat(logo): `browserFindLogo` `saveIfClear: true` (bulk tasks): a clear best candidate
   is saved by the same call, without storing or showing the contact sheet; otherwise the list as before. Clear:
