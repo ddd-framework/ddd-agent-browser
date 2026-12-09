@@ -51,8 +51,10 @@ class BrowserOriginRulesService extends Service
     /**
      * An address of a host the operator named, on the host of the browser session's page, that a result of the
      * conversation showed as the page's own link or file (a snapshot shows a link of the same site as its path:
-     * `→ /files/price.pdf`, `](/files/price.pdf)`): the session page linked or loaded it. Only the operator's question
-     * falls away; the address guard still checks every hop.
+     * `→ /files/price.pdf`, `](/files/price.pdf)`) or as a full address of that host (a file link is shown in full:
+     * `→ https://www.example.com/files/price.pdf`; WordPress content links are absolute, often `http://`): the session
+     * page linked or loaded it. Host and path count, not the spelling: `www.` or not, `http` or `https`, percent-encoded
+     * or not. Only the operator's question falls away; the address guard still checks every hop.
      */
     public function isUrlOfNamedHostSeenOnSessionPage(string $url, BrowserOriginTexts $browserOriginTexts): bool
     {
@@ -79,6 +81,34 @@ class BrowserOriginRulesService extends Service
         }
         foreach ($browserOriginTexts->resultTexts as $resultText) {
             if (preg_match('/(?<=[\s(])' . preg_quote($pathForm, '/') . '(?=$|[\s"\'<>)\]},;|]|[.,!?:](?:\s|$))/u', $resultText) === 1) {
+                return true;
+            }
+            if ($this->showsPathOfHostInFull($resultText, $host, $pathForm)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether a text shows an address of the host (`www.` or not, `http` or `https`) with this path and query; the
+     * comparison reads percent-encoding, a JSON-escaped (`https:\/\/`) or HTML-escaped (`&amp;`) address counts.
+     */
+    protected function showsPathOfHostInFull(string $text, string $host, string $pathForm): bool
+    {
+        if (preg_match_all('~https?:(?://|\\\\/\\\\/)[^\s"\'<>()\[\]{}|…]+~iu', $text, $urlMatches) < 1) {
+            return false;
+        }
+        $wantedPathForm = rawurldecode($pathForm);
+        foreach ($urlMatches[0] as $shownUrl) {
+            $shownUrl = html_entity_decode(rtrim(str_replace('\\/', '/', $shownUrl), '.,!?:;'), ENT_QUOTES | ENT_HTML5);
+            if ($this->extractHost($shownUrl) !== $host) {
+                continue;
+            }
+            $shownPath = (string)parse_url($shownUrl, PHP_URL_PATH);
+            $shownQuery = parse_url($shownUrl, PHP_URL_QUERY);
+            $shownPathForm = ($shownPath !== '' ? $shownPath : '/') . (is_string($shownQuery) && $shownQuery !== '' ? '?' . $shownQuery : '');
+            if (rawurldecode($shownPathForm) === $wantedPathForm) {
                 return true;
             }
         }

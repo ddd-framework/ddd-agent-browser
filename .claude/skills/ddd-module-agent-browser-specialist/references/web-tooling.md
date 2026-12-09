@@ -56,7 +56,11 @@ server.
   `BrowserAgentAnswersService::FILE_LINK_EXTENSIONS_PATTERN` as full addresses; `saveWebFile` with a `ref` reads the
   link's target (`BrowserAgentSessionsService::findLinkTargetOfRef()`, `BrowserAgentSessionsService::resolveUrlAgainstPage()`).
   An address of a host the operator named that the session's page linked counts as known
-  (`BrowserOriginTexts::$sessionPageUrl`).
+  (`BrowserOriginTexts::$sessionPageUrl`, `BrowserOriginRulesService::isUrlOfNamedHostSeenOnSessionPage()`): a result
+  showed its path (`→ /files/price.pdf`) or a full address of that host with the same path and query, in any spelling
+  (`www.` or not, `http` or `https`, percent-encoded or not). The session page may since show an ad interstitial
+  (`#google_vignette`): the links its results showed still count. The named host alone is not enough: some result of
+  the session must have shown the address.
 
 ## Click downloads
 

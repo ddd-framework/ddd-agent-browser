@@ -58,4 +58,38 @@ class BrowserWebToolingRulesTest extends TestCase
         $withoutSessionTexts = BrowserOriginTexts::fromTexts(['Download the price list of example.com'], ['→ /files/preise.pdf']);
         self::assertFalse($browserOriginRulesService->isUrlOfKnownOrigin('https://www.example.com/files/preise.pdf', $withoutSessionTexts), 'no session page, no link of it');
     }
+
+    /**
+     * The live case: the operator names the host, the session's snapshot shows the sample PDF in full (a file link is
+     * expanded to the page's origin, `www.`), the click with `download: true` ends on an ad interstitial
+     * (`#google_vignette`), and the model saves the file by an address in another spelling (no `www.`, `http`, encoded).
+     * The address of the named host that the session page linked is known: no operator question.
+     */
+    public function testAFileLinkTheSessionPageShowedInFullIsKnownInAnotherSpellingAfterAVignette(): void
+    {
+        $browserOriginRulesService = new BrowserOriginRulesService();
+        $snapshotResult = "- link \"Muster-PDF herunterladen\" [ref=e31] → https://www.example.com/wp-content/uploads/2024/05/muster%20vertrag.pdf";
+        $clickResult = "Clicked e31 · navigated to https://www.example.com/vorlagen/#google_vignette\nChanged:\n- iframe [ref=f2e1]";
+        $browserOriginTexts = BrowserOriginTexts::fromTexts(['Open example.com/vorlagen and download the first sample PDF via the button'], [$snapshotResult, $clickResult]);
+        $browserOriginTexts->sessionPageUrl = 'https://www.example.com/vorlagen/#google_vignette';
+
+        self::assertTrue($browserOriginRulesService->isUrlOfKnownOrigin('https://www.example.com/wp-content/uploads/2024/05/muster%20vertrag.pdf', $browserOriginTexts), 'the shown address');
+        self::assertTrue($browserOriginRulesService->isUrlOfKnownOrigin('https://example.com/wp-content/uploads/2024/05/muster%20vertrag.pdf', $browserOriginTexts), 'without www.');
+        self::assertTrue($browserOriginRulesService->isUrlOfKnownOrigin('http://example.com/wp-content/uploads/2024/05/muster vertrag.pdf', $browserOriginTexts), 'http, decoded');
+        $jsonEscapedTexts = BrowserOriginTexts::fromTexts(
+            $browserOriginTexts->operatorTexts,
+            ['{"text":"→ https:\\/\\/www.example.com\\/wp-content\\/uploads\\/2024\\/05\\/muster%20vertrag.pdf"}']
+        );
+        $jsonEscapedTexts->sessionPageUrl = $browserOriginTexts->sessionPageUrl;
+        self::assertTrue($browserOriginRulesService->isUrlOfKnownOrigin('https://example.com/wp-content/uploads/2024/05/muster%20vertrag.pdf', $jsonEscapedTexts), 'a JSON-escaped result');
+
+        self::assertFalse($browserOriginRulesService->isUrlOfKnownOrigin('https://example.com/wp-content/uploads/2024/05/other.pdf', $browserOriginTexts), 'a path no result showed');
+        self::assertFalse($browserOriginRulesService->isUrlOfKnownOrigin('https://example.com/wp-content/uploads/2024/05/muster%20vertrag.pdf?leak=1', $browserOriginTexts), 'a query appended');
+        $otherHostShown = BrowserOriginTexts::fromTexts($browserOriginTexts->operatorTexts, ['→ https://cdn.example.org/wp-content/uploads/2024/05/muster%20vertrag.pdf']);
+        $otherHostShown->sessionPageUrl = $browserOriginTexts->sessionPageUrl;
+        self::assertFalse($browserOriginRulesService->isUrlOfKnownOrigin('https://example.com/wp-content/uploads/2024/05/muster%20vertrag.pdf', $otherHostShown), 'the path shown on another host');
+        $hostOnlyNamed = BrowserOriginTexts::fromTexts($browserOriginTexts->operatorTexts, [$clickResult]);
+        $hostOnlyNamed->sessionPageUrl = $browserOriginTexts->sessionPageUrl;
+        self::assertFalse($browserOriginRulesService->isUrlOfKnownOrigin('https://example.com/wp-content/uploads/2024/05/muster%20vertrag.pdf', $hostOnlyNamed), 'the named host alone is not enough: the session page must have shown the address');
+    }
 }

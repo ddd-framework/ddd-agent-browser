@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- fix: an address of a host the operator named that the session's page linked is known in any spelling. A file link
+  is shown in full (`→ https://www.example.com/files/a.pdf`, WordPress content links are absolute, often `http://`),
+  and the rule matched such an address only character by character: `saveWebFile` on the same file without `www.`,
+  with the other scheme or percent-decoded asked the operator. Host and path count now
+  (`BrowserOriginRulesService::isUrlOfNamedHostSeenOnSessionPage()`); the named host alone is still not enough.
+
 ## 0.10.0
 
 Renderer image first: deploy the renderer image of the release before the PHP, as always. PHP alone keeps working
