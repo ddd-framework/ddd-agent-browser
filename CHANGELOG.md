@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.1
 
 Renderer image first (as always): the overlay of a click needs the renderer image of this release; without it the
 answer still names a fragment-only change of the address.
