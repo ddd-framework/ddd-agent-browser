@@ -343,10 +343,25 @@ background, declared, icon.
 Off by default: the context denies downloads, and the answer of the `act` (or `navigate`) that started one names it:
 `downloads[{tab, state: "refused", reason: "CLICK_DOWNLOADS_OFF", message, url, suggestedFilename}]`. With
 `acceptClickDownloads: true` on `open` (or a `navigate` that opens) a download goes to a temporary file in the
-renderer's downloads directory (`RENDER_DOWNLOADS_DIR`, else a fresh private directory below the temp directory),
-watched while it arrives (every 200 ms): over the cap per download (`maxDownloadBytes`, ≤ `RENDER_DOWNLOAD_MAX_BYTES`,
-50 MiB) or over what the session may still download (`RENDER_DOWNLOAD_SESSION_BYTES`, 150 MB) it is cancelled. The
-watch finds the file by the path the browser library keeps or, without it, as the file that appeared in the downloads
+renderer's downloads directory (`RENDER_DOWNLOADS_DIR`, else a fresh private directory below the temp directory).
+The cap is the cap per download (`maxDownloadBytes`, ≤ `RENDER_DOWNLOAD_MAX_BYTES`, 50 MiB), or what the session may
+still download (`RENDER_DOWNLOAD_SESSION_BYTES`, 150 MB) when that is less (`SESSION_DOWNLOAD_LIMIT`). A size known in
+advance is refused before the body:
+
+- every document response of a session with click downloads on is paused at its headers (`Fetch` at the response
+  stage); one the browser would download (`Content-Disposition: attachment`, or a type it does not show:
+  `application/octet-stream`, an archive, an office file) whose `Content-Length` (or `Content-Range` total) is over
+  the cap is failed there and reported as refused, with `via: "headers"` and the announced `size`: not a byte reaches
+  the downloads directory. A PDF, a picture or a page the browser shows goes on (a click with `expectDownload` takes
+  such a file with the guarded fetch, which refuses an announced size over the cap before its body too);
+- a download whose total Chrome announces (`Page.downloadProgress` `totalBytes`) over the cap is cancelled at that
+  event.
+
+A size known only while the body arrives (chunked, no `Content-Length`) is watched: the file on disk every 20 ms and
+at every progress event of Chrome (its bytes received); over the cap it is cancelled. On disk it can outgrow the cap by
+what arrives between two looks and the cancel, tens of milliseconds of the link's rate: the integration suite measures
+a chunked stream at 50 MB/s against a 5 MiB cap and requires a peak within 2 MiB over it (measured: about 1.2 MB); at
+loopback speed (GB/s) the same cancel let 5 to 13 MB more through. The watch finds the file by the path the browser library keeps or, without it, as the file that appeared in the downloads
 directory after the download began (while two downloads of the pod are not yet told apart, the larger counts). It
 fails closed: without either a download is refused (`SIZE_UNWATCHABLE`) before a byte is kept, and a renderer without
 a usable downloads directory leaves `clickDownloads` out of `features` in `/healthz` and names why in
@@ -364,6 +379,16 @@ deleted; never opened, never executed. The click waits up to 30 s for it (deadli
 Refusal reasons: `CLICK_DOWNLOADS_OFF`, `BLOCKED`, `UNRESOLVABLE`, `TOO_LARGE`, `SESSION_DOWNLOAD_LIMIT`,
 `CAPTURE_STORE_FULL`, `TIMEOUT`, `FAILED`, `SIZE_UNWATCHABLE`; each with a `message`. `name` and `suggestedFilename` come from the site:
 the caller sanitises the name and takes the type from the bytes.
+
+Every click download leaves one line `click download` in the renderer log: `host` (the host of its address only, never
+its path or query), `totalBytes` (announced, else null), `receivedBytes` (what arrived before the end; 0 for a
+refusal at the headers, null when the guarded fetch cut a file without naming its size), `outcome` (`STORED`,
+`TOO_LARGE`, `CANCELLED` with its `reason` for every other refusal such as `TIMEOUT`, `BLOCKED` or
+`SESSION_DOWNLOAD_LIMIT`, `FAILED`, `SIZE_UNWATCHABLE`), `via` (`headers`, `navigation`) and `durationMs`:
+
+```json
+{"level":"info","message":"click download","callerClass":"prod","host":"files.example","totalBytes":104857600,"receivedBytes":0,"outcome":"TOO_LARGE","via":"headers","durationMs":3}
+```
 
 #### A click that should download (`expectDownload`)
 
@@ -414,11 +439,12 @@ did:
 for a request that failed and was not repeated (a popup's first request, aborted and loaded again in its guarded tab,
 does not count). Page text.
 
-Every download a page starts is reported, refused ones included (`TOO_LARGE` when the size watch cancelled it, with
-its `url`): in the answer of the action that caused it, a download that began after that answer in the next `act` or
-`navigate`. A download to another host (a direct link, a redirect, a link into a new window) reaches the same
-listener; the integration suite covers all three with a 100 MiB `application/octet-stream` that announces its
-`Content-Length`.
+Every download a page starts is reported, refused ones included (`TOO_LARGE` when it was refused at its headers or
+the size watch cancelled it, with its `url`): in the answer of the action that caused it, a download that began after
+that answer in the next `act` or `navigate`. A download to another host (a direct link, a redirect, a link into a new
+window) reaches the same listener; the integration suite covers all three with a 100 MiB `application/octet-stream`
+that announces its `Content-Length` (refused at the headers, 0 bytes on disk), and the same file chunked (cancelled
+while it arrives, measured on disk).
 
 #### Referer of fetched files
 

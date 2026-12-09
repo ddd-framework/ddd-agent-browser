@@ -182,6 +182,17 @@ Every file a job streams goes through `BrowserRendererService::fetchToFile()` wi
 | no size announced, the stream reaches exactly the cap and ends cleanly | `TOO_LARGE` too: a proxy between PHP and the renderer may close the renderer's cut answer as complete, so a file of exactly the cap without a size is never stored as complete (fail-closed) |
 | a renderer before 0.10.4 (no cap) | `BrowserFetchStreamWriter` stops writing past the cap (`BrowserFetchStreamWriter::$isOverCap`): `TOO_LARGE`, never more than the cap on disk |
 
+A click download (`browserClick` `download: true`) has the same cap in the renderer (`maxDownloadBytes`, or what the
+session may still download): a document response the browser would download whose announced size is over it is
+refused at its headers, before its body (`via: "headers"`, `size` = the announced size; 0 bytes on disk), a total
+Chrome announces later cancels the download at that event, and a download without a size is watched on disk every
+20 ms and at every progress event of Chrome and cancelled over the cap (on disk at most what the link delivers in
+some tens of milliseconds over the cap: about 1.2 MB at 50 MB/s). The line
+reads `Download refused: … from <address as page text> · TOO_LARGE (the file is larger than the cap per download)`.
+The renderer log has one `click download` line per click download: host only, `totalBytes`, `receivedBytes`,
+`outcome` (`STORED`, `TOO_LARGE`, `CANCELLED`, `FAILED`, `SIZE_UNWATCHABLE`), `durationMs` (renderer/README.md ›
+Click downloads).
+
 `TOO_LARGE` (`BrowserFetchedFile::REASON_TOO_LARGE`) fails the file at once with `TOO_LARGE (the file is larger than
 the cap per download)` (`BrowserFetchedFile::TOO_LARGE_MESSAGE`, the sentence of a click download over its cap): no
 retry and no second transfer. Before 0.10.4 a file over the cap was streamed whole in the tool call's window, then
@@ -447,6 +458,7 @@ mounts the two routes and adds them to its navigation and route classification (
 | a job ended FAILED with `NO_OPERATOR_REASON` | the account that started it (`accountId`) no longer exists; the job stops at once, what was stored stays; start it again as an existing account |
 | a slice's drive write is refused | the slice writes as the job's operator (USER context, the drive checks that account's rights since ddd-clouddrive 0.10): the operator lacks rights on the target folder or space |
 | a file failed `TOO_LARGE (the file is larger than the cap per download)` | over `AI.Browser.downloads.maxDownloadBytes`: raise it together with the renderer's `RENDER_FETCH_MAX_BYTES` ([Size cap and fetch failures](#size-cap-and-fetch-failures)) |
+| a click download over the cap wrote tens of MB into the renderer's downloads directory before `TOO_LARGE`, the renderer log has no `click download` line | a renderer image before 0.10.5 (the size watch looked every 200 ms, nothing refused at the headers): deploy the renderer of the release ([Size cap and fetch failures](#size-cap-and-fetch-failures)) |
 | a file failed `FETCH_FAILED: <phase> <code> …` | the cause names where the fetch broke: `dns` (the host does not resolve from the renderer), `connect` with `ENETUNREACH` / `EHOSTUNREACH` (the pod has no route to that address; every checked address was tried, IPv4 first), `tls`, `http` `ECONNRESET` (the server cut the connection after the request, also under the renderer's own name); the renderer's log line `fetch` has the same cause |
 | files `locked` | larger than the drive scanner's limit: raise the scanner limit, the drive's maintenance rescans |
 | files stay `scanPending` | the drive's malware scan did not decide yet (scanner reachable?) |

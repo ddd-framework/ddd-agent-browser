@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+Renderer image only (PHP unchanged): deploy the renderer image of this release.
+
+- fix(renderer): a click download announced over the cap is refused before its body. A click with `download: true` on
+  a link to a 100 MB `application/octet-stream` of another host was refused `TOO_LARGE` correctly, but only after
+  about 43 MB had reached the renderer's downloads directory (the size watch looked at the file every 200 ms). Now,
+  with click downloads on, every document response is paused at its headers (`Fetch` at the response stage): one the
+  browser would download (attachment, or a type it does not show) whose `Content-Length` (or `Content-Range` total) is
+  over the cap is failed there and reported as refused (`TOO_LARGE` or `SESSION_DOWNLOAD_LIMIT`, `via: "headers"`,
+  `size` = the announced size); not a byte reaches the disk. A total Chrome announces later (`Page.downloadProgress`)
+  cancels the download at that event.
+- fix(renderer): a download without an announced size is watched on disk every 20 ms (was 200 ms) and at every
+  progress event of Chrome, and cancelled over the cap; the integration suite measures the on-disk peak of a chunked
+  stream at 50 MB/s against a 5 MiB cap (within 2 MiB over the cap; measured about 1.2 MB) and at loopback speed.
+- feat(renderer): one renderer log line `click download` per click download: `host` (no path, no query),
+  `totalBytes`, `receivedBytes`, `outcome` (`STORED`, `TOO_LARGE`, `CANCELLED` with its `reason`, `FAILED`,
+  `SIZE_UNWATCHABLE`), `via`, `durationMs` (`clickDownloadLogFields()`).
+
 ## 0.10.4
 
 Renderer image first (as always): the byte cap of `POST /browser/fetch`, the IPv4-first connect, the repeat under the
