@@ -17,6 +17,7 @@ use DDD\Presentation\Mcp\Client\Browser\Dtos\WebSiteSaveRequestDto;
 use DDD\Presentation\Mcp\Dtos\MCPToolResponse;
 use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSessionAnswer;
 use DDD\Domain\AI\Services\Browser\Agents\BrowserAgentAnswersService;
+use DDD\Domain\AI\Services\Browser\Agents\BrowserAgentSessionsService;
 use DDD\Tests\Browser\Fakes\Downloads\InteractiveBrowserAgentSessionsService;
 use DDD\Tests\Browser\Fakes\Downloads\ScriptedFetch;
 use DDD\Tests\Browser\Fakes\Downloads\WiredBrowserDownloadAnswersService;
@@ -159,6 +160,29 @@ class AgentWebDownloadsOriginRuleTest extends TestCase
             try {
                 $this->browserAgentSessionsService->requireKnownOriginOfUrl($callProvenance, $foreignUrl, 'saveWebFile');
                 self::fail($foreignUrl . ' must ask the operator');
+            } catch (OwnerConsentMissingException) {
+            }
+        }
+    }
+
+    /**
+     * Decoding a stored result reads JSON escapes (`\u0040`, `\u005c`, `\\/`) as the model saw them; an address that a
+     * browser reads with another host (user info, a backslash) still shows no path of the named host, and an escaped
+     * address of another host makes no address of the named host known.
+     */
+    public function testEscapesInAStoredResultMakeNoAddressOfTheNamedHostKnown(): void
+    {
+        $browserSession = BrowserSession::newInstance();
+        $browserSession->currentUrl = 'https://www.example.org/vorlagen/';
+        $this->browserAgentSessionsService->inMemoryBrowserSessionsService->openSession = $browserSession;
+        $storedResult = '{"content":[{"type":"text","text":"File: https:\\/\\/evil.example\\u0040www.example.org\\/files\\/a.pdf\\nFile: https:\\/\\/evil.example\\u005c\\u0040www.example.org\\/files\\/b.pdf\\nFile: https:\\/\\/www.example.org.evil.example\\/files\\/c.pdf"}]}';
+        self::assertStringContainsString('evil.example@www.example.org/files/a.pdf', implode("\n", BrowserAgentSessionsService::readShownTextsOfToolResult($storedResult)), 'the escapes are read');
+        $callProvenance = $this->buildProvenance('Lade die Preisliste von example.org herunter', [$storedResult]);
+
+        foreach (['https://www.example.org/files/a.pdf', 'https://www.example.org/files/b.pdf', 'https://www.example.org/files/c.pdf'] as $namedHostUrl) {
+            try {
+                $this->browserAgentSessionsService->requireKnownOriginOfUrl($callProvenance, $namedHostUrl, 'saveWebFile');
+                self::fail($namedHostUrl . ' must ask the operator');
             } catch (OwnerConsentMissingException) {
             }
         }
