@@ -48,8 +48,9 @@ crop only the text painted in the card: neither confirms a hover or file name. `
 without a photo. The header names what was not read (closed tabs: open them and list again). Save with
 `browserSaveAssets`, `ids` and `names` (the record's name, e.g. `jane-doe`).
 
-**The format as delivered.** A save stores what the server sent and names the file by its bytes: a picture whose
-address ends `.jpg` may come as WebP (the answer says `saved as WebP (.webp; the address says .jpg)`). Keep the
+**The format as delivered.** A save stores what the server sent: a picture whose address ends `.jpg` may come as
+WebP. The answer says so: `saved as WebP (.webp; the address says .jpg)`, or `saved as WebP, named .jpg (…)` when the
+file kept its address's name (`saveWebFile`). Keep the
 delivered format unless the owner explicitly asked for a format. When a conversion is needed, convert the saved files
 in one step in the shell, never by fetching them again.
 

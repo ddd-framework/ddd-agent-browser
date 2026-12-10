@@ -749,7 +749,8 @@ class BrowserDownloadAnswersService extends Service
     /**
      * `saved as WebP (.webp; the address says .jpg)` when the stored picture's type (from its bytes) differs from what
      * the extension of its address suggests (a CDN choosing the format by the request); null when they agree, the
-     * address names no picture type or the file is no stored picture. The file keeps the delivered format.
+     * address names no picture type or the file is no stored picture. The file keeps the delivered format; a file that
+     * keeps its address's name (`saveWebFile`) reads `saved as WebP, named .jpg (the address says .jpg)`.
      */
     public static function buildStoredFormatText(BrowserDownloadFile $browserDownloadFile): ?string
     {
@@ -766,7 +767,15 @@ class BrowserDownloadAnswersService extends Service
             return null;
         }
         $storedExtension = strtolower(pathinfo((string)($browserDownloadFile->drivePath ?? $browserDownloadFile->name), PATHINFO_EXTENSION));
-        return 'saved as ' . static::PICTURE_TYPE_NAMES[$storedType] . ($storedExtension !== '' ? ' (.' . $storedExtension . '; the address says .' . $addressExtension . ')' : ' (the address says .' . $addressExtension . ')');
+        $storedTypeName = static::PICTURE_TYPE_NAMES[$storedType];
+        if ($storedExtension === '') {
+            return 'saved as ' . $storedTypeName . ' (the address says .' . $addressExtension . ')';
+        }
+        // a file that keeps its address's name (saveWebFile) carries an extension that does not match its bytes
+        if ((static::PICTURE_TYPES_BY_EXTENSION[$storedExtension] ?? null) !== $storedType) {
+            return 'saved as ' . $storedTypeName . ', named .' . $storedExtension . ' (the address says .' . $addressExtension . ')';
+        }
+        return 'saved as ' . $storedTypeName . ' (.' . $storedExtension . '; the address says .' . $addressExtension . ')';
     }
 
     /** @return string[] */

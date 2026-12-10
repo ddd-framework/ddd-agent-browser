@@ -65,7 +65,9 @@ Short names are relative to `DDD\Domain\AI\{Entities,Services,Repo}\Browser\…`
   `Services\Agents\BrowserDownloadAnswersService` (a finished job's answer starts with `buildFinishedLine()`:
   `Download dl-<n>: done.`; held-file jobs answer `buildHeldFilesAnswer()`; file lines carry the drive reference and,
   for a picture, `W×H px`, and a stored picture whose type (from its bytes) differs from its address's extension
-  `saved as WebP (.webp; the address says .jpg)` (`BrowserDownloadAnswersService::buildStoredFormatText()` with
+  `saved as WebP (.webp; the address says .jpg)`, or `saved as WebP, named .jpg (the address says .jpg)` when the
+  stored name keeps the address's extension (`saveWebFile` names a file after its final address; `browserSaveAssets`
+  after its bytes) (`BrowserDownloadAnswersService::buildStoredFormatText()` with
   `BrowserDownloadAnswersService::PICTURE_TYPES_BY_EXTENSION` and `BrowserDownloadAnswersService::PICTURE_TYPE_NAMES`;
   the file keeps the delivered format); guidance `LOGO_UNSURE_GUIDANCE` when the renderer skipped the logo `UNSURE`,
   `LOOK_BEFORE_NAMING_GUIDANCE`), jobs of held files `BrowserDownloadsService::createJobOfHeldFiles()` (kinds

@@ -369,8 +369,10 @@ class AgentWebPicturesMCPPackage extends AgentWebSavesMCPPackage
         if ($altText !== '' && in_array($browserPageAsset->via, ['alt', 'file', null], true)) {
             $textParts[] = 'alt: ' . $altText;
         }
-        // without any text the file name is the only name: a labelled field like `hidden:`, not just the address
-        $fileNameAsText = $browserPageAsset->via === static::VIA_FILE ? static::buildFileName($browserPageAsset->url) : null;
+        // without any text the file name is the only name: a labelled field like `hidden:`, not just the address; an
+        // inline picture (`data:`) has no file name, its tail keeps `inline`
+        $isInlinePicture = str_starts_with(strtolower((string)$browserPageAsset->url), 'data:');
+        $fileNameAsText = $browserPageAsset->via === static::VIA_FILE && !$isInlinePicture ? static::buildFileName($browserPageAsset->url) : null;
         if ($fileNameAsText !== null) {
             $textParts[] = 'file name: ' . static::oneLine($fileNameAsText, 120);
         }

@@ -131,7 +131,8 @@ server.
   `BrowserPictureLine` (a picture or a card, `AgentWebPicturesMCPPackage::orderLinesByPlace()`).
 - A line names where its name comes from: hover text as the field `hidden:`, a picture without any text
   (`AgentWebPicturesMCPPackage::VIA_FILE`) its file name as the field `file name:` (not repeated in the tail of
-  `urls: name`). `AgentWebPicturesMCPPackage::LIST_GUIDANCE` keeps both unsure unless the list shows the same name as
+  `urls: name`; an inline `data:` picture has no file name and keeps `inline` in the tail).
+  `AgentWebPicturesMCPPackage::LIST_GUIDANCE` keeps both unsure unless the list shows the same name as
   visible text or alt, says an unchecked `?` line stays unsure and that a sheet or crop confirms no such name; the
   skill `Agent.Web.Downloads` says the same (`tests/Config/BrowserDownloadsSkillTextTest.php`).
 - `match` runs in PHP (`BrowserPageAssetsFilter`, also over the context fields and the attribute words); the renderer

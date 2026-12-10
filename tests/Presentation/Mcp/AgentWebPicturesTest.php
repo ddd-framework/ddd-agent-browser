@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DDD\Tests\Browser\Presentation\Mcp;
 
+use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadFile;
 use DDD\Domain\AI\Entities\Browser\Renderer\BrowserRendererContract;
 use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserPageAsset;
 use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserPageAssetContext;
@@ -237,6 +238,35 @@ class AgentWebPicturesTest extends TestCase
 
         self::assertMatchesRegularExpression('~- jane-doe\.webp: .* · image/webp · saved as WebP \(\.webp; the address says \.jpg\)~', $responseDto->text, 'the stored format and extension named beside the address\'s');
         self::assertDoesNotMatchRegularExpression('~ring-lock\.jpg: [^\n]*saved as~', $responseDto->text, 'no note when the format matches the address');
+    }
+
+    public function testAnInlinePictureWithoutTextHasNoFileNameField(): void
+    {
+        $browserPageAsset = new BrowserPageAsset();
+        $browserPageAsset->id = 'a7';
+        $browserPageAsset->url = 'data:image/png;base64,iVBORw0KGgo=';
+        $browserPageAsset->via = AgentWebPicturesMCPPackage::VIA_FILE;
+        $browserPageAsset->isWeak = true;
+
+        self::assertSame('- a7 · via file ? · inline', AgentWebPicturesMCPPackage::buildPictureLine($browserPageAsset), 'an inline picture has no file name to offer as its name');
+    }
+
+    public function testAFileThatKeepsItsAddressNameSaysItsBytesAreAnotherFormat(): void
+    {
+        $browserDownloadFile = new BrowserDownloadFile();
+        $browserDownloadFile->state = BrowserDownloadFile::STATE_STORED;
+        $browserDownloadFile->contentType = 'image/webp';
+        $browserDownloadFile->sourceUrl = 'https://cdn.example.com/up/jane-doe.jpg';
+        $browserDownloadFile->drivePath = 'web/example.com/jane-doe.jpg';
+
+        self::assertSame('saved as WebP, named .jpg (the address says .jpg)', BrowserDownloadAnswersService::buildStoredFormatText($browserDownloadFile), 'saveWebFile keeps the address\'s name: the answer must not claim a .webp file');
+
+        $browserDownloadFile->drivePath = 'web/example.com/assets/a1-jane-doe.webp';
+        self::assertSame('saved as WebP (.webp; the address says .jpg)', BrowserDownloadAnswersService::buildStoredFormatText($browserDownloadFile));
+
+        $browserDownloadFile->contentType = 'image/jpeg';
+        $browserDownloadFile->drivePath = 'web/example.com/jane-doe.jpg';
+        self::assertNull(BrowserDownloadAnswersService::buildStoredFormatText($browserDownloadFile), 'no note when bytes and address agree');
     }
 
     public function testLinesAreSetsInPageOrderAndTwoCardsWithTheSameTextStayTwo(): void

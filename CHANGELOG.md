@@ -6,9 +6,11 @@
   the same name as visible text or alt of that picture; otherwise it stays unsure and every answer about it says where
   the name comes from. An unchecked `?` line stays unsure, and a sheet or crop confirms no such name
   (`AgentWebPicturesMCPPackage::LIST_GUIDANCE`, skill `Agent.Web.Downloads`). A picture without any text carries its
-  file name as the field `file name:` (like `hidden:` for hover text) instead of only in the tail.
+  file name as the field `file name:` (like `hidden:` for hover text) instead of only in the tail; an inline `data:`
+  picture has none and keeps `inline` in the tail.
 - Saved files: a stored picture whose type differs from its address's extension (a CDN serving WebP for a `.jpg`
-  address) names it in its line: `saved as WebP (.webp; the address says .jpg)`. The skill `Agent.Web.Downloads` says
+  address) names it in its line: `saved as WebP (.webp; the address says .jpg)`; a `saveWebFile` file, which keeps its
+  address's name, reads `saved as WebP, named .jpg (the address says .jpg)`. The skill `Agent.Web.Downloads` says
   to keep the delivered format unless the owner asked for a format, and to convert in one step in the shell, never by
   fetching again.
 
