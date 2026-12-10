@@ -22,7 +22,7 @@ server.
 | the whole page as a folder | `browserSavePageSnapshot` (`AgentWebPageSnapshotMCPPackage`) | `BrowserRendererContract::FEATURE_PAGE_SNAPSHOT`, route `BrowserRendererContract::SESSION_ACTION_PAGE_SNAPSHOT` |
 | list and save single assets | `browserListAssets`, `browserSaveAssets` (`AgentWebAssetsMCPPackage`) | `BrowserRendererContract::FEATURE_ASSET_LIST`, routes `BrowserRendererContract::SESSION_ACTION_ASSETS`, `BrowserRendererContract::SESSION_ACTION_SAVE_ASSETS` |
 | the logo of a website | `browserFindLogo` (`AgentWebLogoMCPPackage`) | `BrowserRendererContract::FEATURE_LOGO_CANDIDATES`, route `BrowserRendererContract::SESSION_ACTION_LOGO` |
-| pictures with the text beside them (names, prices, captions), saved under a record's name | `browserListPictures` (`AgentWebPicturesMCPPackage`), then `browserSaveAssets` with place ids (`a5#2`) and `names` | `BrowserRendererContract::FEATURE_PICTURE_CONTEXT`, routes `SESSION_ACTION_PICTURES`, `SESSION_ACTION_MARK_PICTURES`; an older renderer is refused with `AgentWebPicturesMCPPackage::RENDERER_TOO_OLD_TEXT` |
+| pictures with the text beside them (names, prices, captions), saved under a record's name | `browserListPictures` (`AgentWebPicturesMCPPackage`), then `browserSaveAssets` with place ids (`a5#2`) and `names` | `BrowserRendererContract::FEATURE_PICTURE_CONTEXT`, routes `BrowserRendererContract::SESSION_ACTION_PICTURES`, `BrowserRendererContract::SESSION_ACTION_MARK_PICTURES`; an older renderer is refused with `AgentWebPicturesMCPPackage::RENDERER_TOO_OLD_TEXT` |
 | a file behind a button | `browserClick` with `download: true` | `BrowserRendererContract::FEATURE_CLICK_DOWNLOADS` |
 
 - Assets: ids match `BrowserRendererContract::ASSET_ID_PATTERN` (`a3`), kinds `BrowserRendererContract::ASSET_KINDS`,
@@ -113,23 +113,58 @@ server.
 
 ## Pictures with their text
 
-- `browserListPictures` reads `BrowserSessionAnswer::$pagePictures` (`BrowserPagePictures`: entries `BrowserPageAsset`
-  with `context` `BrowserPageAssetContext`, `via`, `isWeak`, `layerIds`, `uses`; `noPictureCards`; the counts of what
-  was not read). `match` runs in PHP (`BrowserPageAssetsFilter`, also over the context fields); the renderer never gets
-  a pattern. Defaults live as constants on `AgentWebPicturesMCPPackage` (`DEFAULT_KINDS`, `DEFAULT_MIN_SIZE` 48,
-  `DEFAULT_LIMIT` 30, `MAX_LIMIT` 60, `PICTURE_NONE`, `URL_MODE_NAME`).
-- `picture` sheet|crop|page is a second call (`markPictures`, `BrowserSessionAnswer::$markedPicture`), skipped for a
-  blind model (`AIConversation::findEffectiveModelHasVision()`); the JPEG is cut into pieces of 1,500 px.
-- `browserSaveAssets` `names` rename the held files by `BrowserCaptureFile::$assetId`
-  (`AgentWebAssetsMCPPackage::applyFileNames()`); a place whose picture the page swapped is saved from the listed file
-  or skipped `MOVED`. `browserScreenshot` `marks` (`AgentWebBrowserMCPPackage::readScreenshotMarks()`).
+- `browserListPictures` checks every argument before the renderer is called (`kinds` from
+  `BrowserRendererContract::PICTURE_KINDS`, `minSize` 0 to `BrowserRendererContract::MAX_PICTURE_MIN_SIZE`, ids by
+  `BrowserRendererContract::PICTURE_ID_PATTERN` (`a5`, a place `a5#2`), `picture` from
+  `AgentWebPicturesMCPPackage::PICTURE_CHOICES`), then refuses a renderer without the feature
+  (`BrowserAgentSessionsService::hasRendererFeature()`, `AgentWebPicturesMCPPackage::RENDERER_TOO_OLD_TEXT`). Request
+  fields `BrowserSessionRequest::$kinds`, `BrowserSessionRequest::$minSize`, `BrowserSessionRequest::$ref`.
+- The answer `BrowserSessionAnswer::$pagePictures` (`BrowserPagePictures`): entries `BrowserPageAsset` with
+  `BrowserPageAsset::$context` (`BrowserPageAssetContext`: section, heading, caption, text, price, was, legend,
+  before, after, hidden, link, mail, phone; a link only when http(s)), `BrowserPageAsset::$via` (card, caption,
+  legend, before, after, order, hidden, alt, file; anything else is dropped), `BrowserPageAsset::$isWeak` (the `?`),
+  `BrowserPageAsset::$layers` / `BrowserPageAsset::$layerIds` (the other layers of a hover swap: `stack with`),
+  `BrowserPageAsset::$uses` (carousel copies: `3×`), `BrowserPageAsset::$isOffScreen` (an off-screen slide),
+  `BrowserPageAsset::$top` (page order), `BrowserPageAsset::$attributeWords` (id, class and title words of the
+  picture and its card: read by `match`, never shown); the cards without a picture as the set
+  `BrowserPageAssetContexts`; the counts of what was not read. The lines of one answer are `BrowserPictureLines` of
+  `BrowserPictureLine` (a picture or a card, `AgentWebPicturesMCPPackage::orderLinesByPlace()`).
+- `match` runs in PHP (`BrowserPageAssetsFilter`, also over the context fields and the attribute words); the renderer
+  never gets a pattern. Defaults live as constants on `AgentWebPicturesMCPPackage` (`DEFAULT_KINDS`, `DEFAULT_MIN_SIZE`
+  48, `DEFAULT_LIMIT` 30, `MAX_LIMIT` 60, `PICTURE_NONE`, `URL_MODE_NAME`).
+- Untrusted text: every line (headings, names, captions, alt, prices, file names, links) sits in ONE
+  `ToolResultUntrustedSegments::wrap()` passage, each field folded to one line (`AgentWebPicturesMCPPackage::oneLine()`).
+  Outside it: the header with the session's page address, the counts, the caller's own filter and what was not read;
+  a page-supplied name there (the covering layer's `tag#id`) is wrapped on its own with
+  `ToolResultUntrustedSegments::wrapSingleLine()`, as the click overlay text does.
+- `picture` (`BrowserRendererContract::PICTURE_MODES`: `BrowserRendererContract::PICTURE_MODE_SHEET` tiles of the
+  files, `BrowserRendererContract::PICTURE_MODE_CROP` each card as painted, `BrowserRendererContract::PICTURE_MODE_PAGE`
+  the page area) is a second call (`markPictures`, request fields `BrowserSessionRequest::$picture` and `BrowserSessionRequest::$ids`, at most
+  `BrowserRendererContract::MAX_MARKED_PICTURES`; answer `BrowserSessionAnswer::$markedPicture`, `BrowserMarkedPicture`).
+  It is skipped for a blind model (`AIConversation::findEffectiveModelHasVision()`); only JPEG or PNG reach the model,
+  cut into pieces of 1,500 px (`AgentWebPicturesMCPPackage::slicePicture()`). Without a list of the tab's page the
+  renderer answers `BrowserRendererContract::REASON_NOT_LISTED`.
+- `browserSaveAssets` takes place ids; `names` rename the held files by `BrowserCaptureFile::$assetId`
+  (`AgentWebAssetsMCPPackage::applyFileNames()`). The renderer resolves a place only from its own list of the page (a
+  caller sends ids, never addresses): when the place still shows the listed file it is saved as the element shows it;
+  when the page swapped it, the listed file is taken from the buffer or fetched with the guarded fetch, else skipped
+  `BrowserRendererContract::SKIP_REASON_MOVED`.
+- `browserScreenshot` `marks` (`AgentWebBrowserMCPPackage::readScreenshotMarks()`, request field
+  `BrowserSessionRequest::$marks`): picture ids or refs, not with `target: element`; the answer names
+  `BrowserSessionAnswer::$markedIds` and `BrowserSessionAnswer::$unmarkedIds`.
+- Outcome `web.picturesListed` (`BrowserDownloadOutcomesService::ACTION_PICTURES_LISTED`,
+  `BrowserDownloadOutcomesService::buildOutcomeOfPictureList()`).
 
 ### Drift check of evaluation cases
 
 `checkEvalPicturePageDrift` (`Presentation\Mcp\Client\Browser\Evals\BrowserEvalHarnessMCPPackage`, bound to no skill,
-harness calls only) answers ddd-agents' `drift` block of a case over a live page: number of picture places and
-`buildContentHash()` (sorted distinct file names) against the gold's `pictureCount` and `contentHash`. The harness
-reaches it through `Services\Browser\Agents\Evals\BrowserEvalHarnessPackagesProviderService`.
+so no agent and no operator is offered it) answers ddd-agents' `drift` block of a case over a live page: number of
+picture places and `BrowserEvalHarnessMCPPackage::buildContentHash()` (sorted distinct file names) against the gold's
+`pictureCount` and `contentHash`. A call without `AgentToolCallProvenance::$isEvalHarnessCall` is refused
+(`BrowserEvalHarnessMCPPackage::HARNESS_ONLY_TEXT`). The harness reaches it through
+`Services\Browser\Agents\Evals\BrowserEvalHarnessPackagesProviderService` (ddd-agents' `AgentEvalHarnessPackagesProvider`);
+that namespace is gated by `AgentBrowserModule::EVAL_HARNESS_PACKAGES_PROVIDER_CLASS`, so beside an older ddd-agents
+it is neither a service nor loaded, and the drift check simply is not offered to the harness.
 
 ## Click downloads
 

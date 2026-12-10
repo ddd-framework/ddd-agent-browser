@@ -334,7 +334,8 @@ class AgentWebPicturesMCPPackage extends AgentWebSavesMCPPackage
             $texts[] = 'page grew ' . (int)$browserPagePictures->pageGrewFromHeight . '→' . $browserPagePictures->pageGrewToHeight . ' px while loading (endless list: more may follow)';
         }
         if ($browserPagePictures->coveredBy !== null) {
-            $texts[] = 'covered by ' . $browserPagePictures->coveredBy;
+            // the covering element's tag and DOM id are the page's: one untrusted line
+            $texts[] = 'covered by ' . ToolResultUntrustedSegments::wrapSingleLine(BrowserAgentAnswersService::UNTRUSTED_SOURCE, $browserPagePictures->coveredBy);
         }
         return $texts;
     }
