@@ -24,7 +24,7 @@ class BrowserDownloadsSkillTextTest extends TestCase
             'sure only when the list shows the same name as visible text or alt of that picture',
             'says the name comes from hover text or from a file name',
             'A sheet shows what a picture is, never whose name it carries',
-            'when it ends in `alt confirms`, the alt names the same person: the pairing counts as sure',
+            'carries `alt confirms`, the alt names the same person: the pairing counts as sure',
             'that the name is confirmed by the alt text',
             'saved as WebP (.webp; the address says .jpg)',
             'Keep the delivered format unless the owner explicitly asked for a format',

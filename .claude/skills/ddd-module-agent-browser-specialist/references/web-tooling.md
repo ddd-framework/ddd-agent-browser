@@ -148,6 +148,14 @@ server.
   Anna`: no marker); a name of more than `AgentWebPicturesMCPPackage::MAX_NAME_TOKENS` words is no name; a file name
   drops its extension and every word with a digit (`Jane-Doe-1.jpg` → jane doe). The renderer sets `via file` only
   for a picture with an empty alt, so the file-name marker shows only when a renderer passes both.
+  Known misses (no marker, the line stays unsure; accepted, the rule errs to unsure): a title or middle word only in
+  the name (`Dr. Jane Doe`, `Jane M. Doe` or `Jane Doe-Smith` against an alt `Jane Doe`); a full middle name only in
+  the alt (`Jane Maria Doe`); an alt with a one-letter joining word as a word of a name (`Maria y Garcia`,
+  `Sean O'Brien` and `Jane E. Doe` split into `o`, `e`); `Jürgen` against `Jurgen` matches only because `ue` and `ü`
+  both read as `u`, so `Michael`/`Michal` and `Joe`/`Jo` meet too (the same picture naming two such people is not
+  expected). A common word as the name (`Team` against `Team | Portrait`) is confirmed: alt and hover text agree,
+  no other person is named. The marker is fixed text after `via`; an alt or hover text that spells it out sits
+  inside its own field of the untrusted segment and gains its author nothing a matching alt would not.
   `AgentWebPicturesMCPPackage::LIST_GUIDANCE` keeps both unsure unless the list shows the same name as
   visible text or alt, says a line marked `alt confirms` is sure and its answer says the name is confirmed by the alt
   text (in the conversation's language), says an unchecked `?` line stays unsure and that a sheet or crop confirms no

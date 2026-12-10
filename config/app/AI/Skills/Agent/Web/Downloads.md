@@ -43,7 +43,7 @@ comes from; `?` = the pairing may be wrong: check those ids with `picture: "shee
 and say in the answer which ones stayed unsure; a `?` line you did not check stays unsure. `hidden:` is hover text,
 `file name:` a name taken only from the file's name: such a pairing is sure only when the list shows the same name as
 visible text or alt of that picture; otherwise it stays unsure, and every answer about it (the last one too) says the
-name comes from hover text or from a file name. Such a line also shows the picture's `alt:`; when it ends in
+name comes from hover text or from a file name. Such a line also shows the picture's `alt:`; when its tail carries
 `alt confirms`, the alt names the same person: the pairing counts as sure, and the answer says (in the conversation's
 language) that the name is confirmed by the alt text. A sheet shows what a picture is, never whose name it carries,
 and a crop only the text painted in the card: neither confirms a hover or file name. `no picture` lines are records
