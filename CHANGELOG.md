@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.0
 
 **BREAKING: major release 1.0.0.** The env variables the package reads have new names; old names are not read beside
 them (no alias, no fallback). The renames ship in `renames.json` (kind `envVar`); `vendor/bin/ddd-renames` finds and
