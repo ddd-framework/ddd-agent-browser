@@ -137,9 +137,12 @@ server.
   file name names the same person as the alt, the tail carries `alt confirms`
   (`AgentWebPicturesMCPPackage::ALT_CONFIRMS_MARKER`) right after `via`, so it is never cut with the text.
   `AgentWebPicturesMCPPackage::isNameConfirmedByAlt()` decides: both sides folded
-  (`AgentWebPicturesMCPPackage::foldForNameMatch()`: case, diacritics, `ß` → ss; `AgentWebPicturesMCPPackage::readNameTokens()`:
-  words split at every non-letter, `ae`/`oe`/`ue` read as `a`/`o`/`u`), every word of the name in order within one part
-  of the alt (parts split at `|`, `,`, `;`, `/`, `·`, `:`, brackets and a dash between spaces). Conservative: an alt
+  (`AgentWebPicturesMCPPackage::foldForNameMatch()`: case, the accents of Latin, Greek and Cyrillic letters only
+  (U+0300–U+036F; the marks of other scripts tell names apart, `が` is not `か`; without intl no accent is dropped),
+  `ß` → ss; `AgentWebPicturesMCPPackage::readNameTokens()`: words split at every non-letter, `ae`/`oe`/`ue` read as
+  `a`/`o`/`u`), the words of the name one after the other within one part of the alt, whole words only, with at most
+  a one-letter word (an initial) between two of them (`Jane M. Doe` confirms `Jane Doe`; `Jane Smith meets John Doe`
+  or `Jane Maria Doe` does not); parts split at `|`, `,`, `;`, `/`, `·`, `:`, brackets and a dash between spaces. Conservative: an alt
   with a joining word (`AgentWebPicturesMCPPackage::NAME_CONNECTOR_WORDS`, `&`, `+`) confirms nothing; a one-word name
   must be the whole first part, not followed by a comma (`Anna` against `Anna and Ben`, `Anna, Ben` or `Portrait of
   Anna`: no marker); a name of more than `AgentWebPicturesMCPPackage::MAX_NAME_TOKENS` words is no name; a file name

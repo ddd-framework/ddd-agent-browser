@@ -6,8 +6,9 @@
   lines `via` alt, file or none did), so the rule "sure only when the list shows the same name as visible text or alt"
   can be met; same one-line folding and 80-character cap. When the hover text or the file name names the same person
   as the alt, the line carries `alt confirms` after `via` (`AgentWebPicturesMCPPackage::ALT_CONFIRMS_MARKER`,
-  `isNameConfirmedByAlt()`): case, diacritics and separators ignored, every word of the name in order within one part
-  of the alt; conservative (an alt with `and`, `&`, `with` … confirms nothing, a one-word name must be the whole first
+  `isNameConfirmedByAlt()`): case, diacritics (Latin, Greek and Cyrillic accents only) and separators ignored, the
+  words of the name one after the other within one part of the alt (only an initial may stand between them, so
+  `Jane Smith meets John Doe` confirms no `Jane Doe`); conservative (an alt with `and`, `&`, `with` … confirms nothing, a one-word name must be the whole first
   part). `LIST_GUIDANCE` and the skill `Agent.Web.Downloads`: such a pairing counts as sure and the answer says the
   name is confirmed by the alt text, in the conversation's language; a sheet still confirms no name.
 

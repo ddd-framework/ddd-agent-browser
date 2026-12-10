@@ -658,17 +658,35 @@ class AgentWebPicturesMCPPackage extends AgentWebSavesMCPPackage
             return $segmentTokenLists !== [] && $segmentTokenLists[0] === $nameTokens && $separatorsAfterSegments[0] !== ',';
         }
         foreach ($segmentTokenLists as $segmentTokens) {
-            $nameTokenIndex = 0;
-            foreach ($segmentTokens as $segmentToken) {
-                if ($segmentToken === $nameTokens[$nameTokenIndex]) {
-                    $nameTokenIndex++;
-                    if ($nameTokenIndex === count($nameTokens)) {
-                        return true;
-                    }
+            for ($startIndex = 0; $startIndex < count($segmentTokens); $startIndex++) {
+                if (static::isNameTokenRunAt($nameTokens, $segmentTokens, $startIndex)) {
+                    return true;
                 }
             }
         }
         return false;
+    }
+
+    /**
+     * Whether the name's words stand one after the other in the part from `$startIndex` on; between two of them only a
+     * one-letter word (an initial: `Jane M. Doe`) may stand, so `Jane Smith meets John Doe` names no `Jane Doe`.
+     *
+     * @param string[] $nameTokens
+     * @param string[] $segmentTokens
+     */
+    protected static function isNameTokenRunAt(array $nameTokens, array $segmentTokens, int $startIndex): bool
+    {
+        $segmentIndex = $startIndex;
+        foreach ($nameTokens as $nameTokenIndex => $nameToken) {
+            if ($nameTokenIndex > 0 && ($segmentTokens[$segmentIndex] ?? null) !== $nameToken && mb_strlen($segmentTokens[$segmentIndex] ?? '') === 1) {
+                $segmentIndex++;
+            }
+            if (($segmentTokens[$segmentIndex] ?? null) !== $nameToken) {
+                return false;
+            }
+            $segmentIndex++;
+        }
+        return true;
     }
 
     /**
@@ -684,18 +702,18 @@ class AgentWebPicturesMCPPackage extends AgentWebSavesMCPPackage
         return preg_split('/[^\p{L}\p{N}]+/u', $foldedText, -1, PREG_SPLIT_NO_EMPTY) ?: [];
     }
 
-    /** Lower case without diacritics (`É` → `e`, `ß` → `ss`), whitespace folded into one space */
+    /** Lower case without the accents of Latin, Greek and Cyrillic letters (`É` → `e`, `ß` → `ss`), whitespace folded into one space */
     public static function foldForNameMatch(string $text): string
     {
         $text = mb_strtolower(static::oneLine($text, 400));
         $text = strtr($text, ['ß' => 'ss', 'æ' => 'ae', 'œ' => 'oe', 'ø' => 'o', 'đ' => 'd', 'ł' => 'l', 'ı' => 'i']);
+        // only the accents of the Latin, Greek and Cyrillic letters (U+0300–U+036F): the marks of other scripts tell
+        // names apart (`が` is not `か`); without intl the text keeps its accents (a miss, never a false match)
         if (class_exists(\Normalizer::class)) {
             $decomposedText = \Normalizer::normalize($text, \Normalizer::FORM_D);
             if (is_string($decomposedText)) {
-                $text = (string)preg_replace('/\p{Mn}+/u', '', $decomposedText);
+                $text = (string)\Normalizer::normalize((string)preg_replace('/[\x{0300}-\x{036F}]+/u', '', $decomposedText), \Normalizer::FORM_C);
             }
-        } else {
-            $text = (string)(iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $text) ?: $text);
         }
         return $text;
     }

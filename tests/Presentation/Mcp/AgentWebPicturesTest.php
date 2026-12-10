@@ -265,6 +265,23 @@ class AgentWebPicturesTest extends TestCase
         self::assertSame('- a2 · alt: Portrait · file name: Jane-Doe-1.jpg · via file ?', AgentWebPicturesMCPPackage::buildPictureLine($browserPageAsset));
     }
 
+    public function testAnAltNamingOtherPeopleAroundTheNameWordsConfirmsNoName(): void
+    {
+        foreach (["Jane's colleague John Doe", 'Jane Smith meets John Doe', 'Photo by Jane Smith of John Doe', 'Jane Maria Doe'] as $alt) {
+            self::assertFalse(AgentWebPicturesMCPPackage::isNameConfirmedByAlt('Jane Doe', $alt), $alt);
+        }
+        self::assertTrue(AgentWebPicturesMCPPackage::isNameConfirmedByAlt('Jane Doe', 'Dr. Jane M. Doe | Portrait'), 'an initial between the name words and a title before them are kept');
+        self::assertFalse(AgentWebPicturesMCPPackage::isNameConfirmedByAlt('Ann Lee', 'Anna Leeds | Portrait'), 'whole words, never parts of words');
+    }
+
+    public function testTheMarksOfOtherScriptsThanLatinGreekAndCyrillicTellNamesApart(): void
+    {
+        self::assertFalse(AgentWebPicturesMCPPackage::isNameConfirmedByAlt('ながた たろう', 'なかた たろう'), 'the voicing mark makes another name');
+        self::assertTrue(AgentWebPicturesMCPPackage::isNameConfirmedByAlt('ながた たろう', 'ながた たろう | 写真'));
+        self::assertTrue(AgentWebPicturesMCPPackage::isNameConfirmedByAlt('Иван Петров', 'ИВАН ПЕТРОВ | Фото'));
+        self::assertTrue(AgentWebPicturesMCPPackage::isNameConfirmedByAlt('Zoë Saldaña-Núñez', 'ZOË SALDAÑA-NÚÑEZ | Portrait'), 'the real form: diacritics on both sides, `Name | Portrait`');
+    }
+
     protected function buildHoverNamedPicture(string $hiddenText, string $alt): BrowserPageAsset
     {
         $browserPageAssetContext = new BrowserPageAssetContext();
