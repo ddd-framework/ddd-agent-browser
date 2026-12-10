@@ -73,6 +73,19 @@ class BrowserDownloadAnswersService extends Service
     /** @var string Guidance beside the result while files of the job wait for the malware scan */
     public const string SCAN_PENDING_GUIDANCE = 'Files still in the malware scan stay locked: tell the operator; getWebDownload with the download shows their current state.';
 
+    /** @var array<string, string> Picture extensions of an address and the type they suggest */
+    public const array PICTURE_TYPES_BY_EXTENSION = [
+        'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'jpe' => 'image/jpeg', 'png' => 'image/png', 'webp' => 'image/webp',
+        'gif' => 'image/gif', 'avif' => 'image/avif', 'svg' => 'image/svg+xml', 'bmp' => 'image/bmp', 'tif' => 'image/tiff',
+        'tiff' => 'image/tiff',
+    ];
+
+    /** @var array<string, string> Picture types as an answer names them */
+    public const array PICTURE_TYPE_NAMES = [
+        'image/jpeg' => 'JPEG', 'image/png' => 'PNG', 'image/webp' => 'WebP', 'image/gif' => 'GIF', 'image/avif' => 'AVIF',
+        'image/svg+xml' => 'SVG', 'image/bmp' => 'BMP', 'image/tiff' => 'TIFF',
+    ];
+
     /** @var string The heading of a file job's saved files */
     public const string SAVED_FILES_HEADING = 'Saved files (third-party content):';
 
@@ -723,12 +736,37 @@ class BrowserDownloadAnswersService extends Service
         };
         $isStoredPicture = $browserDownloadFile->isPicture() && $browserDownloadFile->width !== null && $browserDownloadFile->height !== null
             && in_array($browserDownloadFile->state, [...BrowserDownloadFile::STORED_STATES, BrowserDownloadFile::STATE_DUPLICATE], true);
+        $storedFormatText = static::buildStoredFormatText($browserDownloadFile);
         return '- ' . ($browserDownloadFile->name ?? $browserDownloadFile->role ?? 'file') . ': ' . $stateText
             . ($isStoredPicture ? ' · ' . $browserDownloadFile->width . '×' . $browserDownloadFile->height . ' px' : '')
             . ($browserDownloadFile->contentType !== null ? ' · ' . $browserDownloadFile->contentType : '')
+            . ($storedFormatText !== null ? ' · ' . $storedFormatText : '')
             . ($browserDownloadFile->sizeBytes !== null ? ' · ' . BrowserDownloadReportsService::formatBytes((int)$browserDownloadFile->sizeBytes) : '')
             . ($browserDownloadFile->reason !== null ? ' · ' . $browserDownloadFile->reason : '')
             . ($browserDownloadFile->sourceUrl !== null ? ' · from ' . $browserDownloadFile->sourceUrl : '');
+    }
+
+    /**
+     * `saved as WebP (.webp; the address says .jpg)` when the stored picture's type (from its bytes) differs from what
+     * the extension of its address suggests (a CDN choosing the format by the request); null when they agree, the
+     * address names no picture type or the file is no stored picture. The file keeps the delivered format.
+     */
+    public static function buildStoredFormatText(BrowserDownloadFile $browserDownloadFile): ?string
+    {
+        $storedType = strtolower(trim(explode(';', (string)$browserDownloadFile->contentType)[0]));
+        if (!isset(static::PICTURE_TYPE_NAMES[$storedType]) || $browserDownloadFile->sourceUrl === null) {
+            return null;
+        }
+        if (!in_array($browserDownloadFile->state, [...BrowserDownloadFile::STORED_STATES, BrowserDownloadFile::STATE_DUPLICATE], true)) {
+            return null;
+        }
+        $addressExtension = strtolower(pathinfo(rawurldecode((string)parse_url($browserDownloadFile->sourceUrl, PHP_URL_PATH)), PATHINFO_EXTENSION));
+        $addressType = static::PICTURE_TYPES_BY_EXTENSION[$addressExtension] ?? null;
+        if ($addressType === null || $addressType === $storedType) {
+            return null;
+        }
+        $storedExtension = strtolower(pathinfo((string)($browserDownloadFile->drivePath ?? $browserDownloadFile->name), PATHINFO_EXTENSION));
+        return 'saved as ' . static::PICTURE_TYPE_NAMES[$storedType] . ($storedExtension !== '' ? ' (.' . $storedExtension . '; the address says .' . $addressExtension . ')' : ' (the address says .' . $addressExtension . ')');
     }
 
     /** @return string[] */

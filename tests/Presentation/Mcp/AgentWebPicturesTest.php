@@ -217,6 +217,28 @@ class AgentWebPicturesTest extends TestCase
         self::assertSame('- a2 · file name: Jane-Doe-1.jpg · via file ? · https://www.example.com/up/Jane-Doe-1.jpg', $fileNameLine, 'with addresses the address stays in the tail');
     }
 
+    public function testASavedPictureInAnotherFormatThanItsAddressNamesTheStoredFormat(): void
+    {
+        $this->script(BrowserRendererContract::SESSION_ACTION_SAVE_ASSETS, (object)[
+            'reason' => 'OK', 'captureId' => 'c6',
+            'files' => [
+                (object)['fileId' => 'f1', 'assetId' => 'a1', 'form' => 'source', 'name' => 'a1-jane-doe.webp', 'mimeType' => 'image/webp', 'sourceUrl' => 'https://cdn.example.com/up/jane-doe.jpg?fit=960', 'held' => true],
+                (object)['fileId' => 'f2', 'assetId' => 'a3', 'form' => 'source', 'name' => 'a3-lock.jpg', 'mimeType' => 'image/jpeg', 'sourceUrl' => 'https://www.example.com/up/lock.jpg', 'held' => true],
+            ],
+        ]);
+        $this->script(BrowserRendererContract::SESSION_ACTION_FILES, (object)['reason' => 'OK', 'files' => [
+            (object)['fileId' => 'f1', 'size' => 20, 'content' => base64_encode("RIFF\x0C\x00\x00\x00WEBPVP8 jane")],
+            (object)['fileId' => 'f2', 'size' => 9, 'content' => base64_encode("\xFF\xD8\xFFlock-1")],
+        ]]);
+        $requestDto = new PageAssetsSaveRequestDto();
+        $requestDto->ids = ['a1', 'a3'];
+        $requestDto->names = ['jane-doe', 'ring-lock'];
+        $responseDto = $this->saveAssets($requestDto);
+
+        self::assertMatchesRegularExpression('~- jane-doe\.webp: .* · image/webp · saved as WebP \(\.webp; the address says \.jpg\)~', $responseDto->text, 'the stored format and extension named beside the address\'s');
+        self::assertDoesNotMatchRegularExpression('~ring-lock\.jpg: [^\n]*saved as~', $responseDto->text, 'no note when the format matches the address');
+    }
+
     public function testLinesAreSetsInPageOrderAndTwoCardsWithTheSameTextStayTwo(): void
     {
         $browserPageAssets = new BrowserPageAssets();

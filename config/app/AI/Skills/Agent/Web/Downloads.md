@@ -48,6 +48,11 @@ crop only the text painted in the card: neither confirms a hover or file name. `
 without a photo. The header names what was not read (closed tabs: open them and list again). Save with
 `browserSaveAssets`, `ids` and `names` (the record's name, e.g. `jane-doe`).
 
+**The format as delivered.** A save stores what the server sent and names the file by its bytes: a picture whose
+address ends `.jpg` may come as WebP (the answer says `saved as WebP (.webp; the address says .jpg)`). Keep the
+delivered format unless the owner explicitly asked for a format. When a conversion is needed, convert the saved files
+in one step in the shell, never by fetching them again.
+
 **Many items, one thing each** (40 companies from a list: website, short description, logo<!-- ifToolOffered: describeStorage -->;
 call `describeStorage` once first to know where the files land and how long they stay<!-- endif -->). Run it in your
 own turn, item after item: never hand browser work to sub-agents (they may not open a site without the owner's yes);
