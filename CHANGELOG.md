@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.12.0
 
 PHP only (the renderer is unchanged).
 
@@ -24,6 +24,8 @@ PHP only (the renderer is unchanged).
   - The guidance beside the list is shorter: save by id, never by a shown path; not buffered → `saveWebFile`.
   - Skill `Agent.Web.Downloads`: always narrow the list; for a logo `kinds: [image, svg, icon]` with `match: "logo"`,
     then `"logo|<name>"`; `regions` only to narrow a long answer (icons have no region).
+- An address with a backslash or a control character is shown whole in `urls: relative` (PHP and a browser could
+  read its host differently).
 
 ## 0.11.0
 

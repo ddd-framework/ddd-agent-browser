@@ -30,14 +30,31 @@ server.
   answer `BrowserSessionAnswer::$pageAssets` (`BrowserPageAssets`). A saved file: `BrowserCaptureFile::$assetId`,
   `BrowserCaptureFile::$form`; a refused one `BrowserCaptureSkippedFile::$assetId`, `BrowserCaptureSkippedFile::$message`, `BrowserCaptureSkippedFile::$size`.
 - The asset list answer is kept small (it is re-sent with every later model call): the renderer filters by kind
-  only; `match` (case-insensitive regex, plain text when it does not compile, refused when it holds `|` or `\`) and
-  `regions` (`BrowserRendererContract::ASSET_REGIONS`) are `BrowserPageAssetsFilter`, applied in PHP over every
-  renderer page (`AgentWebAssetsMCPPackage::MAX_FILTER_SCAN_PAGES` pages of `BrowserRendererContract::MAX_ASSET_PAGE_SIZE`,
-  `AgentWebAssetsMCPPackage::FILTER_SCAN_SECONDS`), default `AgentWebAssetsMCPPackage::DEFAULT_FILTERED_LIMIT` lines.
-  `urls` (`AgentWebAssetsMCPPackage::URL_MODES`): `relative` shows the page's own origin as a path and cuts long
-  queries and paths (`AgentWebAssetsMCPPackage::buildShownAddress()`), a data URI only as its type; an asset that is
-  not buffered keeps its whole address (it is saved by address). All lines sit in ONE untrusted passage, addresses
-  included. The renderer's payload has no element id, class or title: `match` cannot read them.
+  only; `match` (case-insensitive regex over the decoded address path with its file name, also of `largestUrl`, the alt
+  text and the region; host and query are not read; a pattern that does not compile is matched as plain text, and
+  refused with the compiler's message only when it also holds `|` or `\`; at most
+  `BrowserPageAssetsFilter::MAX_PATTERN_LENGTH` characters) and `regions` (`BrowserRendererContract::ASSET_REGIONS`)
+  are `BrowserPageAssetsFilter`, applied in PHP over every renderer page (`AgentWebAssetsMCPPackage::MAX_FILTER_SCAN_PAGES`
+  pages of `BrowserRendererContract::MAX_ASSET_PAGE_SIZE`, no further page after
+  `AgentWebAssetsMCPPackage::FILTER_SCAN_SECONDS`), paged over the matches with the same `cursor`; default
+  `AgentWebAssetsMCPPackage::DEFAULT_FILTERED_LIMIT` lines with a filter, else `AgentWebAssetsMCPPackage::DEFAULT_LIMIT`.
+  The pattern is compiled with its own delimiter escaped (no modifier or delimiter of the caller's reaches PHP); a
+  pattern that exhausts the backtracking limit on an asset ends the call in a `BadRequestException` ("use a simpler
+  pattern"). The header names the filter (`BrowserPageAssets::$filterNote`, e.g. `match "logo" in header`; "read the
+  first n of m assets: narrow `kinds`" when the scan stopped early) and keeps the page's totals per kind.
+- `urls` (`AgentWebAssetsMCPPackage::URL_MODES`): `AgentWebAssetsMCPPackage::URL_MODE_RELATIVE` (default) shows an
+  address on the page's own origin (`AgentWebAssetsMCPPackage::findOriginOfUrl()`: scheme, host, port) as its path, a
+  foreign one with its origin, and cuts queries over `AgentWebAssetsMCPPackage::MAX_SHOWN_QUERY_CHARACTERS` and paths
+  over `AgentWebAssetsMCPPackage::MAX_SHOWN_PATH_CHARACTERS` (the file name stays;
+  `AgentWebAssetsMCPPackage::buildShownAddress()`); `AgentWebAssetsMCPPackage::URL_MODE_FULL` unchanged;
+  `AgentWebAssetsMCPPackage::URL_MODE_NONE` ids only. A data URI shows only its type, never its payload. An asset that
+  is not buffered keeps its whole address in every mode (it is saved by address with `saveWebFile`). The relative
+  form relies on the renderer's WHATWG-normalised addresses (`new URL().href`). A line: id, kind, region, natural size
+  (else the shown one), short type (`AgentWebAssetsMCPPackage::buildShortType()` over
+  `AgentWebAssetsMCPPackage::SHORT_TYPES`, none for an inline SVG), alt text on one line (at most
+  `AgentWebAssetsMCPPackage::MAX_ALT_CHARACTERS`), `not buffered`, address; no bytes, no ref. All lines sit in ONE
+  untrusted passage, addresses included; the header names the session's page address outside it, as the other
+  session tools do. The renderer's payload has no element id, class or title: `match` cannot read them.
 - Snapshot: `BrowserSessionRequest::$maxBytes` asks for less than the capture store; the answer carries
   `BrowserCapture::$capBytes`, per file `BrowserCaptureFile::$path`, `BrowserCaptureFile::$status`, the roles
   `BrowserCaptureFile::ROLE_DOM` (`index.html`) and `BrowserCaptureFile::ROLE_MANIFEST`; left out

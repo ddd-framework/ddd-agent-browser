@@ -400,7 +400,9 @@ class AgentWebAssetsMCPPackage extends AgentWebSavesMCPPackage
         if (str_starts_with(strtolower($url), 'data:')) {
             return 'data:' . BrowserPageAssetsFilter::findPathOfUrl($url) . ' (inline)';
         }
-        if ($urlMode === static::URL_MODE_FULL) {
+        // an address PHP and a browser read differently (a backslash or a control character in it) is shown whole:
+        // shortening it could hide a foreign host behind the page's own
+        if ($urlMode === static::URL_MODE_FULL || strpbrk($url, "\\\t\r\n") !== false) {
             return $url;
         }
         $origin = static::findOriginOfUrl($url);

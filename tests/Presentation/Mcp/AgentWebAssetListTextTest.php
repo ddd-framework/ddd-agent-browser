@@ -159,4 +159,10 @@ class AgentWebAssetListTextTest extends TestCase
         $browserPageAsset->isBuffered = true;
         return $browserPageAsset;
     }
+
+    public function testAnAddressWithABackslashIsShownWhole(): void
+    {
+        $url = 'https://evil.example\\@shop.example/a.png';
+        $this->assertSame($url, AgentWebAssetsMCPPackage::buildShownAddress($url, AgentWebAssetsMCPPackage::URL_MODE_RELATIVE, 'https://shop.example'));
+    }
 }
