@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.1
 
 - `browserListPictures`: a name only from hover text or only from a file name counts as sure only when the list shows
   the same name as visible text or alt of that picture; otherwise it stays unsure and every answer about it says where
