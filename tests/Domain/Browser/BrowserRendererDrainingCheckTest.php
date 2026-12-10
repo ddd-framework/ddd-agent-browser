@@ -131,22 +131,22 @@ class BrowserRendererDrainingCheckTest extends TestCase
     public function testAContractMismatchNamesTheAnsweredVersionAndTheRange(): void
     {
         $browserRendererHealth = $this->podHealth(null, null);
-        $browserRendererHealth->contractVersion = '1.0.0';
+        $browserRendererHealth->contractVersion = static::contractVersionOfTheNextMajor();
         $wiredService = $this->wiredServiceAnswering([$browserRendererHealth]);
 
         $deploymentCheck = $wiredService->checkRendererDeployments()->first();
 
         self::assertTrue($deploymentCheck->hasContractMismatch());
-        self::assertSame(['contract 1.0.0 of the answering pod does not serve this package (package ' . BrowserRendererContract::CONTRACT_VERSION . ' needs ' . BrowserRendererContract::MINIMUM_CONTRACT_VERSION . ' or newer within the major)'], $deploymentCheck->problems);
+        self::assertSame(['contract ' . static::contractVersionOfTheNextMajor() . ' of the answering pod does not serve this package (package ' . BrowserRendererContract::CONTRACT_VERSION . ' needs ' . BrowserRendererContract::MINIMUM_CONTRACT_VERSION . ' or newer within the major)'], $deploymentCheck->problems);
         $failureLines = (new BrowserCheckRenderer())->buildFailureLines([$deploymentCheck]);
-        self::assertContains('The renderer of stateless+sessions does not fit this package: it answers contract 1.0.0, this package (' . BrowserRendererContract::CONTRACT_VERSION . ') needs ' . BrowserRendererContract::MINIMUM_CONTRACT_VERSION . ' or newer within the major.', $failureLines);
+        self::assertContains('The renderer of stateless+sessions does not fit this package: it answers contract ' . static::contractVersionOfTheNextMajor() . ', this package (' . BrowserRendererContract::CONTRACT_VERSION . ') needs ' . BrowserRendererContract::MINIMUM_CONTRACT_VERSION . ' or newer within the major.', $failureLines);
     }
 
     public function testADrainingAnsweringPodIsAskedAgainAndAServingPodsAnswerCounts(): void
     {
         $drainingHealth = $this->podHealth(1, 0);
         $drainingHealth->isDraining = true;
-        $drainingHealth->contractVersion = '1.0.0';
+        $drainingHealth->contractVersion = static::contractVersionOfTheNextMajor();
         $drainingHealth->podIncarnation = '1111111111111111';
         $servingHealth = $this->podHealth(1, 1);
         $wiredService = $this->wiredServiceAnswering([$drainingHealth, $servingHealth]);
@@ -176,7 +176,7 @@ class BrowserRendererDrainingCheckTest extends TestCase
         self::assertStringContainsString('only draining pods answered (3 tries)', (string)$deploymentCheck->note);
 
         $wiredService = $this->wiredServiceAnswering(array_map(static function (BrowserRendererHealth $browserRendererHealth): BrowserRendererHealth {
-            $browserRendererHealth->contractVersion = '1.0.0';
+            $browserRendererHealth->contractVersion = static::contractVersionOfTheNextMajor();
             return $browserRendererHealth;
         }, $drainingAnswers));
         $deploymentCheck = $wiredService->checkRendererDeployments()->first();
@@ -207,6 +207,12 @@ class BrowserRendererDrainingCheckTest extends TestCase
         $wiredService->scriptedRendererService->baseUrl = static::BASE_URL;
         $wiredService->scriptedRendererService->healthAnswerQueueByBaseUrl[static::BASE_URL] = $healthAnswers;
         return $wiredService;
+    }
+
+    /** A contract no release of this package serves: the major after its own */
+    protected static function contractVersionOfTheNextMajor(): string
+    {
+        return ((int)explode('.', BrowserRendererContract::CONTRACT_VERSION)[0] + 1) . '.0.0';
     }
 
     protected function podHealth(?int $peersSeen, ?int $peersReachable): BrowserRendererHealth
