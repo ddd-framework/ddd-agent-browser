@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.2
 
 - `browserListPictures`: a line named by hover text (`via hidden`) now shows the picture's alt as well (before, only
   lines `via` alt, file or none did), so the rule "sure only when the list shows the same name as visible text or alt"
