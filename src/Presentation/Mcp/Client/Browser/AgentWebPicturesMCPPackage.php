@@ -95,8 +95,23 @@ class AgentWebPicturesMCPPackage extends AgentWebSavesMCPPackage
     /** @var string `via` of a picture without any text: the only name is its file name */
     public const string VIA_FILE = 'file';
 
+    /** @var string `via` of a picture named only by hover text */
+    public const string VIA_HIDDEN = 'hidden';
+
+    /** @var string[] The `via` values whose line shows the alt text (its own name, or the check of a hover or file name) */
+    public const array VIA_SHOWING_ALT = ['alt', self::VIA_FILE, self::VIA_HIDDEN];
+
+    /** @var string The tail marker of a line whose hover text or file name names the same person as its alt text */
+    public const string ALT_CONFIRMS_MARKER = 'alt confirms';
+
+    /** @var int Words of a hover text or file name at most that are still read as a name (a longer one is a text) */
+    public const int MAX_NAME_TOKENS = 6;
+
+    /** @var string[] Words that join several names: an alt holding one never confirms a name (`Anna and Ben`) */
+    public const array NAME_CONNECTOR_WORDS = ['and', 'und', 'et', 'e', 'y', 'o', 'or', 'oder', 'ou', 'with', 'mit', 'avec', 'con'];
+
     /** @var string The guidance beside a list */
-    public const string LIST_GUIDANCE = 'Lines marked ? may pair picture and text wrongly: check them with picture "sheet" or "crop" and their ids before you rely on them; a ? line you did not check stays unsure. A name only from hover text (hidden:) or only from a file name (file name:) is sure only when this list shows the same name as visible text or alt of that picture; otherwise it stays unsure, and every answer about it (your last one too) says the name comes from hover text or from a file name. A sheet shows what a picture is, never whose name it carries, and a crop shows only the text painted in the card: neither confirms a hover or file name. Save with browserSaveAssets and these ids (a5#2 included); `names` gives each file the record\'s name.';
+    public const string LIST_GUIDANCE = 'Lines marked ? may pair picture and text wrongly: check them with picture "sheet" or "crop" and their ids before you rely on them; a ? line you did not check stays unsure. A name only from hover text (hidden:) or only from a file name (file name:) is sure only when this list shows the same name as visible text or alt of that picture; otherwise it stays unsure, and every answer about it (your last one too) says the name comes from hover text or from a file name. A line marked `alt confirms` has the same name in its alt text: that pairing is sure, and the answer says (in the conversation\'s language) the name is confirmed by the alt text. A sheet shows what a picture is, never whose name it carries, and a crop shows only the text painted in the card: neither confirms a hover or file name. Save with browserSaveAssets and these ids (a5#2 included); `names` gives each file the record\'s name.';
 
     public static function isAvailable(): bool
     {
@@ -345,7 +360,9 @@ class AgentWebPicturesMCPPackage extends AgentWebSavesMCPPackage
 
     /**
      * `- a4 · 960×1200 · Jane Doe · caption: Senior Lead · 39,90 € · was 49,90 € · hidden: Designer · via caption ? · jane.jpg`;
-     * a picture without any text (`via file`) carries its file name as the field `file name:` instead of the tail.
+     * a picture without any text (`via file`) carries its file name as the field `file name:` instead of the tail. A line
+     * named by hover text or file name shows its alt too, and {@see ALT_CONFIRMS_MARKER} after `via` when the alt names
+     * the same person ({@see isNameConfirmedByAlt()}).
      */
     public static function buildPictureLine(BrowserPageAsset $browserPageAsset, string $urlMode = self::URL_MODE_NAME, ?string $pageOrigin = null, bool $withDetails = false): string
     {
@@ -366,7 +383,7 @@ class AgentWebPicturesMCPPackage extends AgentWebSavesMCPPackage
         }
         $textParts = static::buildContextParts($browserPageAsset->context ?? new BrowserPageAssetContext(), $withDetails);
         $altText = $browserPageAsset->alt !== null ? static::oneLine($browserPageAsset->alt, 80) : '';
-        if ($altText !== '' && in_array($browserPageAsset->via, ['alt', 'file', null], true)) {
+        if ($altText !== '' && ($browserPageAsset->via === null || in_array($browserPageAsset->via, static::VIA_SHOWING_ALT, true))) {
             $textParts[] = 'alt: ' . $altText;
         }
         // without any text the file name is the only name: a labelled field like `hidden:`, not just the address; an
@@ -380,6 +397,14 @@ class AgentWebPicturesMCPPackage extends AgentWebSavesMCPPackage
             $textParts[] = 'stack with ' . implode(', ', $browserPageAsset->layerIds);
         }
         $tail = ['via ' . ($browserPageAsset->via ?? 'none') . ($browserPageAsset->isWeak ? ' ?' : '')];
+        $nameToCheck = match ($browserPageAsset->via) {
+            static::VIA_HIDDEN => $browserPageAsset->context?->hidden,
+            static::VIA_FILE => $fileNameAsText !== null ? static::buildFileName($browserPageAsset->url, false) : null,
+            default => null,
+        };
+        if ($altText !== '' && $nameToCheck !== null && static::isNameConfirmedByAlt($nameToCheck, (string)$browserPageAsset->alt, $browserPageAsset->via === static::VIA_FILE)) {
+            $tail[] = static::ALT_CONFIRMS_MARKER;
+        }
         $shownAddress = $urlMode === static::URL_MODE_NAME
             ? ($fileNameAsText === null ? static::buildFileName($browserPageAsset->url) : null)
             : AgentWebAssetsMCPPackage::buildShownAddress($browserPageAsset->url, $urlMode, $pageOrigin);
@@ -595,8 +620,91 @@ class AgentWebPicturesMCPPackage extends AgentWebSavesMCPPackage
         return $pictures;
     }
 
-    /** The file name of an address (decoded, query left out), cut in the middle when long; a data URI `inline` */
-    public static function buildFileName(?string $url): ?string
+    /**
+     * Whether the alt text names the same person as a hover text or file name: both folded (case, diacritics, `ä` also
+     * as `ae`, separators), every word of the name appears in order within one part of the alt (parts split at `|`,
+     * `,`, `;`, `/`, `·`, `:`, brackets and a dash between spaces). Conservative: an alt with a joining word (`and`,
+     * `&`, `+`, `with` …) confirms nothing, a one-word name must be the whole first part (not followed by a comma), a
+     * name of more than {@see MAX_NAME_TOKENS} words is no name. A file name drops its extension and every word with
+     * a digit (`jane-doe-400x400.jpg` → jane doe).
+     */
+    public static function isNameConfirmedByAlt(string $name, string $alt, bool $isFileName = false): bool
+    {
+        if ($isFileName) {
+            $name = (string)preg_replace('/\.[a-z0-9]{1,5}$/i', '', $name);
+        }
+        $nameTokens = static::readNameTokens($name);
+        if ($isFileName) {
+            $nameTokens = array_values(array_filter($nameTokens, static fn(string $nameToken): bool => !preg_match('/\d/', $nameToken)));
+        }
+        if ($nameTokens === [] || count($nameTokens) > static::MAX_NAME_TOKENS) {
+            return false;
+        }
+        $altText = (string)preg_replace('/[&+]/u', ' and ', static::foldForNameMatch($alt));
+        if (array_intersect(static::readNameTokens($altText), static::NAME_CONNECTOR_WORDS) !== []) {
+            return false;
+        }
+        $segmentsAndSeparators = preg_split('/(\s+[-\x{2013}\x{2014}]\s+|[|,;\/\x{00B7}\x{2022}:()\[\]\x{2013}\x{2014}])/u', $altText, -1, PREG_SPLIT_DELIM_CAPTURE) ?: [];
+        $segmentTokenLists = [];
+        $separatorsAfterSegments = [];
+        for ($index = 0; $index < count($segmentsAndSeparators); $index += 2) {
+            $segmentTokens = static::readNameTokens($segmentsAndSeparators[$index]);
+            if ($segmentTokens !== []) {
+                $segmentTokenLists[] = $segmentTokens;
+                $separatorsAfterSegments[] = trim($segmentsAndSeparators[$index + 1] ?? '');
+            }
+        }
+        if (count($nameTokens) === 1) {
+            return $segmentTokenLists !== [] && $segmentTokenLists[0] === $nameTokens && $separatorsAfterSegments[0] !== ',';
+        }
+        foreach ($segmentTokenLists as $segmentTokens) {
+            $nameTokenIndex = 0;
+            foreach ($segmentTokens as $segmentToken) {
+                if ($segmentToken === $nameTokens[$nameTokenIndex]) {
+                    $nameTokenIndex++;
+                    if ($nameTokenIndex === count($nameTokens)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The words of a text for the name match, folded ({@see foldForNameMatch()}); `ä`, `ö`, `ü` read as `a`, `o`, `u`
+     * so that `Jürgen`, `Jurgen` and `Juergen` (folded the same way on both sides) meet.
+     *
+     * @return string[]
+     */
+    public static function readNameTokens(string $text): array
+    {
+        $foldedText = static::foldForNameMatch($text);
+        $foldedText = str_replace(['ae', 'oe', 'ue'], ['a', 'o', 'u'], $foldedText);
+        return preg_split('/[^\p{L}\p{N}]+/u', $foldedText, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+    }
+
+    /** Lower case without diacritics (`É` → `e`, `ß` → `ss`), whitespace folded into one space */
+    public static function foldForNameMatch(string $text): string
+    {
+        $text = mb_strtolower(static::oneLine($text, 400));
+        $text = strtr($text, ['ß' => 'ss', 'æ' => 'ae', 'œ' => 'oe', 'ø' => 'o', 'đ' => 'd', 'ł' => 'l', 'ı' => 'i']);
+        if (class_exists(\Normalizer::class)) {
+            $decomposedText = \Normalizer::normalize($text, \Normalizer::FORM_D);
+            if (is_string($decomposedText)) {
+                $text = (string)preg_replace('/\p{Mn}+/u', '', $decomposedText);
+            }
+        } else {
+            $text = (string)(iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $text) ?: $text);
+        }
+        return $text;
+    }
+
+    /**
+     * The file name of an address (decoded, query left out), cut in the middle when long unless `$isShortened` is
+     * false; a data URI `inline`
+     */
+    public static function buildFileName(?string $url, bool $isShortened = true): ?string
     {
         if ($url === null || $url === '') {
             return null;
@@ -606,7 +714,7 @@ class AgentWebPicturesMCPPackage extends AgentWebSavesMCPPackage
         }
         $fileName = rawurldecode(basename((string)(parse_url($url, PHP_URL_PATH) ?? '')));
         $fileName = static::oneLine($fileName, 400);
-        if (mb_strlen($fileName) > static::MAX_FILE_NAME_CHARACTERS) {
+        if ($isShortened && mb_strlen($fileName) > static::MAX_FILE_NAME_CHARACTERS) {
             $fileName = mb_substr($fileName, 0, 20) . '…' . mb_substr($fileName, -(static::MAX_FILE_NAME_CHARACTERS - 21));
         }
         return $fileName !== '' ? $fileName : null;

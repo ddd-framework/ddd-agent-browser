@@ -205,7 +205,7 @@ class AgentWebPicturesTest extends TestCase
         self::assertStringContainsString('- a2 · 960×1200 · file name: Jane-Doe-1.jpg · via file ?', $text, 'a name only from the file name is a labelled field like hover text');
         self::assertStringNotContainsString('via file ? · Jane-Doe-1.jpg', $text, 'the file name is not repeated in the tail');
         self::assertStringContainsString(AgentWebPicturesMCPPackage::LIST_GUIDANCE, $text);
-        foreach (['a ? line you did not check stays unsure', 'is sure only when this list shows the same name as visible text or alt', 'says the name comes from hover text or from a file name', 'neither confirms a hover or file name'] as $rule) {
+        foreach (['a ? line you did not check stays unsure', 'is sure only when this list shows the same name as visible text or alt', 'says the name comes from hover text or from a file name', 'neither confirms a hover or file name', 'A line marked `alt confirms` has the same name in its alt text: that pairing is sure', 'the name is confirmed by the alt text'] as $rule) {
             self::assertStringContainsString($rule, AgentWebPicturesMCPPackage::LIST_GUIDANCE);
         }
 
@@ -216,6 +216,67 @@ class AgentWebPicturesTest extends TestCase
         $browserPageAsset->isWeak = true;
         $fileNameLine = AgentWebPicturesMCPPackage::buildPictureLine($browserPageAsset, AgentWebAssetsMCPPackage::URL_MODE_FULL);
         self::assertSame('- a2 · file name: Jane-Doe-1.jpg · via file ? · https://www.example.com/up/Jane-Doe-1.jpg', $fileNameLine, 'with addresses the address stays in the tail');
+    }
+
+    public function testAHoverNameLineShowsItsAltAndTheMarkerWhenTheAltNamesTheSamePerson(): void
+    {
+        $matchingLine = AgentWebPicturesMCPPackage::buildPictureLine($this->buildHoverNamedPicture('Jane Doe', 'JANE DOÉ | Portrait'));
+        self::assertSame('- a1 · hidden: Jane Doe · alt: JANE DOÉ | Portrait · via hidden ? · alt confirms · jane.jpg', $matchingLine, 'case and diacritics do not matter, the separator is ignored');
+
+        $otherPersonLine = AgentWebPicturesMCPPackage::buildPictureLine($this->buildHoverNamedPicture('Jane Doe', 'John Roe | Portrait'));
+        self::assertSame('- a1 · hidden: Jane Doe · alt: John Roe | Portrait · via hidden ? · jane.jpg', $otherPersonLine, 'the alt is shown, without the marker');
+
+        $multiLineAltLine = AgentWebPicturesMCPPackage::buildPictureLine($this->buildHoverNamedPicture('Jane Doe', "Portrait of\n  Jane   Doe, Senior Lead"));
+        self::assertStringContainsString('alt: Portrait of Jane Doe, Senior Lead · via hidden ? · alt confirms', $multiLineAltLine, 'the alt folded to one line; the name inside a part of it counts');
+
+        $longAltLine = AgentWebPicturesMCPPackage::buildPictureLine($this->buildHoverNamedPicture('Jane Doe', str_repeat('x', 120)));
+        self::assertStringContainsString('alt: ' . str_repeat('x', 79) . '…', $longAltLine, 'the alt keeps its length cap');
+    }
+
+    public function testAOneWordNameIsNotConfirmedByAnAltNamingSeveralPeopleOrOnlyAKind(): void
+    {
+        $twoPeopleLine = AgentWebPicturesMCPPackage::buildPictureLine($this->buildHoverNamedPicture('Anna', 'Anna and Ben'));
+        self::assertStringContainsString('alt: Anna and Ben · via hidden ?', $twoPeopleLine);
+        self::assertStringNotContainsString(AgentWebPicturesMCPPackage::ALT_CONFIRMS_MARKER, $twoPeopleLine, 'a one-word name inside an alt of two people is no confirmation');
+
+        foreach (['Anna & Ben', 'Anna, Ben', 'Anna Schmidt', 'Portrait of Anna'] as $alt) {
+            self::assertFalse(AgentWebPicturesMCPPackage::isNameConfirmedByAlt('Anna', $alt), $alt);
+        }
+        self::assertTrue(AgentWebPicturesMCPPackage::isNameConfirmedByAlt('Anna', 'Anna | Portrait'));
+        self::assertFalse(AgentWebPicturesMCPPackage::isNameConfirmedByAlt('Jane Doe', 'Jane Roe and John Doe'), 'two people never confirm one');
+        self::assertFalse(AgentWebPicturesMCPPackage::isNameConfirmedByAlt('Jane Doe', 'Doe, Jane'), 'the words in another order are no match');
+        self::assertTrue(AgentWebPicturesMCPPackage::isNameConfirmedByAlt('Jürgen Müller', 'Juergen Mueller - Head of Sales'), 'ü and ue meet');
+
+        $portraitOnlyLine = AgentWebPicturesMCPPackage::buildPictureLine($this->buildHoverNamedPicture('Jane Doe', 'Portrait'));
+        self::assertSame('- a1 · hidden: Jane Doe · alt: Portrait · via hidden ? · jane.jpg', $portraitOnlyLine, 'an alt naming only the kind of picture confirms no name');
+    }
+
+    public function testAFileNameLineIsConfirmedByAnAltWithTheSameName(): void
+    {
+        $browserPageAsset = new BrowserPageAsset();
+        $browserPageAsset->id = 'a2';
+        $browserPageAsset->url = 'https://www.example.com/up/Jane-Doe-1.jpg?w=960';
+        $browserPageAsset->alt = 'Jane Doe | Team';
+        $browserPageAsset->via = AgentWebPicturesMCPPackage::VIA_FILE;
+        $browserPageAsset->isWeak = true;
+        self::assertSame('- a2 · alt: Jane Doe | Team · file name: Jane-Doe-1.jpg · via file ? · alt confirms', AgentWebPicturesMCPPackage::buildPictureLine($browserPageAsset), 'extension and the word with a digit are left out of the name');
+
+        $browserPageAsset->alt = 'Portrait';
+        self::assertSame('- a2 · alt: Portrait · file name: Jane-Doe-1.jpg · via file ?', AgentWebPicturesMCPPackage::buildPictureLine($browserPageAsset));
+    }
+
+    protected function buildHoverNamedPicture(string $hiddenText, string $alt): BrowserPageAsset
+    {
+        $browserPageAssetContext = new BrowserPageAssetContext();
+        $browserPageAssetContext->hidden = $hiddenText;
+        $browserPageAsset = new BrowserPageAsset();
+        $browserPageAsset->id = 'a1';
+        $browserPageAsset->url = 'https://www.example.com/up/jane.jpg';
+        $browserPageAsset->alt = $alt;
+        $browserPageAsset->context = $browserPageAssetContext;
+        $browserPageAsset->via = AgentWebPicturesMCPPackage::VIA_HIDDEN;
+        $browserPageAsset->isWeak = true;
+        return $browserPageAsset;
     }
 
     public function testASavedPictureInAnotherFormatThanItsAddressNamesTheStoredFormat(): void

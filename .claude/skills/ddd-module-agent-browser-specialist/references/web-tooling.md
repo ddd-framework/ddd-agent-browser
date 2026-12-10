@@ -132,9 +132,23 @@ server.
 - A line names where its name comes from: hover text as the field `hidden:`, a picture without any text
   (`AgentWebPicturesMCPPackage::VIA_FILE`) its file name as the field `file name:` (not repeated in the tail of
   `urls: name`; an inline `data:` picture has no file name and keeps `inline` in the tail).
+- The alt shows on lines `via` alt, hidden and file (and without a `via`: `AgentWebPicturesMCPPackage::VIA_SHOWING_ALT`,
+  `AgentWebPicturesMCPPackage::VIA_HIDDEN`), folded to one line and cut at 80 characters. When the hover text or the
+  file name names the same person as the alt, the tail carries `alt confirms`
+  (`AgentWebPicturesMCPPackage::ALT_CONFIRMS_MARKER`) right after `via`, so it is never cut with the text.
+  `AgentWebPicturesMCPPackage::isNameConfirmedByAlt()` decides: both sides folded
+  (`AgentWebPicturesMCPPackage::foldForNameMatch()`: case, diacritics, `ß` → ss; `AgentWebPicturesMCPPackage::readNameTokens()`:
+  words split at every non-letter, `ae`/`oe`/`ue` read as `a`/`o`/`u`), every word of the name in order within one part
+  of the alt (parts split at `|`, `,`, `;`, `/`, `·`, `:`, brackets and a dash between spaces). Conservative: an alt
+  with a joining word (`AgentWebPicturesMCPPackage::NAME_CONNECTOR_WORDS`, `&`, `+`) confirms nothing; a one-word name
+  must be the whole first part, not followed by a comma (`Anna` against `Anna and Ben`, `Anna, Ben` or `Portrait of
+  Anna`: no marker); a name of more than `AgentWebPicturesMCPPackage::MAX_NAME_TOKENS` words is no name; a file name
+  drops its extension and every word with a digit (`Jane-Doe-1.jpg` → jane doe). The renderer sets `via file` only
+  for a picture with an empty alt, so the file-name marker shows only when a renderer passes both.
   `AgentWebPicturesMCPPackage::LIST_GUIDANCE` keeps both unsure unless the list shows the same name as
-  visible text or alt, says an unchecked `?` line stays unsure and that a sheet or crop confirms no such name; the
-  skill `Agent.Web.Downloads` says the same (`tests/Config/BrowserDownloadsSkillTextTest.php`).
+  visible text or alt, says a line marked `alt confirms` is sure and its answer says the name is confirmed by the alt
+  text (in the conversation's language), says an unchecked `?` line stays unsure and that a sheet or crop confirms no
+  such name; the skill `Agent.Web.Downloads` says the same (`tests/Config/BrowserDownloadsSkillTextTest.php`).
 - `match` runs in PHP (`BrowserPageAssetsFilter`, also over the context fields and the attribute words); the renderer
   never gets a pattern. Defaults live as constants on `AgentWebPicturesMCPPackage` (`DEFAULT_KINDS`, `DEFAULT_MIN_SIZE`
   48, `DEFAULT_LIMIT` 30, `MAX_LIMIT` 60, `PICTURE_NONE`, `URL_MODE_NAME`).
