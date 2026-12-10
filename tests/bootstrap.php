@@ -35,12 +35,8 @@ if (in_array(getenv('DDD_AGENTS_TEST_DRIVER'), ['pdo_mysql', 'pdo_pgsql'], true)
     return;
 }
 
-// entities with lazy relations read the application's default repository type (the operator tests build an account)
-if (getenv('LAZYLOAD_DEFAULT_REPO_TYPE') === false) {
-    putenv('LAZYLOAD_DEFAULT_REPO_TYPE=DB');
-    $_ENV['LAZYLOAD_DEFAULT_REPO_TYPE'] = 'DB';
-}
-
+// entities with lazy relations read the application's default repository type (the operator tests build an account):
+// the setting Base.LazyLoad.defaultRepoType, which is DB without a config root
 class BrowserTestContainer extends Container
 {
     /** @var object[] Instances by class */

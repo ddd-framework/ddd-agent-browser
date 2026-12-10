@@ -1,4 +1,4 @@
-# The session endpoint of the PHP module (AGENT_BROWSER_RENDERER_SESSION_ENDPOINT = http://browser-renderer-sessions.<namespace>.svc:8080).
+# The session endpoint of the PHP module (AI_BROWSER_RENDERER_SESSION_URL = http://browser-renderer-sessions.<namespace>.svc:8080).
 # Any ready pod answers; it forwards to the pod that holds the session.
 apiVersion: v1
 kind: Service

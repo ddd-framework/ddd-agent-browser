@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+**BREAKING: major release 1.0.0.** The env variables the package reads have new names; old names are not read beside
+them (no alias, no fallback). The renames ship in `renames.json` (kind `envVar`); `vendor/bin/ddd-renames` finds and
+rewrites them in an application. Requires mgamadeus/ddd 4.0, mgamadeus/ddd-argus 2.0 and, for the agent tools,
+mgamadeus/ddd-agents 1.0.
+
+| Old | New |
+|---|---|
+| `AGENT_BROWSER_RENDERER_ENDPOINT` | `AI_BROWSER_RENDERER_URL` |
+| `AGENT_BROWSER_RENDERER_SESSION_ENDPOINT` | `AI_BROWSER_RENDERER_SESSION_URL` |
+| `AGENT_BROWSER_RENDERER_TOKEN` | `AI_BROWSER_RENDERER_TOKEN` |
+| `AGENT_BROWSER_RENDERER_EXTRA_HEADERS` | `AI_BROWSER_RENDERER_EXTRA_HEADERS` |
+
+The config keys that name them (`endpointEnv`, `sessionEndpointEnv`, `tokenEnv`, `extraHeadersEnv` of
+`AI.Browser.renderer`) keep their names; their defaults are the new names. A host that names its own variables there
+keeps them.
+
+Host steps:
+
+1. Take Core 4.0 first (its changelog and `references/ddd-4.0-migration.md`), with ddd-argus 2.0 and ddd-agents 1.0.
+2. Rename the variables in `.env`, `.env.local`, CI and container values and the secret-manager entries after the
+   table; `vendor/bin/ddd-renames` lists every hit in the repository, `--apply` writes them; the cluster and the secret
+   manager are renamed by hand.
+3. The renderer service keeps its own variables (`RENDER_*`, `RENDER_TOKENS_<CLASS>`); its image needs no change for
+   the rename. The application's PHP side and its env move together.
+
 ## 0.13.0
 
 Renderer and PHP: a new renderer image is needed (feature `pictureContext`). PHP offers the new tool only when the

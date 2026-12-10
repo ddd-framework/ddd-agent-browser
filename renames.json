@@ -16,6 +16,31 @@
             "old": "agent.web.browserDesignAssets",
             "new": "agent.web.browserDesign.assets",
             "note": "package id after <provider>.<topic>.<feature>; hosts that bind by class are not affected"
+        },
+        {
+            "version": "1.0.0",
+            "kind": "envVar",
+            "old": "AGENT_BROWSER_RENDERER_ENDPOINT",
+            "new": "AI_BROWSER_RENDERER_URL"
+        },
+        {
+            "version": "1.0.0",
+            "kind": "envVar",
+            "old": "AGENT_BROWSER_RENDERER_SESSION_ENDPOINT",
+            "new": "AI_BROWSER_RENDERER_SESSION_URL"
+        },
+        {
+            "version": "1.0.0",
+            "kind": "envVar",
+            "old": "AGENT_BROWSER_RENDERER_TOKEN",
+            "new": "AI_BROWSER_RENDERER_TOKEN",
+            "note": "the caller token of the application; the renderer keeps its own RENDER_TOKENS_<CLASS>"
+        },
+        {
+            "version": "1.0.0",
+            "kind": "envVar",
+            "old": "AGENT_BROWSER_RENDERER_EXTRA_HEADERS",
+            "new": "AI_BROWSER_RENDERER_EXTRA_HEADERS"
         }
     ]
 }

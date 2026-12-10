@@ -29,7 +29,7 @@ use DDD\Presentation\Mcp\Dtos\MCPToolResponse;
  * images, design), not just read its text. Needs a vision-capable model.
  *
  * Available while page rendering is available (`BrowserRendererService::isPageRenderingAvailable()`: by default a
- * stateless renderer endpoint is configured, `AI.Browser.renderer.endpoint` / `AGENT_BROWSER_RENDERER_ENDPOINT`; an
+ * stateless renderer endpoint is configured, `AI.Browser.renderer.endpoint` / `AI_BROWSER_RENDERER_URL`; an
  * application's same-path subclass of `ArgusBrowserPageScreenshot` decides otherwise). The capture and the slicing into parts are
  * {@see BrowserAgentPagesService::capturePagePartForModel()}; this tool turns the part into image content and answers
  * with the coverage line. A URL whose host is not public is not rendered.

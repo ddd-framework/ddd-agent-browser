@@ -22,12 +22,12 @@ class BrowserRendererExtraHeadersTest extends TestCase
 
     protected function tearDown(): void
     {
-        putenv('AGENT_BROWSER_RENDERER_EXTRA_HEADERS');
+        putenv('AI_BROWSER_RENDERER_EXTRA_HEADERS');
     }
 
     public function testTheEnvVariableNamesTheHeadersAndBadEntriesAreLeftOut(): void
     {
-        putenv('AGENT_BROWSER_RENDERER_EXTRA_HEADERS={"X-Gateway-Token":"gateway-secret","Bad Name":"x","X-Nested":{"a":1}}');
+        putenv('AI_BROWSER_RENDERER_EXTRA_HEADERS={"X-Gateway-Token":"gateway-secret","Bad Name":"x","X-Nested":{"a":1}}');
         self::assertSame(['X-Gateway-Token' => 'gateway-secret'], (new BrowserRendererService())->getExtraHeaders());
     }
 

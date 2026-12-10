@@ -55,7 +55,7 @@ export const BrowserRendererCard = ({ api }: BrowserRendererCardProps) => {
           <StatusCallout
             tone="info"
             title={t('No renderer is configured')}
-            description={t('Set AI.Browser.renderer (endpoint or AGENT_BROWSER_RENDERER_ENDPOINT) to give the agents a browser.')}
+            description={t('Set AI.Browser.renderer (endpoint or AI_BROWSER_RENDERER_URL) to give the agents a browser.')}
           />
         ) : (
           <ul className="grid gap-3 md:grid-cols-2">

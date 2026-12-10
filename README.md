@@ -24,8 +24,8 @@ application never renders or executes foreign content itself.
 1. `composer require mgamadeus/ddd-agent-browser` (with `mgamadeus/ddd-agents` ≥ 0.46.0 for the agent tools; older versions are a Composer `conflict`).
 2. Run the renderer (one deployment in role `stateless`, one in role `session` — or one in role `all`) and configure
    `config/app/AI/Browser/renderer.php` (`AI.Browser.renderer`; or the env variables it names):
-   `AGENT_BROWSER_RENDERER_ENDPOINT`, `AGENT_BROWSER_RENDERER_SESSION_ENDPOINT`, `AGENT_BROWSER_RENDERER_TOKEN` (the
-   token of this application's caller class), `AGENT_BROWSER_RENDERER_EXTRA_HEADERS` (a JSON object of headers for a
+   `AI_BROWSER_RENDERER_URL`, `AI_BROWSER_RENDERER_SESSION_URL`, `AI_BROWSER_RENDERER_TOKEN` (the
+   token of this application's caller class), `AI_BROWSER_RENDERER_EXTRA_HEADERS` (a JSON object of headers for a
    gateway in front of the renderer, e.g. `{"X-Gateway-Token": "…"}`; sent with every call — sessions, page
    screenshots, file fetch, health probe — the package's own headers win; config key `extraHeaders`,
    `BrowserRendererService::getExtraHeaders()`). A host that keeps other env names overrides the `*Env` keys in its own
@@ -427,7 +427,7 @@ contract only grows: the renderer is deployed first, then the PHP release that r
 - **Caller classes:** the renderer's env `RENDER_TOKENS_<CLASS>` defines a class (e.g. `SHOP_PROD` → caller class
   `shop-prod`) with its own limits; a full class answers 429 with `Retry-After` (the tools say "busy, retry in n s",
   never retry blindly). PHP sends `X-Render-Token` (the host's token of its caller class) and, on every call, the
-  gateway headers of `AI.Browser.renderer.extraHeaders` / `AGENT_BROWSER_RENDERER_EXTRA_HEADERS` (the renderer itself
+  gateway headers of `AI.Browser.renderer.extraHeaders` / `AI_BROWSER_RENDERER_EXTRA_HEADERS` (the renderer itself
   does not read them; a gateway in front of it does).
 - **Session routes:** `POST` JSON under `X-Render-Token`, at
   `/browser/session/{open,navigate,snapshot,act,screenshot,tabs,analyse,log,close}`.
