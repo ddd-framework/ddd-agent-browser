@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.13.0
 
 Renderer and PHP: a new renderer image is needed (feature `pictureContext`). PHP offers the new tool only when the
 renderer names the feature; a place id, `marks` or a picture list against an older renderer is refused with
