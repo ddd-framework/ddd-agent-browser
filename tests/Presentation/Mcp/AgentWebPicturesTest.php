@@ -16,6 +16,7 @@ use DDD\Domain\AI\Entities\Conversations\Agent\AgentToolCallProvenance;
 use DDD\Domain\AI\Services\Browser\Agents\BrowserAgentAnswersService;
 use DDD\Domain\AI\Services\Browser\Agents\BrowserDownloadAnswersService;
 use DDD\Infrastructure\Exceptions\BadRequestException;
+use DDD\Presentation\Mcp\Client\Browser\AgentWebAssetsMCPPackage;
 use DDD\Presentation\Mcp\Client\Browser\AgentWebBrowserMCPPackage;
 use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserPagePictures;
 use DDD\Presentation\Mcp\Client\Browser\AgentWebPicturesMCPPackage;
@@ -185,6 +186,35 @@ class AgentWebPicturesTest extends TestCase
         $wrongCount->names = ['one'];
         $this->expectException(BadRequestException::class);
         $this->saveAssets($wrongCount);
+    }
+
+    public function testANameFromHoverTextOrOnlyAFileNameIsMarkedAndTheGuidanceKeepsItUnsure(): void
+    {
+        $this->script(BrowserRendererContract::SESSION_ACTION_PICTURES, (object)[
+            'reason' => 'OK', 'total' => 2, 'readMs' => 400,
+            'pictures' => [
+                $this->buildPicture('a1', 'https://www.example.com/up/john.jpg', ['section' => 'Our team', 'hidden' => 'John Roe'], 'hidden', true),
+                $this->buildPicture('a2', 'https://www.example.com/up/Jane-Doe-1.jpg?w=960', ['section' => 'Our team'], 'file', true),
+            ],
+            'notRead' => (object)['belowMinSize' => 0, 'collapsed' => 0, 'iframes' => 0, 'notListed' => 0],
+        ]);
+        $text = $this->findText($this->listPictures(new PagePicturesListRequestDto()));
+
+        self::assertStringContainsString('- a1 · 960×1200 · hidden: John Roe · via hidden ? · john.jpg', $text);
+        self::assertStringContainsString('- a2 · 960×1200 · file name: Jane-Doe-1.jpg · via file ?', $text, 'a name only from the file name is a labelled field like hover text');
+        self::assertStringNotContainsString('via file ? · Jane-Doe-1.jpg', $text, 'the file name is not repeated in the tail');
+        self::assertStringContainsString(AgentWebPicturesMCPPackage::LIST_GUIDANCE, $text);
+        foreach (['a ? line you did not check stays unsure', 'is sure only when this list shows the same name as visible text or alt', 'says the name comes from hover text or from a file name', 'neither confirms a hover or file name'] as $rule) {
+            self::assertStringContainsString($rule, AgentWebPicturesMCPPackage::LIST_GUIDANCE);
+        }
+
+        $browserPageAsset = new BrowserPageAsset();
+        $browserPageAsset->id = 'a2';
+        $browserPageAsset->url = 'https://www.example.com/up/Jane-Doe-1.jpg';
+        $browserPageAsset->via = AgentWebPicturesMCPPackage::VIA_FILE;
+        $browserPageAsset->isWeak = true;
+        $fileNameLine = AgentWebPicturesMCPPackage::buildPictureLine($browserPageAsset, AgentWebAssetsMCPPackage::URL_MODE_FULL);
+        self::assertSame('- a2 · file name: Jane-Doe-1.jpg · via file ? · https://www.example.com/up/Jane-Doe-1.jpg', $fileNameLine, 'with addresses the address stays in the tail');
     }
 
     public function testLinesAreSetsInPageOrderAndTwoCardsWithTheSameTextStayTwo(): void

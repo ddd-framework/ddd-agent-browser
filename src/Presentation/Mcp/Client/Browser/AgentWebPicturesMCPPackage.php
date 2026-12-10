@@ -92,8 +92,11 @@ class AgentWebPicturesMCPPackage extends AgentWebSavesMCPPackage
     /** @var string A renderer without `pictureContext` (an older image than this package) */
     public const string RENDERER_TOO_OLD_TEXT = 'The browser renderer is too old for picture lists (no `pictureContext`): tell the operator; browserListAssets lists the files without their text.';
 
+    /** @var string `via` of a picture without any text: the only name is its file name */
+    public const string VIA_FILE = 'file';
+
     /** @var string The guidance beside a list */
-    public const string LIST_GUIDANCE = 'Lines marked ? may pair picture and text wrongly: check them with picture "sheet" or "crop" and their ids before you rely on them. Text marked hidden shows only on hover: unconfirmed. Save with browserSaveAssets and these ids (a5#2 included); `names` gives each file the record\'s name.';
+    public const string LIST_GUIDANCE = 'Lines marked ? may pair picture and text wrongly: check them with picture "sheet" or "crop" and their ids before you rely on them; a ? line you did not check stays unsure. A name only from hover text (hidden:) or only from a file name (file name:) is sure only when this list shows the same name as visible text or alt of that picture; otherwise it stays unsure, and every answer about it (your last one too) says the name comes from hover text or from a file name. A sheet shows what a picture is, never whose name it carries, and a crop shows only the text painted in the card: neither confirms a hover or file name. Save with browserSaveAssets and these ids (a5#2 included); `names` gives each file the record\'s name.';
 
     public static function isAvailable(): bool
     {
@@ -341,7 +344,8 @@ class AgentWebPicturesMCPPackage extends AgentWebSavesMCPPackage
     }
 
     /**
-     * `- a4 · 960×1200 · Jane Doe · caption: Senior Lead · 39,90 € · was 49,90 € · hidden: Designer · via caption ? · jane.jpg`
+     * `- a4 · 960×1200 · Jane Doe · caption: Senior Lead · 39,90 € · was 49,90 € · hidden: Designer · via caption ? · jane.jpg`;
+     * a picture without any text (`via file`) carries its file name as the field `file name:` instead of the tail.
      */
     public static function buildPictureLine(BrowserPageAsset $browserPageAsset, string $urlMode = self::URL_MODE_NAME, ?string $pageOrigin = null, bool $withDetails = false): string
     {
@@ -365,12 +369,17 @@ class AgentWebPicturesMCPPackage extends AgentWebSavesMCPPackage
         if ($altText !== '' && in_array($browserPageAsset->via, ['alt', 'file', null], true)) {
             $textParts[] = 'alt: ' . $altText;
         }
+        // without any text the file name is the only name: a labelled field like `hidden:`, not just the address
+        $fileNameAsText = $browserPageAsset->via === static::VIA_FILE ? static::buildFileName($browserPageAsset->url) : null;
+        if ($fileNameAsText !== null) {
+            $textParts[] = 'file name: ' . static::oneLine($fileNameAsText, 120);
+        }
         if ($browserPageAsset->layerIds !== []) {
             $textParts[] = 'stack with ' . implode(', ', $browserPageAsset->layerIds);
         }
         $tail = ['via ' . ($browserPageAsset->via ?? 'none') . ($browserPageAsset->isWeak ? ' ?' : '')];
         $shownAddress = $urlMode === static::URL_MODE_NAME
-            ? static::buildFileName($browserPageAsset->url)
+            ? ($fileNameAsText === null ? static::buildFileName($browserPageAsset->url) : null)
             : AgentWebAssetsMCPPackage::buildShownAddress($browserPageAsset->url, $urlMode, $pageOrigin);
         if ($shownAddress !== null && $shownAddress !== '') {
             $tail[] = $shownAddress;

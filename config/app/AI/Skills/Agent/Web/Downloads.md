@@ -40,7 +40,11 @@ named `cap`).
 **Pictures with their text** (team photos named after the person, product photos with name and price, gallery
 captions): `browserListPictures`, one line per place (`a5`; the same file elsewhere `a5#2`). `via` says where the text
 comes from; `?` = the pairing may be wrong: check those ids with `picture: "sheet"` (or `"crop"`) before you save them,
-and say in the answer which ones stayed unsure. `hidden:` is hover text: unconfirmed. `no picture` lines are records
+and say in the answer which ones stayed unsure; a `?` line you did not check stays unsure. `hidden:` is hover text,
+`file name:` a name taken only from the file's name: such a pairing is sure only when the list shows the same name as
+visible text or alt of that picture; otherwise it stays unsure, and every answer about it (the last one too) says the
+name comes from hover text or from a file name. A sheet shows what a picture is, never whose name it carries, and a
+crop only the text painted in the card: neither confirms a hover or file name. `no picture` lines are records
 without a photo. The header names what was not read (closed tabs: open them and list again). Save with
 `browserSaveAssets`, `ids` and `names` (the record's name, e.g. `jane-doe`).
 

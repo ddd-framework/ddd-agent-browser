@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- `browserListPictures`: a name only from hover text or only from a file name counts as sure only when the list shows
+  the same name as visible text or alt of that picture; otherwise it stays unsure and every answer about it says where
+  the name comes from. An unchecked `?` line stays unsure, and a sheet or crop confirms no such name
+  (`AgentWebPicturesMCPPackage::LIST_GUIDANCE`, skill `Agent.Web.Downloads`). A picture without any text carries its
+  file name as the field `file name:` (like `hidden:` for hover text) instead of only in the tail.
+
 ## 1.0.0
 
 **BREAKING: major release 1.0.0.** The env variables the package reads have new names; old names are not read beside
