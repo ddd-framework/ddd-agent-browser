@@ -21,7 +21,8 @@ application never renders or executes foreign content itself.
 
 ## Install
 
-1. `composer require mgamadeus/ddd-agent-browser` (with `mgamadeus/ddd-agents` ≥ 0.46.0 for the agent tools; older versions are a Composer `conflict`).
+1. `composer require mgamadeus/ddd-agent-browser` (with `mgamadeus/ddd-agents` 1.0 for the agent tools — this major needs mgamadeus/ddd 4.0, ddd-argus 2.0 and
+   ddd-agents 1.0; versions before 0.46.0 are a Composer `conflict`).
 2. Run the renderer (one deployment in role `stateless`, one in role `session` — or one in role `all`) and configure
    `config/app/AI/Browser/renderer.php` (`AI.Browser.renderer`; or the env variables it names):
    `AI_BROWSER_RENDERER_URL`, `AI_BROWSER_RENDERER_SESSION_URL`, `AI_BROWSER_RENDERER_TOKEN` (the
