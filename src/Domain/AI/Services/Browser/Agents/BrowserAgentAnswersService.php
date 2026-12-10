@@ -72,6 +72,7 @@ class BrowserAgentAnswersService extends Service
             BrowserRendererContract::REASON_TLS_INVALID => 'TLS_INVALID: the server\'s TLS certificate is not valid (expired, self-signed, an incomplete chain or another host\'s name), so nothing was fetched. Do not retry it; say the site\'s certificate is broken.',
             BrowserRendererContract::REASON_BOT_CHALLENGE => 'BOT_CHALLENGE' . ($browserSessionAnswer->challengeVendor !== null ? ' (' . $browserSessionAnswer->challengeVendor . ')' : '') . ': the site shows a bot challenge. It is never solved; one attempt per site. Read the text with getWebPageAsMarkdown if it is offered.',
             BrowserRendererContract::REASON_TIMEOUT => 'TIMEOUT: the page did not answer in time. Try once more or say it is too slow.',
+            BrowserRendererContract::REASON_NOT_LISTED => 'NOT_LISTED: the tab\'s page has no picture list (it navigated since, or none was made). Call browserListPictures without `picture` first, then ask for the picture.',
             BrowserRendererContract::REASON_CONSENT_REQUIRED => $this->buildDroppedSubmissionsText($browserSessionAnswer),
             null => 'The browser renderer answered without an outcome.',
             default => $browserSessionAnswer->reason . ': the action did not complete.',

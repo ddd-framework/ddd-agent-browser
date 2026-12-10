@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { LOGO_PAGES } from '../fixtures/logo-pictures.mjs';
 import { PRICE_LIST_PDF, TOOLING_PAGES } from '../fixtures/tooling-pages.mjs';
+import { PICTURE_PAGES } from '../fixtures/picture-pages.mjs';
 
 /** The size the large file of another host announces (Content-Length), above every click download cap (100 MiB) */
 export const CROSS_HOST_LARGE_FILE_BYTES = 100 * 1024 * 1024;
@@ -102,6 +103,7 @@ const pages = ({ port, privateHost }) => ({
   'fixtures.test': {
     ...LOGO_PAGES,
     ...TOOLING_PAGES,
+    ...PICTURE_PAGES,
     '/': () => html({
       title: 'Fixture Start',
       body: `<header><a href="/">Start</a><nav aria-label="Haupt"><a href="/design">Design</a><a href="/form">Formular</a><a href="/impressum">Impressum</a></nav></header>

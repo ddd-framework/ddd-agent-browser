@@ -11,6 +11,8 @@ use DDD\Domain\AI\Entities\MCPPackages\ToolDefinitions;
 use DDD\Presentation\Mcp\Client\Browser\AgentWebDownloadsMCPPackage;
 use DDD\Presentation\Mcp\Client\Browser\AgentWebAssetsMCPPackage;
 use DDD\Presentation\Mcp\Client\Browser\AgentWebLogoMCPPackage;
+use DDD\Presentation\Mcp\Client\Browser\AgentWebPicturesMCPPackage;
+use DDD\Presentation\Mcp\Client\Browser\Evals\BrowserEvalHarnessMCPPackage;
 use DDD\Presentation\Mcp\Client\Browser\AgentWebPageSnapshotMCPPackage;
 use DDD\Presentation\Mcp\Client\Browser\BrowserDesignAssetsMCPPackage;
 use DDD\Presentation\Mcp\Client\Browser\BrowserDesignMCPPackage;
@@ -32,12 +34,13 @@ class BrowserToolSchemasTest extends TestCase
     protected const array PACKAGE_CLASSES = [
         AgentWebBrowserMCPPackage::class, BrowserDesignMCPPackage::class, BrowserDesignAssetsMCPPackage::class, BrowserPagesMCPPackage::class,
         AgentWebDownloadsMCPPackage::class, AgentWebPageSnapshotMCPPackage::class, AgentWebAssetsMCPPackage::class, AgentWebLogoMCPPackage::class,
+        AgentWebPicturesMCPPackage::class, BrowserEvalHarnessMCPPackage::class,
     ];
 
     public function testEveryToolBuildsAValidCompactSchema(): void
     {
         $toolNames = $this->findToolNames();
-        self::assertCount(22, $toolNames);
+        self::assertCount(24, $toolNames);
         $toolDefinitions = ToolDefinitions::forPackages(static::PACKAGE_CLASSES);
         foreach ($toolNames as $toolName) {
             $toolDefinition = $toolDefinitions->getByName($toolName);

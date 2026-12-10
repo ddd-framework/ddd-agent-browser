@@ -21,7 +21,14 @@ import { refererHeader } from '../referer.mjs';
 import { findNewOverlay, readCoveringLayer } from './overlay.mjs';
 import { snapshotPage } from '../analysis/page-snapshot.mjs';
 import { AssetRegistry, assetKeyOf, buildAssetList, collectAssetsInPage, pageAssetList } from '../analysis/asset-list.mjs';
-import { saveAssets } from '../analysis/asset-save.mjs';
+import { elementPictureFactsInPage, saveAssets } from '../analysis/asset-save.mjs';
+import { normalizeFileUrl } from '../analysis/capture-select.mjs';
+import {
+  CONTEXT_LIMITS, MAX_LISTED_PICTURES, MAX_STACK_LAYERS, STACK_OVERLAP, assetIdOfOccurrence, buildPictureEntries,
+  collectShadowPicturesInPage, locatorSelectorOf, readLazyAddressesInPage, readPictureContextInPage, selectMarkArea,
+  selectPictureCandidates,
+} from '../analysis/picture-context.mjs';
+import { buildCropPicture, buildPictureSheet, captureMarkedPagePicture, captureMarkedScreenshot, withDrawingPage } from '../analysis/marked-picture.mjs';
 import { buildLogoContactSheet, describeLogoCandidate, exportLogoCandidate, findLogoCandidates } from '../analysis/logo.mjs';
 import { formatCause, guardedFetch } from '../fetch.mjs';
 import { SETTINGS, capRequested } from '../settings.mjs';
@@ -1036,10 +1043,18 @@ export class BrowserSession {
     }
   }
 
-  async screenshotAction({ tab: tabId, target, ref, fromY, height, format, quality }) {
+  async screenshotAction({ tab: tabId, target, ref, fromY, height, format, quality, marks }) {
     const tab = this.tab(tabId);
     if (!tab) return outcome('NO_SUCH_TAB');
     const page = tab.page;
+    if (marks?.length) {
+      // marks: the viewport or a part of the page at 640 px width, a frame and label on each picture id or ref
+      const { marks: boxes, unmarked } = await this.markBoxes(tab, marks);
+      const shot = await withDrawingPage(this.browser, drawPage => captureMarkedScreenshot({ page, cdp: tab.cdp, drawPage, marks: boxes, fromY: target === 'fullPage' ? fromY : null, height: target === 'fullPage' ? height : null }));
+      if (Buffer.byteLength(shot.content, 'base64') > MAX_IMAGE_BYTES) return outcome('TOO_LARGE', { tab: tab.id });
+      const notInView = boxes.map(mark => mark.label).filter(label => !shot.marked.includes(label));
+      return outcome('OK', { tab: tab.id, url: page.url(), content: shot.content, format: 'jpeg', width: shot.width, height: shot.height, fromY: shot.fromY, truncated: false, pageHeight: null, marked: shot.marked, unmarked: [...unmarked, ...notInView] });
+    }
     const options = { type: format, animations: 'disabled', caret: 'hide', timeout: 30_000 };
     if (format === 'jpeg') options.quality = quality;
     const viewport = page.viewportSize();
@@ -1241,24 +1256,170 @@ export class BrowserSession {
     return outcome('OK', { tab: tab.id, url: tab.page.url(), ...pageAssetList(all, { kinds, cursor, limit }) });
   }
 
-  /** Single assets by id or ref, as source, svg or png (lib/analysis/asset-save.mjs); bytes via `files`. */
+  /**
+   * Single assets by id or ref, as source, svg or png (lib/analysis/asset-save.mjs); bytes via `files`. An id of the
+   * picture list (`a5`, `a5#2`) is saved from its place: while the place still shows the listed file, as the element
+   * shows it; when the page swapped or moved it (a carousel, a lazy loader), the listed file is taken from the network
+   * buffer or fetched again (guarded, also its largest srcset candidate), else MOVED.
+   */
   async saveAssetsAction({ tab: tabId, ids, ref, form, maxFileBytes }) {
     const tab = this.tab(tabId);
     if (!tab) return outcome('NO_SUCH_TAB');
     if (tab.page.url() === 'about:blank') return outcome('NO_PAGE', { message: 'navigate first' });
     const registry = tab.assets.forNavigation(tab.navigationId);
+    const pictureList = tab.pictureList?.navigationId === tab.navigationId ? tab.pictureList : null;
+    const cap = capRequested(maxFileBytes, SETTINGS.assetMaxFileBytes);
     const targets = [];
     if (ref) {
       const resolved = await this.resolveRef(tab, ref);
       targets.push(resolved.reason ? { label: ref, ref, reason: resolved.reason } : { label: ref, ref, locator: resolved.locator.first() });
     }
     for (const id of ids ?? []) {
-      const entry = registry.entry(id);
-      targets.push(entry ? { label: id, assetId: id, entry } : { label: id, assetId: id, reason: 'NOT_FOUND' });
+      const label = id.replace('#', '-');
+      const entry = registry.entry(assetIdOfOccurrence(id));
+      const place = pictureList?.byId.get(id) ?? null;
+      if (!entry || (id.includes('#') && !place)) {
+        targets.push({ label, assetId: id, reason: 'NOT_FOUND' });
+        continue;
+      }
+      if (!place || !place.url || !place.selector) {
+        targets.push({ label, assetId: id, entry });
+        continue;
+      }
+      const locator = tab.page.locator(locatorSelectorOf(place.selector)).first();
+      const facts = await locator.evaluate(elementPictureFactsInPage, undefined, { timeout: 3000 }).catch(() => null);
+      const liveUrls = facts ? [facts.currentSrc, facts.src, facts.background, facts.poster].filter(Boolean).map(url => normalizeFileUrl(url) ?? url) : [];
+      if (liveUrls.includes(normalizeFileUrl(place.url) ?? place.url)) {
+        targets.push({ label, assetId: id, locator, entry: { ...entry, selector: null, pseudo: place.pseudo ?? entry.pseudo ?? null } });
+        continue;
+      }
+      // the place shows another file now: the listed one, never what took its place
+      targets.push({ label, assetId: id, remembered: true, urls: [place.largestUrl, place.url].filter(Boolean), entry: { ...entry, selector: null } });
     }
-    const result = await saveAssets({ page: tab.page, targets, form, responseBody: url => this.bufferedBody(tab, url), store: this.captureStore, maxFileBytes: capRequested(maxFileBytes, SETTINGS.assetMaxFileBytes) });
+    const userAgent = await tab.page.evaluate(() => navigator.userAgent).catch(() => '');
+    const fetchRemembered = async url => {
+      const fetched = await guardedFetch(url, { headers: { 'User-Agent': userAgent, ...refererHeader(tab.page.url(), url) }, maxBytes: cap, timeoutMs: 10_000 });
+      if (fetched.reason !== 'OK') return null;
+      return { body: fetched.body, mimeType: (fetched.contentType ?? 'application/octet-stream').split(';')[0] };
+    };
+    const result = await saveAssets({ page: tab.page, targets, form, responseBody: url => this.bufferedBody(tab, url), fetchRemembered, store: this.captureStore, maxFileBytes: cap });
     this.event('assetsSaved', { tab: tab.id, form, files: result.files.length, skipped: result.skipped.length });
     return outcome('OK', { tab: tab.id, url: tab.page.url(), ...result });
+  }
+
+  /**
+   * Every picture of the page with its context (lib/analysis/picture-context.mjs), in page order, after one scroll
+   * through the page for lazy pictures (a second, slower one when placeholders remain). `ref` narrows the list to one
+   * element. Counts what was not read: below minSize, collapsed or hidden, iframes, a page that grew while scrolling,
+   * a layer that covers the page. The list is kept for markPictures and for saves by place until the tab navigates.
+   */
+  async picturesAction({ tab: tabId, kinds, minSize, ref }) {
+    const tab = this.tab(tabId);
+    if (!tab) return outcome('NO_SUCH_TAB');
+    if (tab.page.url() === 'about:blank') return outcome('NO_PAGE', { message: 'navigate first' });
+    const startedAt = Date.now();
+    const budgetEndsAt = startedAt + SETTINGS.picturesBudgetMs;
+    let scopePath = null;
+    if (ref) {
+      const scope = await this.pathOfRef(tab, ref);
+      if (scope.reason) return outcome(scope.reason, { tab: tab.id, ref });
+      scopePath = scope.path;
+    }
+    const page = tab.page;
+    const heightOf = () => page.evaluate(() => Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight ?? 0)).catch(() => 0);
+    const heightBefore = await heightOf();
+    const cover = await readCoveringLayer(page);
+    await loadLazyContent(page, 30_000);
+    const placeholders = await page.evaluate(() => [...document.images].filter(image => (image.currentSrc || image.src || '').startsWith('data:') && [...image.attributes].some(attribute => /^data-(lazy-)?(src|srcset|original)$/.test(attribute.name))).length).catch(() => 0);
+    if (placeholders > 0 && Date.now() < budgetEndsAt - 20_000) await loadLazyContent(page, 30_000, { stepMs: 350, maxMs: 8000 });
+    const heightAfter = await heightOf();
+    const registry = tab.assets.forNavigation(tab.navigationId);
+    const pageAssets = [...await page.evaluate(collectAssetsInPage, { maxElements: 20_000 }), ...await page.evaluate(collectShadowPicturesInPage, { maxHosts: 2000 }).catch(() => [])];
+    const placeholderSelectors = pageAssets.filter(asset => asset.kind === 'image' && String(asset.url ?? '').startsWith('data:') && !asset.selector.includes('>>>')).map(asset => asset.selector);
+    if (placeholderSelectors.length) {
+      const lazyAddresses = await page.evaluate(readLazyAddressesInPage, { selectors: placeholderSelectors }).catch(() => ({}));
+      for (const asset of pageAssets) {
+        if (lazyAddresses[asset.selector]) Object.assign(asset, { url: lazyAddresses[asset.selector], lazy: true });
+      }
+    }
+    const { candidates, belowMinSize } = selectPictureCandidates(pageAssets, { kinds, minSize });
+    const read = await page.evaluate(readPictureContextInPage, {
+      candidates: candidates.map(asset => ({ selector: asset.selector, kind: asset.kind, url: asset.url ?? null, alt: asset.alt ?? null })),
+      scopePath, limits: CONTEXT_LIMITS, stackOverlap: STACK_OVERLAP, maxLayers: MAX_STACK_LAYERS,
+    });
+    const entries = buildPictureEntries(candidates, read.pictures, tab.responses, registry);
+    tab.pictureList = { navigationId: tab.navigationId, byId: new Map(entries.map(entry => [entry.id, entry])) };
+    const pictures = entries.slice(0, MAX_LISTED_PICTURES).map(({ selector, pseudo, cardBox, assetId, ...entry }) => entry);
+    const notRead = {
+      belowMinSize, collapsed: read.collapsed, iframes: read.iframes, notListed: Math.max(0, entries.length - MAX_LISTED_PICTURES),
+      ...(heightAfter > heightBefore + 200 ? { pageGrew: { fromHeight: heightBefore, toHeight: heightAfter } } : {}),
+      ...(cover ? { coveredBy: { kind: cover.kind, tag: cover.tag, id: cover.id } } : {}),
+    };
+    this.event('pictures', { tab: tab.id, pictures: entries.length, candidates: candidates.length, readMs: Date.now() - startedAt, ...notRead });
+    return outcome('OK', { tab: tab.id, url: page.url(), pictures, noPictureCards: read.noPictureCards, total: entries.length, notRead, pageHeight: heightAfter, readMs: Date.now() - startedAt });
+  }
+
+  /**
+   * One picture of listed pictures (ids of the last `pictures` list of this page, in the asked order): `sheet` = a
+   * tile per picture from the file the tab loaded; `crop` = each picture's card as painted; `page` = their page area
+   * viewport by viewport at half scale with a frame and the id on each (not while a layer covers the page). Drawn in a
+   * blank page of its own. What does not fit is named in `notMarked`.
+   */
+  async markPicturesAction({ tab: tabId, ids, picture }) {
+    const tab = this.tab(tabId);
+    if (!tab) return outcome('NO_SUCH_TAB');
+    if (tab.page.url() === 'about:blank') return outcome('NO_PAGE', { message: 'navigate first' });
+    const pictureList = tab.pictureList?.navigationId === tab.navigationId ? tab.pictureList : null;
+    if (!pictureList) return outcome('NOT_LISTED', { tab: tab.id, message: 'list the pictures of this page first (pictures)' });
+    const startedAt = Date.now();
+    const unknown = ids.filter(id => !pictureList.byId.has(id));
+    const { marked, area } = selectMarkArea(ids.filter(id => pictureList.byId.has(id)).map(id => pictureList.byId.get(id)), { picture });
+    let made = null;
+    let skipped = null;
+    if (picture === 'page' && area) {
+      const cover = await readCoveringLayer(tab.page);
+      if (cover) skipped = 'covered';
+      else made = await withDrawingPage(this.browser, drawPage => captureMarkedPagePicture({ page: tab.page, cdp: tab.cdp, drawPage, shown: marked, area }));
+    } else if (picture === 'sheet') {
+      made = await withDrawingPage(this.browser, drawPage => buildPictureSheet({ page: tab.page, drawPage, shown: marked, responseBody: url => this.bufferedBody(tab, url) }));
+    } else if (picture === 'crop') {
+      made = await withDrawingPage(this.browser, drawPage => buildCropPicture({ page: tab.page, cdp: tab.cdp, drawPage, shown: marked }));
+    }
+    if (made && Buffer.byteLength(made.content, 'base64') > MAX_IMAGE_BYTES) return outcome('TOO_LARGE', { tab: tab.id });
+    const markedIds = made ? marked.filter(entry => entry.inPicture).map(entry => entry.id) : [];
+    const notMarked = marked.filter(entry => !made || !entry.inPicture).map(entry => ({ id: entry.id, why: skipped ?? (entry.offScreen && picture !== 'sheet' ? 'offScreen' : 'noRoom') }));
+    this.event('picturesMarked', { tab: tab.id, picture, marked: markedIds.length, notMarked: notMarked.length, unknown: unknown.length, viewports: made?.viewports ?? null, waitedMs: made?.waitedMs ?? null, markMs: Date.now() - startedAt });
+    return outcome('OK', { tab: tab.id, url: tab.page.url(), picture: made ? { mode: picture, ...made } : null, ...(skipped ? { skipped } : {}), marked: markedIds, notMarked, unknown, markMs: Date.now() - startedAt });
+  }
+
+  /**
+   * The page boxes (page coordinates) of marks: picture ids of the last list (`a5`, `a5#2`), asset ids, refs.
+   *
+   * @returns {Promise<{marks: {label: string, box: object}[], unmarked: string[]}>}
+   */
+  async markBoxes(tab, labels) {
+    const pictureList = tab.pictureList?.navigationId === tab.navigationId ? tab.pictureList : null;
+    const registry = tab.assets.forNavigation(tab.navigationId);
+    const scroll = await tab.page.evaluate(() => ({ x: window.scrollX, y: window.scrollY })).catch(() => ({ x: 0, y: 0 }));
+    const marks = [];
+    const unmarked = [];
+    for (const label of labels) {
+      let locator = null;
+      if (/^a\d/.test(label)) {
+        const selector = pictureList?.byId.get(label)?.selector ?? registry.entry(assetIdOfOccurrence(label))?.selector ?? null;
+        if (selector) locator = tab.page.locator(locatorSelectorOf(selector)).first();
+      } else {
+        const resolved = await this.resolveRef(tab, label);
+        if (!resolved.reason) locator = resolved.locator.first();
+      }
+      const box = locator ? await locator.boundingBox({ timeout: 2000 }).catch(() => null) : null;
+      if (!box || box.width < 1 || box.height < 1) {
+        unmarked.push(label);
+        continue;
+      }
+      marks.push({ label, box: { x: box.x + scroll.x, y: box.y + scroll.y, width: box.width, height: box.height } });
+    }
+    return { marks, unmarked };
   }
 
   /**

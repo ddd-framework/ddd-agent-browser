@@ -296,7 +296,47 @@ the guarded fetch instead). Answer:
 ```
 
 Skip reasons: `NOT_FOUND` (unknown id, page changed), `STALE_REF`, `NOT_BUFFERED`, `NO_SOURCE`, `NO_SVG`,
-`NOT_AN_ELEMENT`, `NOT_VISIBLE`, `TOO_LARGE` (over `maxFileBytes`), `CAPTURE_STORE_FULL`, `ACTION_FAILED`.
+`NOT_AN_ELEMENT`, `NOT_VISIBLE`, `TOO_LARGE` (over `maxFileBytes`), `CAPTURE_STORE_FULL`, `ACTION_FAILED`, `MOVED`
+(a picture place whose live file differs from the listed one, and the listed file could not be fetched).
+
+### Pictures with their text (`pictures`, `markPictures`; feature `pictureContext`)
+
+`pictures` (`{kinds?: image|background|svg, minSize?: 0–2000 (default 48), ref?}`) lists every picture of the tab's
+page with the text that belongs to it, one entry per place in page order: `a5`, the same file in another place
+`a5#2` (an id never stands for two records), copies of a carousel with the same text one entry with `uses`. Before it
+reads, the page is scrolled through (lazy pictures; a second slower pass while placeholders remain); a page that grew
+on the way is named (`notRead.pageGrew`). The reader (`lib/analysis/picture-context.mjs`, fixed script, no code from
+the caller) walks open shadow roots and never reads frames (counted). Per picture:
+
+- **card**: from the picture upwards while the parent holds no second picture and is no landmark (`main`, `header`,
+  `footer`, `nav`, `section`, `form`); the text is cut at 600 characters;
+- **stack**: pictures on each other inside one card (overlap over 0.6, comparable size, no slider), at most 3; the one
+  visible at rest leads, the others are `layerIds`; a fade slider is never merged;
+- **context**: caption (`figcaption`), heading, text, price (a struck one as `was`), mail and phone (also from
+  `mailto:`/`tel:`), text the card hides (`hidden`, ≤ 80 characters), link (http(s) only), the section heading;
+  without text in the card the text before or after (geometry, row order for group rows; `after` stops at headings);
+  a short marker (①, 1, A) is looked up in a legend list;
+- **via** (`card`, `caption`, `legend`, `before`, `after`, `order`, `hidden`, `alt`, `file`) and **weak** (the pairing
+  may be wrong);
+- `noPictureCards`: siblings like the pictured cards without a picture (a person without a photo).
+
+Not listed but counted (`notRead`): below `minSize` (the larger of shown and natural size), in a closed or hidden part
+(`collapsed`), frames, beyond the list cap (`notListed`), a covering layer (`coveredBy`). Budget
+`RENDER_PICTURES_BUDGET_MS` (45,000), deadline `RENDER_DEADLINE_PICTURES_MS` (60,000).
+
+`markPictures` (`{ids: 1–60, picture: sheet|crop|page}`, after a `pictures` list of the same page, else `NOT_LISTED`)
+draws one JPEG in a blank page of its own (never in the site's page, every route of it aborted):
+
+- `sheet`: a tile per id from the file the tab loaded (network buffer, else the element as painted), id on each, 640 px
+  wide, at most 48 tiles;
+- `crop`: each id's card as the page paints it (cut 400 px below the picture, at most 900 px), two columns, at most 12;
+- `page`: the page area of the ids (at most 6,000 px), viewport by viewport at half scale, a frame and the id on each;
+  each viewport waits up to 1.5 s for its pictures to stand (loaded, fully opaque, boxes still); fixed bars are hidden
+  from the second viewport on; scroll and bars are restored after. A covering layer skips it (`skipped: covered`).
+
+Answer `{picture, marked[], notMarked[{id, why}], unknown[]}`. `screenshot` takes `marks` (picture ids or refs): the
+viewport or the `fullPage` part at 640 px with the same frames. `saveAssets` takes place ids and checks the live
+address of the place against the listed file.
 
 ### Logo (`logo`)
 
@@ -611,8 +651,9 @@ transfer 500 MB (was 200 MB), snapshot 60,000 characters (was 20,000).
 | `RENDER_ELEMENT_ACTION_TIMEOUT_MS` | 10,000 | one click, fill, select or key press on an element |
 | `RENDER_CONSENT_BUDGET_MS` | 4000 | the cookie banner after a navigation |
 | `RENDER_NETWORK_IDLE_MS` | 500 | quiet network that counts as idle (stateless) |
-| `RENDER_DEADLINE_<ACTION>_MS` | navigate 45,000, analyse 60,000, tabs 45,000, screenshot 40,000, files 60,000, act 45,000, page snapshot 180,000, assets 60,000, save assets 60,000, logo 60,000, upload 30,000 | the deadline of a session action (`RENDER_DEADLINE_PAGE_SNAPSHOT_MS`, `RENDER_DEADLINE_SAVE_ASSETS_MS`, …) |
+| `RENDER_DEADLINE_<ACTION>_MS` | navigate 45,000, analyse 60,000, tabs 45,000, screenshot 40,000, files 60,000, act 45,000, page snapshot 180,000, assets 60,000, save assets 60,000, logo 60,000, upload 30,000, pictures 60,000, mark pictures 60,000 | the deadline of a session action (`RENDER_DEADLINE_PAGE_SNAPSHOT_MS`, `RENDER_DEADLINE_SAVE_ASSETS_MS`, …) |
 | `RENDER_DEADLINE_CAPTURE_MS` | 180,000 | `analyse capture` |
+| `RENDER_PICTURES_BUDGET_MS` | 45,000 | the read budget of `pictures` (scroll, lazy pictures, context); what is not read in it is counted |
 | `RENDER_FALLBACK_EXTRA_MS` | 30,000 | extra time of a stateless screenshot for the fallback engine |
 | `RENDER_FETCH_TIMEOUT_MS` / `RENDER_FETCH_MAX_REDIRECTS` | 20,000 / 5 | the guarded fetch of one asset or logo file |
 
@@ -751,6 +792,7 @@ curl -s localhost:18080/healthz
 curl -s localhost:18080/browser/session/navigate -d '{"url":"https://example.com/"}' | jq '.data | {reason, sessionKey, snapshot}'
 
 cd renderer && npm ci && npm test            # unit tests (no browser)
+npm run test:local                            # the picture reader in a local Chrome against the fixture pages (no image)
 npm run test:integration                      # the image against fixture pages (Docker)
 RENDER_IMAGE=ddd-browser-renderer:test node --test --test-concurrency=1 test/integration/peers.test.mjs   # three pods in one Docker network
 ```

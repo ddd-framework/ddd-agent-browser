@@ -26,6 +26,9 @@ class AgentBrowserModule extends DDDModule
     /** @var string The storage facts port of ddd-agents: the web download folder's place for `describeStorage` registers only beside it */
     public const string STORAGE_FACTS_PROVIDER_CLASS = 'DDD\\Domain\\AI\\Services\\Storage\\AgentStorageFactsProvider';
 
+    /** @var string The harness packages port of ddd-agents' evaluation: the harness-only drift tool registers only beside it */
+    public const string EVAL_HARNESS_PACKAGES_PROVIDER_CLASS = 'DDD\\Domain\\AI\\Services\\Eval\\AgentEvalHarnessPackagesProvider';
+
     public static function getSourcePath(): string
     {
         return __DIR__ . '/../..';
@@ -57,6 +60,7 @@ class AgentBrowserModule extends DDDModule
             'DDD\\Domain\\AI\\Services\\Browser\\PageText\\' => self::WEB_PAGE_TEXT_SOURCE_CLASS,
             'DDD\\Domain\\AI\\Services\\Browser\\Installation\\' => self::FEATURE_TABLE_CONDITION_PROVIDER_CLASS,
             'DDD\\Domain\\AI\\Services\\Browser\\Agents\\Storage\\' => self::STORAGE_FACTS_PROVIDER_CLASS,
+            'DDD\\Domain\\AI\\Services\\Browser\\Agents\\Evals\\' => self::EVAL_HARNESS_PACKAGES_PROVIDER_CLASS,
         ];
     }
 }

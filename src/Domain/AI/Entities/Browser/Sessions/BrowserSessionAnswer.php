@@ -31,6 +31,10 @@ use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserLogoCandidate;
 use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserLogoCandidates;
 use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserPageAsset;
 use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserPageAssets;
+use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserPageAssetContext;
+use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserPageAssetContexts;
+use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserPagePictures;
+use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserMarkedPicture;
 use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserSessionLimits;
 use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserSubmission;
 use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserSubmissionField;
@@ -124,6 +128,12 @@ class BrowserSessionAnswer extends ValueObject
 
     public ?bool $imageTruncated = null;
 
+    /** @var string[] `screenshot` with `marks`: the ids and refs marked in the picture */
+    public array $markedIds = [];
+
+    /** @var string[] `screenshot` with `marks`: the ids and refs not found or not in view */
+    public array $unmarkedIds = [];
+
     public ?BrowserTabs $tabs = null;
 
     /** @var string|null `analyse design`: the design tokens as JSON (the content of design-tokens.json) */
@@ -192,6 +202,12 @@ class BrowserSessionAnswer extends ValueObject
 
     /** @var BrowserPageAssets|null `assets`: one page of the asset list */
     public ?BrowserPageAssets $pageAssets = null;
+
+    /** @var BrowserPagePictures|null `pictures`: every picture of the page with its context */
+    public ?BrowserPagePictures $pagePictures = null;
+
+    /** @var BrowserMarkedPicture|null `markPictures`: the picture of listed pictures */
+    public ?BrowserMarkedPicture $markedPicture = null;
 
     /** @var BrowserLogoCandidates|null `logo`: the candidates of the ranking, best first */
     public ?BrowserLogoCandidates $logoCandidates = null;
@@ -285,6 +301,8 @@ class BrowserSessionAnswer extends ValueObject
             $this->imageWidth = isset($data->width) && is_numeric($data->width) ? (int)$data->width : null;
             $this->imageHeight = isset($data->height) && is_numeric($data->height) ? (int)$data->height : null;
             $this->imageTruncated = isset($data->truncated) ? (bool)$data->truncated : null;
+            $this->markedIds = static::readStringList($data, 'marked');
+            $this->unmarkedIds = static::readStringList($data, 'unmarked');
         }
         $this->tabs = static::readTabs($data);
         if (isset($data->tokens)) {
@@ -330,6 +348,14 @@ class BrowserSessionAnswer extends ValueObject
         $this->uploadComplete = is_bool($data->complete ?? null) ? $data->complete : null;
         if ($this->action === BrowserRendererContract::SESSION_ACTION_ASSETS) {
             $this->pageAssets = static::readPageAssets($data);
+            return;
+        }
+        if ($this->action === BrowserRendererContract::SESSION_ACTION_PICTURES) {
+            $this->pagePictures = static::readPagePictures($data);
+            return;
+        }
+        if ($this->action === BrowserRendererContract::SESSION_ACTION_MARK_PICTURES) {
+            $this->markedPicture = static::readMarkedPicture($data);
             return;
         }
         if ($this->action === BrowserRendererContract::SESSION_ACTION_LOGO) {
@@ -594,28 +620,121 @@ class BrowserSessionAnswer extends ValueObject
             }
         }
         foreach (is_array($data->assets ?? null) ? $data->assets : [] as $assetData) {
-            if (!is_object($assetData) || static::readString($assetData, 'id') === null) {
-                continue;
+            $browserPageAsset = static::readPageAsset($assetData);
+            if ($browserPageAsset !== null) {
+                $browserPageAssets->add($browserPageAsset);
             }
-            $browserPageAsset = new BrowserPageAsset();
-            $browserPageAsset->id = static::readString($assetData, 'id');
-            $browserPageAsset->kind = static::readString($assetData, 'kind');
-            $browserPageAsset->region = static::readString($assetData, 'region');
-            $browserPageAsset->url = static::readString($assetData, 'url');
-            $browserPageAsset->mimeType = static::readString($assetData, 'mime');
-            $browserPageAsset->size = static::readInteger($assetData, 'size');
-            $browserPageAsset->status = static::readInteger($assetData, 'status');
-            $browserPageAsset->width = static::readInteger($assetData, 'width');
-            $browserPageAsset->height = static::readInteger($assetData, 'height');
-            $browserPageAsset->naturalWidth = static::readInteger($assetData, 'naturalWidth');
-            $browserPageAsset->naturalHeight = static::readInteger($assetData, 'naturalHeight');
-            $browserPageAsset->alt = is_string($assetData->alt ?? null) ? $assetData->alt : null;
-            $browserPageAsset->ref = static::readString($assetData, 'ref');
-            $browserPageAsset->isBuffered = (bool)($assetData->buffered ?? false);
-            $browserPageAsset->largestUrl = static::readString($assetData, 'largestUrl');
-            $browserPageAssets->add($browserPageAsset);
         }
         return $browserPageAssets;
+    }
+
+    /** One asset of the list (or one picture of `pictures`); null for an entry without an id */
+    protected static function readPageAsset(mixed $assetData): ?BrowserPageAsset
+    {
+        if (!is_object($assetData) || static::readString($assetData, 'id') === null) {
+            return null;
+        }
+        $browserPageAsset = new BrowserPageAsset();
+        $browserPageAsset->id = static::readString($assetData, 'id');
+        $browserPageAsset->kind = static::readString($assetData, 'kind');
+        $browserPageAsset->region = static::readString($assetData, 'region');
+        $browserPageAsset->url = static::readString($assetData, 'url');
+        $browserPageAsset->mimeType = static::readString($assetData, 'mime');
+        $browserPageAsset->size = static::readInteger($assetData, 'size');
+        $browserPageAsset->status = static::readInteger($assetData, 'status');
+        $browserPageAsset->width = static::readInteger($assetData, 'width');
+        $browserPageAsset->height = static::readInteger($assetData, 'height');
+        $browserPageAsset->naturalWidth = static::readInteger($assetData, 'naturalWidth');
+        $browserPageAsset->naturalHeight = static::readInteger($assetData, 'naturalHeight');
+        $browserPageAsset->alt = is_string($assetData->alt ?? null) ? $assetData->alt : null;
+        $browserPageAsset->ref = static::readString($assetData, 'ref');
+        $browserPageAsset->isBuffered = (bool)($assetData->buffered ?? false);
+        $browserPageAsset->largestUrl = static::readString($assetData, 'largestUrl');
+        return $browserPageAsset;
+    }
+
+    protected static function readPagePictures(object $data): BrowserPagePictures
+    {
+        $browserPagePictures = new BrowserPagePictures();
+        $browserPagePictures->total = static::readInteger($data, 'total');
+        $browserPagePictures->readMs = static::readInteger($data, 'readMs');
+        foreach (is_array($data->pictures ?? null) ? $data->pictures : [] as $pictureData) {
+            $browserPageAsset = static::readPageAsset($pictureData);
+            if ($browserPageAsset === null || preg_match(BrowserRendererContract::PICTURE_ID_PATTERN, (string)$browserPageAsset->id) !== 1) {
+                continue;
+            }
+            $browserPageAsset->context = BrowserPageAssetContext::fromRendererData($pictureData->context ?? null) ?? new BrowserPageAssetContext();
+            $via = static::readString($pictureData, 'via');
+            $browserPageAsset->via = $via !== null && preg_match('/^[a-z]{1,12}$/', $via) === 1 ? $via : null;
+            $browserPageAsset->isWeak = (bool)($pictureData->weak ?? false);
+            $browserPageAsset->layers = static::readInteger($pictureData, 'layers');
+            $browserPageAsset->layerIds = array_values(array_diff(array_filter(static::readStringList($pictureData, 'layerIds'), static fn (string $layerId): bool => preg_match(BrowserRendererContract::PICTURE_ID_PATTERN, $layerId) === 1), [$browserPageAsset->id]));
+            $browserPageAsset->isOffScreen = (bool)($pictureData->offScreen ?? false);
+            $browserPageAsset->uses = static::readInteger($pictureData, 'uses');
+            $browserPageAsset->top = is_object($pictureData->box ?? null) ? static::readInteger($pictureData->box, 'y') : null;
+            if (is_object($pictureData->attributes ?? null)) {
+                $words = [];
+                foreach (['id', 'class', 'title', 'cardClass'] as $attributeName) {
+                    $value = static::readString($pictureData->attributes, $attributeName);
+                    if ($value !== null) {
+                        $words[] = mb_substr($value, 0, 120);
+                    }
+                }
+                $browserPageAsset->attributeWords = $words !== [] ? implode(' ', $words) : null;
+            }
+            $browserPagePictures->add($browserPageAsset);
+        }
+        $browserPagePictures->noPictureCards = new BrowserPageAssetContexts();
+        foreach (is_array($data->noPictureCards ?? null) ? array_slice($data->noPictureCards, 0, 60) : [] as $cardData) {
+            $browserPageAssetContext = is_object($cardData) ? BrowserPageAssetContext::fromRendererData($cardData->context ?? null) : null;
+            if ($browserPageAssetContext === null || $browserPageAssetContext->hasNoText()) {
+                continue;
+            }
+            $browserPageAssetContext->top = is_object($cardData->box ?? null) ? static::readInteger($cardData->box, 'y') : null;
+            $browserPagePictures->noPictureCards->add($browserPageAssetContext);
+        }
+        $notReadData = is_object($data->notRead ?? null) ? $data->notRead : new \stdClass();
+        $browserPagePictures->belowMinSizeCount = static::readInteger($notReadData, 'belowMinSize');
+        $browserPagePictures->collapsedCount = static::readInteger($notReadData, 'collapsed');
+        $browserPagePictures->iframeCount = static::readInteger($notReadData, 'iframes');
+        $browserPagePictures->notListedCount = static::readInteger($notReadData, 'notListed');
+        if (is_object($notReadData->pageGrew ?? null)) {
+            $browserPagePictures->pageGrewFromHeight = static::readInteger($notReadData->pageGrew, 'fromHeight');
+            $browserPagePictures->pageGrewToHeight = static::readInteger($notReadData->pageGrew, 'toHeight');
+        }
+        if (is_object($notReadData->coveredBy ?? null)) {
+            $coverTag = mb_substr((string)static::readString($notReadData->coveredBy, 'tag'), 0, 30);
+            $coverId = mb_substr((string)static::readString($notReadData->coveredBy, 'id'), 0, 60);
+            $browserPagePictures->coveredBy = ($coverTag !== '' ? $coverTag : 'element') . ($coverId !== '' ? '#' . $coverId : '');
+        }
+        return $browserPagePictures;
+    }
+
+    protected static function readMarkedPicture(object $data): BrowserMarkedPicture
+    {
+        $browserMarkedPicture = new BrowserMarkedPicture();
+        $pictureData = is_object($data->picture ?? null) ? $data->picture : null;
+        if ($pictureData !== null) {
+            $browserMarkedPicture->mode = static::readString($pictureData, 'mode');
+            $browserMarkedPicture->content = static::readString($pictureData, 'content');
+            $browserMarkedPicture->format = static::readString($pictureData, 'format');
+            $browserMarkedPicture->width = static::readInteger($pictureData, 'width');
+            $browserMarkedPicture->height = static::readInteger($pictureData, 'height');
+            $browserMarkedPicture->missingTiles = static::readInteger($pictureData, 'missingTiles');
+            $browserMarkedPicture->viewports = static::readInteger($pictureData, 'viewports');
+            $browserMarkedPicture->waitedMs = static::readInteger($pictureData, 'waitedMs');
+            $browserMarkedPicture->timedOutViewports = static::readInteger($pictureData, 'timedOutViewports');
+        }
+        $browserMarkedPicture->markedIds = static::readStringList($data, 'marked');
+        $browserMarkedPicture->unknownIds = static::readStringList($data, 'unknown');
+        foreach (is_array($data->notMarked ?? null) ? $data->notMarked : [] as $notMarkedData) {
+            $notMarkedId = is_object($notMarkedData) ? static::readString($notMarkedData, 'id') : null;
+            if ($notMarkedId !== null && preg_match(BrowserRendererContract::PICTURE_ID_PATTERN, $notMarkedId) === 1) {
+                $browserMarkedPicture->notMarkedReasons[$notMarkedId] = mb_substr((string)static::readString($notMarkedData, 'why'), 0, 20);
+            }
+        }
+        $browserMarkedPicture->skipped = static::readString($data, 'skipped');
+        return $browserMarkedPicture;
     }
 
     protected static function readTabs(object $data): ?BrowserTabs

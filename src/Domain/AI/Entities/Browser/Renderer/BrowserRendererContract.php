@@ -46,13 +46,18 @@ class BrowserRendererContract
     /** @var string The logo candidates with a contact sheet, or the files of one candidate (feature `logoCandidates`) */
     public const string SESSION_ACTION_LOGO = 'logo';
     public const string SESSION_ACTION_UPLOAD = 'upload';
+    /** @var string Every picture of the page with its context, one entry per place (feature `pictureContext`) */
+    public const string SESSION_ACTION_PICTURES = 'pictures';
+    /** @var string One picture of listed pictures: `sheet`, `crop` or `page`, the ids marked (feature `pictureContext`) */
+    public const string SESSION_ACTION_MARK_PICTURES = 'markPictures';
 
     /** @var string[] Every session route segment */
     public const array SESSION_ACTIONS = [
         self::SESSION_ACTION_OPEN, self::SESSION_ACTION_NAVIGATE, self::SESSION_ACTION_SNAPSHOT, self::SESSION_ACTION_ACT,
         self::SESSION_ACTION_SCREENSHOT, self::SESSION_ACTION_TABS, self::SESSION_ACTION_ANALYSE, self::SESSION_ACTION_FILES,
         self::SESSION_ACTION_LOG, self::SESSION_ACTION_CLOSE, self::SESSION_ACTION_PAGE_SNAPSHOT, self::SESSION_ACTION_ASSETS,
-        self::SESSION_ACTION_SAVE_ASSETS, self::SESSION_ACTION_LOGO, self::SESSION_ACTION_UPLOAD,
+        self::SESSION_ACTION_SAVE_ASSETS, self::SESSION_ACTION_LOGO, self::SESSION_ACTION_UPLOAD, self::SESSION_ACTION_PICTURES,
+        self::SESSION_ACTION_MARK_PICTURES,
     ];
 
     /** @var string The analysis that answers a page as files for a download (without bytes) */
@@ -84,6 +89,42 @@ class BrowserRendererContract
 
     /** @var string Feature: the limits come from the environment and `/healthz` names them (`snapshotMaxChars`, `maxTabs`, …) */
     public const string FEATURE_CONFIGURABLE_LIMITS = 'configurableLimits';
+
+    /**
+     * @var string Feature: `pictures` and `markPictures`, ids of picture places (`a5#2`) in `saveAssets` (checked
+     *      against the listed file), `marks` of `screenshot`
+     */
+    public const string FEATURE_PICTURE_CONTEXT = 'pictureContext';
+
+    /** @var string[] The kinds `pictures` reads */
+    public const array PICTURE_KINDS = ['image', 'background', 'svg'];
+
+    /** @var string `markPictures`: a tile per picture from the file the tab loaded */
+    public const string PICTURE_MODE_SHEET = 'sheet';
+
+    /** @var string `markPictures`: each picture's card as the page paints it */
+    public const string PICTURE_MODE_CROP = 'crop';
+
+    /** @var string `markPictures`: the page area of the pictures, viewport by viewport, a frame and the id on each */
+    public const string PICTURE_MODE_PAGE = 'page';
+
+    /** @var string[] The pictures `markPictures` makes */
+    public const array PICTURE_MODES = [self::PICTURE_MODE_SHEET, self::PICTURE_MODE_CROP, self::PICTURE_MODE_PAGE];
+
+    /** @var int Ids one `markPictures` call (and the `marks` of a screenshot) takes */
+    public const int MAX_MARKED_PICTURES = 60;
+
+    /** @var int The shortest side `minSize` may ask for */
+    public const int MAX_PICTURE_MIN_SIZE = 2000;
+
+    /** @var string The pattern of the id of a picture place (`a5`, the second place of the same file `a5#2`) */
+    public const string PICTURE_ID_PATTERN = '/^a\d{1,7}(#\d{1,3})?$/';
+
+    /** @var string `markPictures` before a `pictures` list of the tab's page */
+    public const string REASON_NOT_LISTED = 'NOT_LISTED';
+
+    /** @var string A save of a picture place the page swapped or moved, whose listed file could not be fetched */
+    public const string SKIP_REASON_MOVED = 'MOVED';
 
     /** @var int The longest snapshot page a renderer without `configurableLimits` takes (`maxChars`) */
     public const int LEGACY_SNAPSHOT_MAX_CHARS = 20000;

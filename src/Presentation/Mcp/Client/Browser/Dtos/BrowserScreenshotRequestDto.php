@@ -18,6 +18,10 @@ class BrowserScreenshotRequestDto extends RequestDto
     #[Parameter(in: Parameter::BODY, required: false)]
     public ?string $ref = null;
 
+    /** @var string[] Picture ids (`a3`, `a3#2`) or refs (`e5`) to mark: a frame and the id on each, 640 px wide (viewport or fullPagePart) */
+    #[Parameter(in: Parameter::BODY, required: false)]
+    public array $marks = [];
+
     /** @var int|null The part of the full page: 1 = the top 4,000 px, 2 = the next, … */
     #[Parameter(in: Parameter::BODY, required: false)]
     public ?int $part = null;

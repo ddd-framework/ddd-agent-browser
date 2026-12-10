@@ -1,5 +1,60 @@
 # Changelog
 
+## Unreleased
+
+Renderer and PHP: a new renderer image is needed (feature `pictureContext`). PHP offers the new tool only when the
+renderer names the feature; a place id, `marks` or a picture list against an older renderer is refused with
+"renderer too old" before any call.
+
+- feat(agents): `browserListPictures` (package `AgentWebPicturesMCPPackage`, `agent.web.downloads.pictures`, bind it
+  to `Agent.Web.Downloads`): the pictures of the session's page with the text that belongs to each, for work that
+  saves pictures under a record's name (team photos, products, gallery captions).
+  - One line per place: `a5`, the same file in another place `a5#2`, copies of a carousel one line `3×`; size,
+    heading, `caption:`, text, price and `was` (struck price), `legend:` (a marker ① resolved in its legend),
+    `before:`/`after:` for a bare picture, `hidden:` (hover text, ≤ 80 characters, unconfirmed), `stack with` (other
+    layers of a hover swap), file name; with `details` link, mail and phone. Lines grouped by section heading; `no
+    picture` lines for cards like the others without a picture. All page text in one untrusted passage.
+  - `via` per line (card, caption, legend, before, after, order, hidden, alt, file) and `?` when the pairing may be
+    wrong; the header counts what was not read (below `minSize`, hidden or collapsed parts, iframes, a page that grew
+    while loading, a covering layer).
+  - `kinds` image|background|svg (default image, background), `match` (PCRE in PHP over path, alt, region and the
+    picture's text and id/class words; the renderer never runs a pattern of the model), `regions`, `ref`, `minSize`
+    (default 48, the larger of shown and natural size), `limit` (30, at most 60), `cursor`, `urls` name|relative|full|none.
+  - `picture` none (default) | sheet | crop | page with `ids` (default the shown lines): a second renderer call draws
+    one JPEG with the id on each picture, handed to the model in pieces of 1,500 px; never for a model that sees no
+    images (`AIConversation::findEffectiveModelHasVision()`).
+  - Outcome `web.picturesListed` (`BrowserDownloadOutcomesService::buildOutcomeOfPictureList()`).
+- feat(agents): `browserSaveAssets` takes place ids of `browserListPictures` (`a5#2`) and `names`, a list parallel to
+  `ids`: each file is named after the record (`jane-doe.jpg`, no id prefix), a second file of the same name gets `-2`.
+  The renderer checks the place's live address against the listed file; a swapped picture is saved from the listed
+  file (buffer, else a guarded fetch, largest srcset first), else skipped `MOVED`.
+- feat(agents): `browserScreenshot` `marks`: picture ids or refs framed and labelled, 640 px wide (viewport or a
+  fullPagePart).
+- Shared filter DTO `PageAssetsFilterRequestDto` (`browserListAssets` and `browserListPictures`);
+  `BrowserPageAssetsFilter` reads a picture's context; `BrowserPageAsset` carries `context`
+  (`BrowserPageAssetContext`), `via`, `isWeak`, `layers`, `layerIds`, `isOffScreen`, `uses`, `top`, `attributeWords`;
+  `BrowserSessionAnswer::$pagePictures` (`BrowserPagePictures`, its cards without a picture as the set
+  `BrowserPageAssetContexts`), `$markedPicture` (`BrowserMarkedPicture`); the lines of a list as
+  `BrowserPictureLines` of `BrowserPictureLine` (a picture or a card);
+  `$markedIds`, `$unmarkedIds`; `BrowserAgentSessionsService::hasRendererFeature()`; contract constants
+  `SESSION_ACTION_PICTURES`, `SESSION_ACTION_MARK_PICTURES`, `FEATURE_PICTURE_CONTEXT`, `PICTURE_KINDS`,
+  `PICTURE_MODES`, `PICTURE_ID_PATTERN`, `MAX_MARKED_PICTURES`, `REASON_NOT_LISTED`, `SKIP_REASON_MOVED`.
+- Renderer: actions `pictures` and `markPictures` (deadlines `RENDER_DEADLINE_PICTURES_MS`,
+  `RENDER_DEADLINE_MARK_PICTURES_MS`, 60 s; read budget `RENDER_PICTURES_BUDGET_MS`, 45 s), `screenshot` `marks`,
+  `saveAssets` place ids with the address check; the lazy-load scroll finds a scrolling body or wrapper and scrolls
+  without smooth scrolling. Drawing happens in a blank page of its own. `npm run test:local` runs the reader against
+  generic fixture pages in a local Chrome.
+- feat(evals): `checkEvalPicturePageDrift` (package `BrowserEvalHarnessMCPPackage`, `agent.web.evalHarness`, bound to
+  no skill): the drift check of an evaluation case over a live page for ddd-agents' `drift` block. It lists the page's
+  pictures in a session of its own (kinds and `minSize` as `browserListPictures`) and answers
+  `{drifted, detail, pictureCount, contentHash}`: drifted when the number of places or the content hash (sha256 of the
+  sorted distinct file names, 16 hex characters, `buildContentHash()`) differs from the gold's. Refuses a call that is
+  no harness call. Reaches the harness through `BrowserEvalHarnessPackagesProviderService` (ddd-agents'
+  `AgentEvalHarnessPackagesProvider`, registered only beside a ddd-agents that has it:
+  `AgentBrowserModule::EVAL_HARNESS_PACKAGES_PROVIDER_CLASS`) while the renderer names `pictureContext`.
+- Skills: `Agent.Web.Downloads` names `browserListPictures` (check `?` lines with a sheet, hover text is unconfirmed,
+  save with `names`); `Agent.Web.Browser` names it and the screenshot `marks`.
+
 ## 0.12.0
 
 PHP only (the renderer is unchanged).

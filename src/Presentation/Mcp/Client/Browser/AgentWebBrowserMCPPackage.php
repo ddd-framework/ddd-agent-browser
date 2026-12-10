@@ -413,10 +413,12 @@ class AgentWebBrowserMCPPackage extends AgentWebSavesMCPPackage
     /**
      * Pictures of the session's current state (after clicks, a closed banner, scrolling): the viewport, one element by
      * ref, or one part of the full page (`fullPagePart`, part 1 = the top 4,000 px as two pictures). Describe what you
-     * see before you open the next part. Needs a vision-capable model.
+     * see before you open the next part. `marks`: picture ids of browserListPictures (`a5`, `a5#2`) or refs (`e3`)
+     * framed and labelled in the picture (viewport or fullPagePart, 640 px wide). Needs a vision-capable model.
      *
      * @example {}
      * @example {"target": "element", "ref": "e3"}
+     * @example {"marks": ["a4", "a5", "e12"]}
      * @example {"target": "fullPagePart", "part": 2}
      */
     #[MCPTool]
@@ -440,8 +442,13 @@ class AgentWebBrowserMCPPackage extends AgentWebSavesMCPPackage
             static::throwUnlessValidRef($requestDto->ref, __FUNCTION__, true);
         }
         $part = max(1, (int)($requestDto->part ?? 1));
+        $marks = static::readScreenshotMarks($requestDto->marks, $target);
+        if ($marks !== [] && !$browserAgentSessionsService->hasRendererFeature(BrowserRendererContract::FEATURE_PICTURE_CONTEXT)) {
+            throw new BadRequestException(AgentWebPicturesMCPPackage::RENDERER_TOO_OLD_TEXT);
+        }
         $browserSession = $browserAgentSessionsService->findSessionOfCall($callProvenance, false);
         $browserSessionRequest = BrowserSessionRequest::forAction(BrowserRendererContract::SESSION_ACTION_SCREENSHOT, $browserSession->sessionKey);
+        $browserSessionRequest->marks = $marks !== [] ? $marks : null;
         $browserSessionRequest->target = $target === 'fullPagePart' ? 'fullPage' : $target;
         $browserSessionRequest->ref = $target === 'element' ? $requestDto->ref : null;
         $browserSessionRequest->format = 'png';
@@ -462,17 +469,48 @@ class AgentWebBrowserMCPPackage extends AgentWebSavesMCPPackage
         }
         $mcpToolResponse = new MCPToolResponse();
         $mcpToolResponse->addTextContent(sprintf(
-            '%s of %s · %d×%d px%s',
+            '%s of %s · %d×%d px%s%s',
             $target === 'fullPagePart' ? 'Part ' . $part . ' (from ' . number_format(($part - 1) * BrowserAgentAnswersService::SCREENSHOT_PART_HEIGHT) . ' px)' : ucfirst($target),
             $browserSession->currentUrl ?? 'the page',
             (int)$browserSessionAnswer->imageWidth,
             (int)$browserSessionAnswer->imageHeight,
-            $browserSessionAnswer->imageTruncated ? ' · cut at the bottom (open the next part)' : ''
+            $browserSessionAnswer->imageTruncated ? ' · cut at the bottom (open the next part)' : '',
+            $marks !== [] ? ' · marked ' . (count($browserSessionAnswer->markedIds) > 0 ? implode(', ', array_slice($browserSessionAnswer->markedIds, 0, 60)) : 'none') . ($browserSessionAnswer->unmarkedIds !== [] ? ' · not in this picture: ' . implode(', ', array_slice($browserSessionAnswer->unmarkedIds, 0, 60)) : '') : ''
         ));
+        $pictureMimeType = $browserSessionAnswer->imageFormat === 'jpeg' ? 'image/jpeg' : 'image/png';
         foreach ($pictures as $picture) {
-            $mcpToolResponse->addImageContent($picture, 'image/png');
+            $mcpToolResponse->addImageContent($picture, $pictureMimeType);
         }
         return $mcpToolResponse;
+    }
+
+    /**
+     * The `marks` of a screenshot: picture ids (`a5`, `a5#2`) or refs (`e3`), each once, at most
+     * {@see BrowserRendererContract::MAX_MARKED_PICTURES}; not with `target: element`.
+     *
+     * @param array $marks
+     * @return string[]
+     */
+    public static function readScreenshotMarks(array $marks, string $target): array
+    {
+        $readMarks = [];
+        foreach ($marks as $mark) {
+            $mark = trim((string)$mark);
+            if ($mark === '') {
+                continue;
+            }
+            if (preg_match(BrowserRendererContract::PICTURE_ID_PATTERN, $mark) !== 1 && preg_match(BrowserRendererContract::REF_PATTERN, $mark) !== 1) {
+                throw new BadRequestException('`marks` takes picture ids (`a5`, `a5#2`) or refs (`e3`); `' . mb_substr($mark, 0, 40) . '` is neither.');
+            }
+            $readMarks[$mark] = $mark;
+        }
+        if ($readMarks !== [] && $target === 'element') {
+            throw new BadRequestException('`marks` work on the viewport or a fullPagePart, not on one element.');
+        }
+        if (count($readMarks) > BrowserRendererContract::MAX_MARKED_PICTURES) {
+            throw new BadRequestException('At most ' . BrowserRendererContract::MAX_MARKED_PICTURES . ' marks per picture.');
+        }
+        return array_values($readMarks);
     }
 
     /**

@@ -6,7 +6,7 @@ description: >-
   Download into the own drive: saveWebPage (a page or several, or the browser session's page as it is now: text,
   HTML, pictures, screenshots, logo, everything), browserSavePageSnapshot (the session's page as one folder: HTML with
   local links, every loaded file), browserListAssets and browserSaveAssets (single pictures, SVGs, icons, files of the
-  session's page by id), browserFindLogo (logo candidates, the operator picks), saveWebSite (a whole site as a
+  session's page by id), browserListPictures (the page's pictures with the text beside each: names, prices, captions), browserFindLogo (logo candidates, the operator picks), saveWebSite (a whole site as a
   background job), saveWebFile (files by address or a link's ref, each up to the download cap), getWebDownload (progress, stop, resume).
   Use when asked to download, save or keep a page, one picture or the logo, analyse a whole website, or store a PDF
   or video from the web.
@@ -36,6 +36,13 @@ add `regions: [header, nav, top]` (icons have no region). `browserSaveAssets` sa
 `saveWebFile` with the link's `ref`; behind a button: `browserClick` with `download: true` (an answer that says the click opened an overlay: close it with Escape and click again, or `saveWebFile` with the link's `ref`). "Do anything with this
 page": `browserSavePageSnapshot` (one folder, `index.html` with local links, `manifest.json`; what did not fit is
 named `cap`).
+
+**Pictures with their text** (team photos named after the person, product photos with name and price, gallery
+captions): `browserListPictures`, one line per place (`a5`; the same file elsewhere `a5#2`). `via` says where the text
+comes from; `?` = the pairing may be wrong: check those ids with `picture: "sheet"` (or `"crop"`) before you save them,
+and say in the answer which ones stayed unsure. `hidden:` is hover text: unconfirmed. `no picture` lines are records
+without a photo. The header names what was not read (closed tabs: open them and list again). Save with
+`browserSaveAssets`, `ids` and `names` (the record's name, e.g. `jane-doe`).
 
 **Many items, one thing each** (40 companies from a list: website, short description, logo<!-- ifToolOffered: describeStorage -->;
 call `describeStorage` once first to know where the files land and how long they stay<!-- endif -->). Run it in your

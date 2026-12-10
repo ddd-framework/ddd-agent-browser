@@ -4,10 +4,11 @@ import { ASSET_KINDS } from '../analysis/assets.mjs';
 import { CAPTURE_PARTS, DEFAULT_CAPTURE_PARTS, IMAGE_SELECTIONS } from '../analysis/capture-select.mjs';
 import { ASSET_LIST_KINDS, ASSET_SAVE_FORMS, DEFAULT_ASSET_PAGE_SIZE, MAX_ASSET_PAGE_SIZE } from '../analysis/asset-list.mjs';
 import { MAX_LOGO_CANDIDATES } from '../analysis/logo-select.mjs';
+import { DEFAULT_MIN_SIZE, DEFAULT_PICTURE_KINDS, MAX_MARKED_PICTURES, MAX_MIN_SIZE, OCCURRENCE_ID_PATTERN, PICTURE_KINDS, PICTURE_MODES } from '../analysis/picture-context.mjs';
 import { MAX_SESSION_KEY_CHARS, SESSION_KEY_PATTERN } from '../peer/session-key.mjs';
 import { SETTINGS } from '../settings.mjs';
 
-export const SESSION_ACTIONS = ['open', 'navigate', 'snapshot', 'act', 'screenshot', 'tabs', 'analyse', 'files', 'log', 'close', 'pageSnapshot', 'assets', 'saveAssets', 'logo', 'upload'];
+export const SESSION_ACTIONS = ['open', 'navigate', 'snapshot', 'act', 'screenshot', 'tabs', 'analyse', 'files', 'log', 'close', 'pageSnapshot', 'assets', 'saveAssets', 'logo', 'upload', 'pictures', 'markPictures'];
 export const ACT_KINDS = ['click', 'type', 'select', 'press', 'scroll'];
 export const KEYS = ['Enter', 'Tab', 'Shift+Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End', 'Backspace', 'Delete', 'Space'];
 /** One typed text: RENDER_MAX_TYPED_CHARS (200), named in the session's `limits`. */
@@ -43,7 +44,8 @@ const REF = /^(f\d{1,4})?e\d{1,6}$/;
 const TAB = /^t\d{1,4}$/;
 const CAPTURE_ID = /^c\d{1,9}$/;
 const FILE_ID = /^f\d{1,7}$/;
-const ASSET_ID = /^a\d{1,7}$/;
+/** An asset id, or the id of one place of a picture (`a5#2`, from the picture list) */
+const ASSET_ID = OCCURRENCE_ID_PATTERN;
 const UPLOAD_ID = /^u\d{1,6}$/;
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 /** The bytes one upload call carries (base64 inside the 64 KB JSON body). */
@@ -148,8 +150,15 @@ export const validateSessionRequest = (action, body) => {
         height: integer(body, 'height', SETTINGS.screenshotMaxHeight, 100, SETTINGS.screenshotMaxHeight),
         format: choice(body, 'format', SETTINGS.screenshotFormats[0], SETTINGS.screenshotFormats),
         quality: integer(body, 'quality', 80, 0, 100),
+        marks: null,
       };
       if (target === 'element' && !request.ref) throw badRequest('ref is required for an element screenshot');
+      if (body.marks !== undefined && body.marks !== null) {
+        const marks = body.marks;
+        if (!Array.isArray(marks) || marks.length === 0 || marks.length > MAX_MARKED_PICTURES || marks.some(mark => typeof mark !== 'string' || !(OCCURRENCE_ID_PATTERN.test(mark) || REF.test(mark)))) throw badRequest(`marks must be 1–${MAX_MARKED_PICTURES} picture ids (a12, a12#2) or refs (e3)`);
+        if (target === 'element') throw badRequest('marks go with a viewport or fullPage screenshot');
+        request.marks = [...new Set(marks)];
+      }
       return request;
     }
     case 'tabs': {
@@ -199,6 +208,16 @@ export const validateSessionRequest = (action, body) => {
       const request = { ...base, ids: ids ? [...new Set(ids)] : null, ref: optionalString(body, 'ref', 12, REF), form: choice(body, 'form', 'source', ASSET_SAVE_FORMS), maxFileBytes: byteCap(body, 'maxFileBytes') };
       if (!request.ids && !request.ref) throw badRequest('ids or ref is required');
       return request;
+    }
+    case 'pictures': {
+      const kinds = body.kinds ?? DEFAULT_PICTURE_KINDS;
+      if (!Array.isArray(kinds) || kinds.length === 0 || kinds.some(kind => !PICTURE_KINDS.includes(kind))) throw badRequest(`kinds must be a list of ${PICTURE_KINDS.join(', ')}`);
+      return { ...base, kinds: [...new Set(kinds)], minSize: integer(body, 'minSize', DEFAULT_MIN_SIZE, 0, MAX_MIN_SIZE), ref: optionalString(body, 'ref', 12, REF) };
+    }
+    case 'markPictures': {
+      const ids = body.ids;
+      if (!Array.isArray(ids) || ids.length === 0 || ids.length > MAX_MARKED_PICTURES || ids.some(id => typeof id !== 'string' || !OCCURRENCE_ID_PATTERN.test(id))) throw badRequest(`ids must be 1–${MAX_MARKED_PICTURES} picture ids (a12, a12#2)`);
+      return { ...base, ids: [...new Set(ids)], picture: choice(body, 'picture', 'sheet', PICTURE_MODES) };
     }
     case 'logo':
       return { ...base, ref: optionalString(body, 'ref', 12, REF), candidate: integer(body, 'candidate', null, 1, MAX_LOGO_CANDIDATES), maxFileBytes: byteCap(body, 'maxFileBytes') };

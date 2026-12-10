@@ -49,10 +49,11 @@ import { DOWNLOAD_REFUSAL_MESSAGES, DOWNLOADS } from './lib/session/downloads.mj
  * The session features /healthz names (a caller offers a tool only for a named feature): pageCapture (the capture
  * analysis, files), pageSnapshot, assetList (assets, saveAssets, asset ids in text snapshots), clickDownloads
  * (acceptClickDownloads of open, downloads[] of act and navigate), logoCandidates (logo), requestCaps (maxFileBytes,
- * maxBytes, maxDownloadBytes per request; the session's limits). clickDownloads only with a downloads directory (the
+ * maxBytes, maxDownloadBytes per request; the session's limits), pictureContext (pictures, markPictures, saveAssets by
+ * picture place `a5#2`). clickDownloads only with a downloads directory (the
  * size watch fails closed without it); `unavailableFeatures` then names why.
  */
-const SESSION_FEATURES = ['pageCapture', 'pageSnapshot', 'assetList', 'clickDownloads', 'logoCandidates', 'requestCaps', 'fileUploads', 'configurableLimits'];
+const SESSION_FEATURES = ['pageCapture', 'pageSnapshot', 'assetList', 'clickDownloads', 'logoCandidates', 'requestCaps', 'fileUploads', 'configurableLimits', 'pictureContext'];
 const UNAVAILABLE_SESSION_FEATURES = DOWNLOADS.directory ? {} : { clickDownloads: DOWNLOADS.reason };
 
 const log = (level, message, fields = {}) =>
@@ -356,6 +357,8 @@ const runSessionLocally = async (response, action, callerClass, body, logFields 
       assets: () => session.assetsAction(request),
       saveAssets: () => session.saveAssetsAction(request),
       logo: () => session.logoAction(request),
+      pictures: () => session.picturesAction(request),
+      markPictures: () => session.markPicturesAction(request),
       upload: async () => session.uploadAction(request),
       log: async () => session.logAction(request),
       close: async () => {

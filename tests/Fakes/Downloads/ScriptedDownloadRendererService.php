@@ -23,6 +23,14 @@ class ScriptedDownloadRendererService extends ScriptedSessionBrowserRendererServ
     /** @var string[] The Referer page each fetch was asked with (`url@offset` => page; none: no entry) */
     public array $receivedReferers = [];
 
+    /** @var string[] The features its `/healthz` names */
+    public array $features = [BrowserRendererContract::FEATURE_ASSET_LIST, BrowserRendererContract::FEATURE_PICTURE_CONTEXT];
+
+    public function getSessionFeatures(): array
+    {
+        return $this->features;
+    }
+
     /** The work service whose slice a cut stream uses up */
     public ?WiredBrowserDownloadWorkService $wiredBrowserDownloadWorkService = null;
 

@@ -51,6 +51,33 @@ class BrowserPageAsset extends ValueObject
     /** @var string|null The largest `srcset` candidate when it differs from `url` */
     public ?string $largestUrl = null;
 
+    /** @var BrowserPageAssetContext|null The picture's text (`pictures`); null in the asset list */
+    public ?BrowserPageAssetContext $context = null;
+
+    /** @var string|null Where the text comes from: caption, card, legend, order, before, after, hidden, alt, file */
+    public ?string $via = null;
+
+    /** @var bool Whether the pairing of picture and text may be wrong (before/after/order only, a stack, a bare grid) */
+    public bool $isWeak = false;
+
+    /** @var int|null Pictures that lie on each other in its card (a hover swap); 1 = none */
+    public ?int $layers = null;
+
+    /** @var string[] The ids of the other layers of its stack */
+    public array $layerIds = [];
+
+    /** @var bool Whether the picture is out of view in an on-screen track (a carousel slide) */
+    public bool $isOffScreen = false;
+
+    /** @var int|null Copies of the same file with the same text (a carousel's clones) */
+    public ?int $uses = null;
+
+    /** @var int|null The picture's top on the page (CSS px) */
+    public ?int $top = null;
+
+    /** @var string|null id, class and title of the picture and its card's class, for `match` */
+    public ?string $attributeWords = null;
+
     public function uniqueKey(): string
     {
         return static::uniqueKeyStatic((string)($this->id ?? spl_object_id($this)));

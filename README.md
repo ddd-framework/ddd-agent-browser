@@ -58,9 +58,9 @@ application never renders or executes foreign content itself.
    BrowserAISkill::AGENT_WEB_BROWSER_DESIGN => [BrowserDesignMCPPackage::class], // a sub-skill of Agent.Web.Browser
    BrowserAISkill::AGENT_WEB_PAGES => [BrowserPagesMCPPackage::class],
    BrowserAISkill::AGENT_WEB_DOWNLOADS => [AgentWebDownloadsMCPPackage::class, AgentWebPageSnapshotMCPPackage::class,
-       AgentWebAssetsMCPPackage::class, AgentWebLogoMCPPackage::class],
+       AgentWebAssetsMCPPackage::class, AgentWebLogoMCPPackage::class, AgentWebPicturesMCPPackage::class],
    ```
-   The three session save packages (snapshot, assets, logo) are offered only when the renderer names their feature in
+   The session save packages (snapshot, assets, logo, pictures) are offered only when the renderer names their feature in
    `/healthz` and a file sink is installed; binding them early is harmless.
    The session and design skills require the right `useBrowser`. `Agent.Web.Pages` (`BrowserAISkill::AGENT_WEB_PAGES`) is a
    sub-skill: add it to the `subSkillNames` of the host's web search skill, and drop ddd-agents' `Web.PageView` from
@@ -151,6 +151,7 @@ endpoint when the source throws.
 | `agent.web.downloads` (`Agent.Web.Downloads`, only beside a file sink and `pageCapture`) | `saveWebPage`, `saveWebSite`, `saveWebFile` (`url`, `urls`, a link's `ref`), `getWebDownload` (without `download`: the newest job) |
 | `agent.web.downloads.snapshot` (`Agent.Web.Downloads`; feature `pageSnapshot`, a file sink) | `browserSavePageSnapshot` (`folder`, `maxMegabytes`) |
 | `agent.web.downloads.assets` (`Agent.Web.Downloads`; feature `assetList`, a file sink) | `browserListAssets` (`kinds`, `match` regex over path, file name, alt and region, `regions`, `urls` relative\|full\|none, `cursor`, `limit`), `browserSaveAssets` (`ids` or `ref`, `form` source\|svg\|png, `folder`) |
+| `agent.web.downloads.pictures` (`Agent.Web.Downloads`; feature `pictureContext`, a file sink) | `browserListPictures` (`kinds` image\|background\|svg, `match` regex over path, alt, region and the picture's text, `regions`, `ref`, `minSize` 48, `details` mail and phone, `picture` none\|sheet\|crop\|page with `ids`, `urls` name\|relative\|full\|none, `cursor`, `limit` 30 ≤ 60): one line per place (`a5`, `a5#2`) with `via` and `?`; `browserSaveAssets` takes these ids and `names` |
 | `agent.web.downloads.logo` (`Agent.Web.Downloads` or `Agent.Web.BrowserDesign`; feature `logoCandidates`, a file sink) | `browserFindLogo` (`candidate` 1–5, `saveIfClear`, `ref`) |
 
 `browserClick` takes `download: true` (and `folder`): a file the click downloads (feature `clickDownloads`, host
@@ -515,6 +516,10 @@ contract only grows: the renderer is deployed first, then the PHP release that r
   | `assetList` | `POST /browser/session/assets` | `{sessionKey, tab?, kinds?[], cursor?, limit?}` | `{assets[{id, kind, region, url, mime, size, status, width, height, naturalWidth, naturalHeight, alt, selector, pseudo, ref, buffered, uses, largestUrl?}], total, nextCursor, counts}` |
   | `assetList` | `POST /browser/session/saveAssets` | `{sessionKey, tab?, ids?[] \| ref?, form: source\|svg\|png, maxFileBytes?}` | `{captureId, files[{fileId, assetId, ref, form, name, mimeType, sourceUrl, selector, size, sha256, width, height, held}], skipped[{assetId, ref, form, reason, message}]}` |
   | `assetList` | `snapshot` mode `text` | — | a picture's line carries its id: `![alt] [asset=a3]` |
+  | `pictureContext` | `POST /browser/session/pictures` | `{sessionKey, tab?, kinds?[] (image, background, svg), minSize? (0–2000, default 48), ref?}` | `{pictures[{id (a5, a5#2), kind, region, url, mime, size, status, width, height, naturalWidth, naturalHeight, alt, ref, buffered, uses, largestUrl?, box, context{section, heading, caption, text, price, was, before, after, legend, hidden, link, linkLabel, mail, phone}, via, weak, attributes, layers, layerIds?, offScreen}], noPictureCards[{box, context}], total, notRead{belowMinSize, collapsed, iframes, notListed, pageGrew?{fromHeight, toHeight}, coveredBy?{kind, tag, id}}, pageHeight, readMs}` (deadline `RENDER_DEADLINE_PICTURES_MS`, read budget `RENDER_PICTURES_BUDGET_MS`) |
+  | `pictureContext` | `POST /browser/session/markPictures` | `{sessionKey, tab?, ids[] (1–60), picture: sheet\|crop\|page}` | `{picture{mode, content (JPEG base64), format, width, height, …}, marked[], notMarked[{id, why: offScreen\|noRoom\|covered}], unknown[], skipped?, markMs}`; `NOT_LISTED` without a `pictures` list of the tab's page |
+  | `pictureContext` | `screenshot` | `marks?[]` (picture ids or refs, not with `target: element`) | a 640 px JPEG with a frame and label on each; `marked[]`, `unmarked[]` |
+  | `pictureContext` | `saveAssets` | `ids[]` may name places (`a5#2`) | the live address of the place is checked against the listed file; on a mismatch the listed file is fetched (buffer or guarded fetch, largest srcset first), else skipped `MOVED` |
   | `logoCandidates` | `POST /browser/session/logo` | `{sessionKey, tab?, ref?, candidate? (1–5), maxFileBytes?}` | `{candidates[{candidate, key, source, type, url, selector, pseudo, width, height, alt, score, confidence, declaredAs, reasons[]}], decision: clear\|unsure\|none, margin, chosen, captureId, files[…], skipped[]}`: without `candidate` `logo-candidates.png`, with it the candidate's logo files |
   | `clickDownloads` | `open` / `navigate` without key | `acceptClickDownloads` (false), `maxDownloadBytes?` | `act` and `navigate` answer `downloads[{tab, state: stored\|refused, captureId?, fileId?, name?, size?, sha256?, url, suggestedFilename, reason?, message?}]` |
   | `requestCaps` | `analyse` `assets` / `capture`, `logo`, `saveAssets` | `maxFileBytes?` | capped by the renderer's `RENDER_ASSET_MAX_FILE_BYTES`; `/healthz` and the session's `limits` name `assetMaxFileBytes`, `captureStoreBytes`, `maxTypedChars`, `downloadMaxBytes`, `downloadSessionBytes` |

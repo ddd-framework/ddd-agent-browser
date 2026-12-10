@@ -148,18 +148,33 @@ export const collectCaptureInPage = ({ images, scripts, minEdge }) => {
  *
  * @param {import('playwright-core').Page} page
  * @param {number} limit Lowest point to scroll to, in CSS pixels
+ * @param {{stepMs?: number, maxMs?: number}} options stepMs: the wait per step; maxMs: the whole scroll at most
  */
-export const loadLazyContent = async (page, limit) => {
-  await page.evaluate(async maximum => {
+export const loadLazyContent = async (page, limit, { stepMs = 120, maxMs = 30_000 } = {}) => {
+  await page.evaluate(async ({ maximum, wait, budget }) => {
+    const startedAt = Date.now();
+    // the element that scrolls the page: the document, or (a page whose body or wrapper scrolls) that element
+    let scroller = window;
+    const root = document.scrollingElement ?? document.documentElement;
+    if (root.scrollHeight <= window.innerHeight + 1) {
+      for (const element of [document.body, ...(document.body?.children ?? [])]) {
+        if (!element) continue;
+        const style = getComputedStyle(element);
+        if (/(auto|scroll)/.test(style.overflowY) && element.scrollHeight > element.clientHeight + 1 && element.clientHeight >= window.innerHeight * 0.6) {
+          scroller = element;
+          break;
+        }
+      }
+    }
     const step = Math.max(200, Math.floor(window.innerHeight * 0.9));
     const bottom = Math.min(maximum, Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight ?? 0));
-    for (let offset = 0; offset < bottom; offset += step) {
-      window.scrollTo(0, offset);
-      await new Promise(resolve => setTimeout(resolve, 120));
+    for (let offset = 0; offset < bottom && Date.now() - startedAt < budget; offset += step) {
+      scroller.scrollTo({ top: offset, left: 0, behavior: 'instant' });
+      await new Promise(resolve => setTimeout(resolve, wait));
     }
-    window.scrollTo(0, 0);
+    scroller.scrollTo({ top: 0, left: 0, behavior: 'instant' });
     await new Promise(resolve => setTimeout(resolve, 200));
-  }, limit).catch(() => {});
+  }, { maximum: limit, wait: stepMs, budget: maxMs }).catch(() => {});
 };
 
 /** The CDP resource types (Network.responseReceived) of the roles a download names. */

@@ -75,7 +75,7 @@ const named = (label, url, bytes, mimeType, fallback) => {
  *   store: import('../session/capture-store.mjs').CaptureStore, maxFileBytes: number}} input
  * @returns {Promise<{reason: string, captureId: string, files: object[], skipped: object[]}>}
  */
-export const saveAssets = async ({ page, targets, form, responseBody, store, maxFileBytes }) => {
+export const saveAssets = async ({ page, targets, form, responseBody, store, maxFileBytes, fetchRemembered = null }) => {
   const captureId = store.begin('save');
   const files = [];
   const skipped = [];
@@ -110,7 +110,7 @@ export const saveAssets = async ({ page, targets, form, responseBody, store, max
       continue;
     }
     if (form === 'png') {
-      if (!facts) {
+      if (!facts || target.remembered) {
         refuse(target, 'NOT_AN_ELEMENT', 'this asset is a file of the page, not an element: save it as source');
         continue;
       }
@@ -149,7 +149,10 @@ export const saveAssets = async ({ page, targets, form, responseBody, store, max
       continue;
     }
     const candidates = [];
-    if (entry?.url && !['image', 'background'].includes(entry.kind)) {
+    if (target.remembered) {
+      // a picture place that shows another file now: the listed file (its largest srcset candidate first)
+      candidates.push(...(target.urls ?? []));
+    } else if (entry?.url && !['image', 'background'].includes(entry.kind)) {
       // a listed file (stylesheet, icon, font, media, document, data): its own address, not what its element shows
       candidates.push(entry.url);
     } else if (facts) {
@@ -161,7 +164,7 @@ export const saveAssets = async ({ page, targets, form, responseBody, store, max
     const urls = [...new Set(candidates.filter(Boolean).map(url => normalizeFileUrl(url) ?? url))];
     let saved = false;
     for (const [index, url] of urls.entries()) {
-      const body = await responseBody(url);
+      const body = (await responseBody(url)) ?? (target.remembered && fetchRemembered ? await fetchRemembered(url) : null);
       if (!body) continue;
       const isSvg = readImageFacts(body.body).format === 'svg';
       const bytes = isSvg ? Buffer.from(sanitizeSvg(body.body.toString('utf8')), 'utf8') : body.body;
@@ -173,7 +176,8 @@ export const saveAssets = async ({ page, targets, form, responseBody, store, max
       saved = true;
       break;
     }
-    if (!saved) refuse(target, urls.length ? 'NOT_BUFFERED' : 'NO_SOURCE', urls.length ? `the page holds no bytes of ${urls[0]}: fetch the address as a file` : 'the element shows no served picture: save it as png or svg');
+    if (!saved && target.remembered) refuse(target, 'MOVED', 'the page moved or swapped this picture and its listed file could not be fetched: list the pictures again');
+    else if (!saved) refuse(target, urls.length ? 'NOT_BUFFERED' : 'NO_SOURCE', urls.length ? `the page holds no bytes of ${urls[0]}: fetch the address as a file` : 'the element shows no served picture: save it as png or svg');
   }
   return { reason: 'OK', captureId, files, skipped };
 };

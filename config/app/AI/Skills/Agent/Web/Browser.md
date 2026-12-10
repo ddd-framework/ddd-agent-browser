@@ -39,7 +39,8 @@ uploads are switched off the answer says so: tell the operator to upload it them
 `BUSY`: wait the seconds named. `SESSION_GONE`: navigate again.
 
 **Keep the page.** The pictures, the logo or the page itself into the drive, also after clicks as it is now:
-`saveWebPage`, the whole page as one folder `browserSavePageSnapshot`, one picture `browserSaveAssets`, the logo
+`saveWebPage`, the whole page as one folder `browserSavePageSnapshot`, one picture `browserSaveAssets` (pictures with
+the names or prices beside them: `browserListPictures`; `browserScreenshot` `marks` frames ids or refs), the logo
 `browserFindLogo` (skill `Agent.Web.Downloads`). A file behind a button: `browserClick` with `download: true` (the
 answer names the stored file, or why it was refused). Links to files (pdf, zip, office, media) appear in a snapshot as
 full addresses.

@@ -624,6 +624,12 @@ class BrowserAgentSessionsService extends Service
         return $browserSessionsService;
     }
 
+    /** Whether the sessions deployment names `$feature` in `/healthz` (a tool refuses what an older renderer lacks) */
+    public function hasRendererFeature(string $feature): bool
+    {
+        return $this->getBrowserRendererService()->hasSessionFeature($feature);
+    }
+
     protected function getBrowserRendererService(): BrowserRendererService
     {
         /** @var BrowserRendererService $browserRendererService */

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DDD\Presentation\Mcp\Client\Browser;
 
 use DDD\Domain\AI\Entities\Browser\BrowserAccountRights;
+use DDD\Domain\AI\Entities\Browser\Captures\BrowserCapture;
 use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownload;
 use DDD\Domain\AI\Entities\Browser\Renderer\BrowserRendererContract;
 use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserPageAsset;
@@ -159,9 +160,12 @@ class AgentWebAssetsMCPPackage extends AgentWebSavesMCPPackage
      * text snapshot (`a3`, at most 20), or one element by `ref` (a link around a logo stands for its picture). `form`:
      * `source` (the served file; for a picture the largest srcset candidate the page loaded), `svg` (a self-contained
      * vector), `png` (the element as painted, transparent around it). Default folder <web root>/<domain>/assets. Each
-     * refused asset is named with its reason (NOT_BUFFERED: save it by its address with saveWebFile).
+     * refused asset is named with its reason (NOT_BUFFERED: save it by its address with saveWebFile; MOVED: the page
+     * swapped the picture and its listed file could not be fetched). Ids of browserListPictures (`a5#2`) save the file
+     * listed in that place. `names`: file names parallel to `ids` (the record's name; the type adds the extension).
      *
      * @example {"ids": ["a3", "a7"]}
+     * @example {"ids": ["a4", "a9#2"], "names": ["jane-doe", "chain-lock"]}
      * @example {"ref": "e14", "form": "png"}
      * @example {"ids": ["a2"], "form": "svg", "folder": "research/brand"}
      */
@@ -182,16 +186,19 @@ class AgentWebAssetsMCPPackage extends AgentWebSavesMCPPackage
     ): WebDownloadMcpResponseDto {
         $browserAgentSessionsService->requireInteractiveBrowsing();
         $assetIds = [];
+        $hasPlaceIds = false;
         foreach ($requestDto->ids as $assetId) {
             $assetId = trim((string)$assetId);
             if ($assetId === '') {
                 continue;
             }
-            if (preg_match(BrowserRendererContract::ASSET_ID_PATTERN, $assetId) !== 1) {
-                throw new BadRequestException('`' . mb_substr($assetId, 0, 40) . '` is no asset id: ids look like `a3` and come from browserListAssets or a text snapshot ([asset=a3]).');
+            if (preg_match(BrowserRendererContract::PICTURE_ID_PATTERN, $assetId) !== 1) {
+                throw new BadRequestException('`' . mb_substr($assetId, 0, 40) . '` is no asset id: ids look like `a3` (or `a3#2` from browserListPictures) and come from browserListAssets, browserListPictures or a text snapshot ([asset=a3]).');
             }
+            $hasPlaceIds = $hasPlaceIds || str_contains($assetId, '#');
             $assetIds[$assetId] = $assetId;
         }
+        $fileNamesByAssetId = $this->readNamesOfIds($requestDto->names, array_values($assetIds));
         $ref = $requestDto->ref !== null && trim($requestDto->ref) !== '' ? trim($requestDto->ref) : null;
         if (($assetIds === []) === ($ref === null)) {
             throw new BadRequestException('browserSaveAssets takes `ids` (from browserListAssets) or one `ref`, not both and not neither.');
@@ -204,6 +211,9 @@ class AgentWebAssetsMCPPackage extends AgentWebSavesMCPPackage
         }
         $form = $this->readChoice($requestDto->form, static::FORMS, 'source', 'form');
         $folderPath = $this->readFolder($requestDto->folder);
+        if ($hasPlaceIds && !$browserAgentSessionsService->hasRendererFeature(BrowserRendererContract::FEATURE_PICTURE_CONTEXT)) {
+            throw new BadRequestException(AgentWebPicturesMCPPackage::RENDERER_TOO_OLD_TEXT);
+        }
         $browserSession = $browserAgentSessionsService->findSessionOfCall($callProvenance, false);
         $browserSessionRequest = BrowserSessionRequest::forAction(BrowserRendererContract::SESSION_ACTION_SAVE_ASSETS, $browserSession->sessionKey);
         $browserSessionRequest->ids = $assetIds !== [] ? array_values($assetIds) : null;
@@ -218,6 +228,9 @@ class AgentWebAssetsMCPPackage extends AgentWebSavesMCPPackage
         if ($browserCapture === null) {
             throw new BadRequestException('The browser renderer answered no saved files (an image older than the asset routes): tell the operator; saveWebPage or saveWebFile save the page\'s files instead.');
         }
+        if ($fileNamesByAssetId !== []) {
+            static::applyFileNames($browserCapture, $fileNamesByAssetId, $browserFileSinksService);
+        }
         $browserDownload = $this->saveHeldFiles(
             BrowserDownload::KIND_ASSETS,
             $browserSession,
@@ -231,6 +244,51 @@ class AgentWebAssetsMCPPackage extends AgentWebSavesMCPPackage
         );
         $agentBackgroundJob = $this->detachIntoBackgroundJob($browserDownload, $callProvenance);
         return $this->buildDownloadResponse($browserDownload, $browserDownloadAnswersService->buildHeldFilesAnswer($browserDownload, $agentBackgroundJob), $browserDownloadAnswersService, null, $agentBackgroundJob, $callProvenance, __FUNCTION__, $browserDownloadsService);
+    }
+
+    /**
+     * `names` of a save: one per id, in the order of `ids` (empty = the renderer's names)
+     *
+     * @param array $names
+     * @param string[] $assetIds
+     * @return array<string, string> asset id → name without extension
+     */
+    protected function readNamesOfIds(array $names, array $assetIds): array
+    {
+        $names = array_values(array_filter(array_map('strval', $names), 'strlen'));
+        if ($names === []) {
+            return [];
+        }
+        if (count($names) !== count($assetIds)) {
+            throw new BadRequestException('`names` is a list parallel to `ids`: ' . count($assetIds) . ' ids, ' . count($names) . ' names.');
+        }
+        return array_combine($assetIds, $names);
+    }
+
+    /**
+     * Gives the held files of a save the names asked for: `<name>.<extension of the renderer's name>`; a second file
+     * of the same name gets `-2`, `-3`.
+     *
+     * @param array<string, string> $fileNamesByAssetId
+     */
+    public static function applyFileNames(BrowserCapture $browserCapture, array $fileNamesByAssetId, BrowserFileSinksService $browserFileSinksService): void
+    {
+        $usedNames = [];
+        foreach ($browserCapture->files?->getElements() ?? [] as $browserCaptureFile) {
+            $askedName = $browserCaptureFile->assetId !== null ? ($fileNamesByAssetId[$browserCaptureFile->assetId] ?? null) : null;
+            if ($askedName === null) {
+                $usedNames[strtolower((string)$browserCaptureFile->name)] = true;
+                continue;
+            }
+            $extension = strtolower((string)pathinfo((string)$browserCaptureFile->name, PATHINFO_EXTENSION));
+            $baseName = $browserFileSinksService->sanitizeFileName((string)preg_replace('/\.[A-Za-z0-9]{1,5}$/', '', $askedName), (string)$browserCaptureFile->assetId);
+            $fileName = $baseName . ($extension !== '' ? '.' . $extension : '');
+            for ($suffix = 2; isset($usedNames[strtolower($fileName)]); $suffix++) {
+                $fileName = $baseName . '-' . $suffix . ($extension !== '' ? '.' . $extension : '');
+            }
+            $usedNames[strtolower($fileName)] = true;
+            $browserCaptureFile->name = $fileName;
+        }
     }
 
     /**

@@ -9,9 +9,11 @@ use DDD\Domain\Base\Entities\ValueObject;
 use DDD\Infrastructure\Exceptions\BadRequestException;
 
 /**
- * The filter of `browserListAssets` that PHP applies to the renderer's list: `match` (a case-insensitive regex, or plain
- * text when it is no regex) over the address path with its file name, the alt text and the region, and `regions`.
- * The renderer filters only by kind; with this filter the tool reads the whole list and pages over the matches.
+ * The filter of `browserListAssets` and `browserListPictures` that PHP applies to the renderer's list: `match` (a
+ * case-insensitive regex, or plain text when it is no regex) over the address path with its file name, the alt text,
+ * the region and, for a picture of `browserListPictures`, its text (section, heading, caption, text, price, legend,
+ * before, after, hidden text, link) and the id, class and title words of picture and card; and `regions`. The renderer
+ * never runs a pattern of the model: it filters only by kind, PHP pages over the matches.
  */
 class BrowserPageAssetsFilter extends ValueObject
 {
@@ -116,7 +118,7 @@ class BrowserPageAssetsFilter extends ValueObject
         return implode(' ', $parts);
     }
 
-    /** What `match` reads of an asset: the address paths (decoded) with file names, the alt text and the region */
+    /** What `match` reads of an asset: the address paths (decoded) with file names, the alt text, the region and a picture's text */
     public static function buildMatchText(BrowserPageAsset $browserPageAsset): string
     {
         $texts = [];
@@ -131,6 +133,17 @@ class BrowserPageAssetsFilter extends ValueObject
         }
         if ($browserPageAsset->region !== null) {
             $texts[] = $browserPageAsset->region;
+        }
+        $browserPageAssetContext = $browserPageAsset->context;
+        if ($browserPageAssetContext !== null) {
+            foreach (['section', 'heading', 'caption', 'text', 'price', 'was', 'legend', 'before', 'after', 'hidden', 'link', 'linkLabel'] as $fieldName) {
+                if ($browserPageAssetContext->{$fieldName} !== null) {
+                    $texts[] = $browserPageAssetContext->{$fieldName};
+                }
+            }
+        }
+        if ($browserPageAsset->attributeWords !== null) {
+            $texts[] = $browserPageAsset->attributeWords;
         }
         $matchText = implode("\n", $texts);
         return mb_check_encoding($matchText, 'UTF-8') ? $matchText : mb_convert_encoding($matchText, 'UTF-8', 'UTF-8');

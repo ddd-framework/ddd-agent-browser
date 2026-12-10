@@ -43,6 +43,7 @@ class BrowserDownloadOutcomesService extends Service
 
     public const string ACTION_LOGO_CANDIDATES_LISTED = 'web.logoCandidatesListed';
     public const string ACTION_ASSETS_LISTED = 'web.assetsListed';
+    public const string ACTION_PICTURES_LISTED = 'web.picturesListed';
 
     public const string NOTE_REDIRECTED = 'web.redirected';
     public const string NOTE_RUNS_IN_BACKGROUND = 'web.runsInBackground';
@@ -194,6 +195,18 @@ class BrowserDownloadOutcomesService extends Service
             $pageUrl !== null && $pageUrl !== '' ? ToolCallOutcomeTarget::url($pageUrl) : null
         );
         $toolCallOutcome->addCount('assets', $totalCount ?? $shownCount);
+        return $toolCallOutcome;
+    }
+
+    /** `browserListPictures`: one page of the picture list (count `pictures` = the matching lines) */
+    public static function buildOutcomeOfPictureList(?string $pageUrl, int $shownCount, int $matchingCount): ToolCallOutcome
+    {
+        $toolCallOutcome = ToolCallOutcome::of(
+            static::ACTION_PICTURES_LISTED,
+            $shownCount > 0 ? ToolCallOutcome::STATUS_DONE : ToolCallOutcome::STATUS_NOTHING,
+            $pageUrl !== null && $pageUrl !== '' ? ToolCallOutcomeTarget::url($pageUrl) : null
+        );
+        $toolCallOutcome->addCount('pictures', $matchingCount);
         return $toolCallOutcome;
     }
 

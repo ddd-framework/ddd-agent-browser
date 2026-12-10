@@ -104,6 +104,14 @@ class BrowserSessionRequest extends ValueObject
     /** @var int|null Assets per page of the list (renderer default 50, at most 200) */
     public ?int $limit = null;
 
+    // pictures, markPictures, screenshot marks
+    /** @var int|null `pictures`: the shortest side a picture needs (CSS px, the larger of shown and natural size) */
+    public ?int $minSize = null;
+    /** @var string|null `markPictures`: `sheet`, `crop` or `page` */
+    public ?string $picture = null;
+    /** @var string[]|null `screenshot`: picture ids (`a5`, `a5#2`) or refs (`e3`) to mark */
+    public ?array $marks = null;
+
     // logo
     /** @var int|null The number of the candidate list (1–5) whose files `logo` stores */
     public ?int $candidate = null;
@@ -204,6 +212,9 @@ class BrowserSessionRequest extends ValueObject
             'form' => $this->form,
             'limit' => $this->limit,
             'candidate' => $this->candidate,
+            'minSize' => $this->minSize,
+            'picture' => $this->picture,
+            'marks' => $this->marks,
             'allowFileUploads' => $this->allowFileUploads,
             'uploadIds' => $this->uploadIds,
             'expectDownload' => $this->expectDownload,

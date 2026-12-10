@@ -46,7 +46,7 @@ export const listFromEnv = (name, fallback, allowed, env = process.env) => {
 /** The session actions with a deadline of their own (`RENDER_DEADLINE_<ACTION>_MS`). */
 export const ACTION_DEADLINE_DEFAULTS_MS = {
   navigate: 45_000, analyse: 60_000, tabs: 45_000, screenshot: 40_000, files: 60_000, act: 45_000,
-  pageSnapshot: 180_000, assets: 60_000, saveAssets: 60_000, logo: 60_000, upload: 30_000,
+  pageSnapshot: 180_000, assets: 60_000, saveAssets: 60_000, logo: 60_000, upload: 30_000, pictures: 60_000, markPictures: 60_000,
 };
 
 /** Permissions a deployment may grant every session (`RENDER_SESSION_PERMISSIONS`). */
@@ -73,6 +73,8 @@ export const readSettings = (env = process.env) => ({
   filesPacketBytes: integerFromEnv('RENDER_FILES_PACKET_BYTES', 8_000_000, env),
   // one screenshot (session and stateless)
   screenshotMaxBytes: integerFromEnv('RENDER_SCREENSHOT_MAX_BYTES', 15_000_000, env),
+  // the picture list's own time budget inside its deadline (lazy scrolling stops early when it runs short)
+  picturesBudgetMs: integerFromEnv('RENDER_PICTURES_BUDGET_MS', 45_000, env),
   // the formats a screenshot may have (png, jpeg)
   screenshotFormats: listFromEnv('RENDER_SCREENSHOT_FORMATS', ['png', 'jpeg'], ['png', 'jpeg'], env),
   // what one stateless page may load
