@@ -100,6 +100,12 @@ class BrowserRendererContract
     /** @var string[] The asset kinds `assets` lists */
     public const array ASSET_KINDS = ['image', 'background', 'svg', 'icon', 'stylesheet', 'font', 'media', 'document', 'data'];
 
+    /** @var string[] The regions an asset of `assets` lies in (a file without an element has none) */
+    public const array ASSET_REGIONS = ['header', 'nav', 'footer', 'aside', 'main', 'top', 'page'];
+
+    /** @var int Assets one `assets` answer holds at most */
+    public const int MAX_ASSET_PAGE_SIZE = 200;
+
     /** @var string The logo decision of a clear best candidate (stored without a choice) */
     public const string LOGO_DECISION_CLEAR = 'clear';
 

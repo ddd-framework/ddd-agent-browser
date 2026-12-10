@@ -29,8 +29,10 @@ operator names a folder for a site, pass it as `folder` to `saveWebSite`: the fo
 `<web root>/<domain>` (pages, assets, logo, `site.json`).
 
 **Single things of the session's page.** Route: see it → list it → save that one. A picture in a text snapshot carries
-its id (`[asset=a3]`); `browserListAssets` lists every picture, background, SVG, icon, stylesheet, font, document and
-data file with ids; `browserSaveAssets` saves the ids (or one `ref`) as `source`, `svg` or `png`. A PDF behind a link:
+its id (`[asset=a3]`); `browserListAssets` lists pictures, backgrounds, SVGs, icons, stylesheets, fonts, documents and
+data files with ids; always narrow it (`kinds`, `match` as regex over path, file name and alt text, `regions`), the
+whole list is long. Logo: `kinds: [image, svg, icon]`, `match: "logo"`; nothing found: `match: "logo|<name>"`; too many:
+add `regions: [header, nav, top]` (icons have no region). `browserSaveAssets` saves the ids (or one `ref`) as `source`, `svg` or `png`. A PDF behind a link:
 `saveWebFile` with the link's `ref`; behind a button: `browserClick` with `download: true` (an answer that says the click opened an overlay: close it with Escape and click again, or `saveWebFile` with the link's `ref`). "Do anything with this
 page": `browserSavePageSnapshot` (one folder, `index.html` with local links, `manifest.json`; what did not fit is
 named `cap`).
@@ -40,7 +42,8 @@ call `describeStorage` once first to know where the files land and how long they
 own turn, item after item: never hand browser work to sub-agents (they may not open a site without the owner's yes);
 sub-agents only for work without a browser. Per item: find
 the site, read what you need (`getWebPageAsMarkdown`), then fetch only the one thing the task needs: the logo with
-`browserFindLogo` and `saveIfClear: true`, one picture with `browserListAssets` + `browserSaveAssets`. A clear logo is
+`browserFindLogo` and `saveIfClear: true` (no candidate: the filtered logo list above), one picture with a filtered
+`browserListAssets` + `browserSaveAssets`. A clear logo is
 saved by that one call (the renderer's decision `clear`: score at least 50 and 15 points ahead of the next, no generic
 icon; or the site's header logo, home link or top logo, as SVG with confidence 0.5 or more): take it without
 `viewImages` and go on. Only when the answer lists candidates (close or unsure) look at the contact sheet, pick one

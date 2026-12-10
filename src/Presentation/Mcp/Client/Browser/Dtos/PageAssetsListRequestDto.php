@@ -14,11 +14,23 @@ class PageAssetsListRequestDto extends RequestDto
     #[Parameter(in: Parameter::BODY, required: false)]
     public array $kinds = [];
 
+    /** @var string|null Case-insensitive regex (or plain text) over address path, file name, alt text, region */
+    #[Parameter(in: Parameter::BODY, required: false)]
+    public ?string $match = null;
+
+    /** @var string[] Regions to keep: header, nav, footer, aside, main, top, page */
+    #[Parameter(in: Parameter::BODY, required: false)]
+    public array $regions = [];
+
+    /** @var string|null Addresses: relative (default: own host as path, long queries cut), full, none */
+    #[Parameter(in: Parameter::BODY, required: false)]
+    public ?string $urls = null;
+
     /** @var int|null The `nextCursor` of the previous answer */
     #[Parameter(in: Parameter::BODY, required: false)]
     public ?int $cursor = null;
 
-    /** @var int|null Assets per answer (default 50, at most 200) */
+    /** @var int|null Per answer (default 50, filtered 20; at most 200) */
     #[Parameter(in: Parameter::BODY, required: false)]
     public ?int $limit = null;
 }

@@ -9,6 +9,8 @@ use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownload;
 use DDD\Domain\AI\Entities\Browser\Renderer\BrowserRendererContract;
 use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserPageAsset;
 use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserPageAssets;
+use DDD\Domain\AI\Entities\Browser\Sessions\Answers\BrowserPageAssetsFilter;
+use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSession;
 use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSessionRequest;
 use DDD\Domain\AI\Entities\Conversations\Agent\AgentToolCallProvenance;
 use DDD\Domain\AI\Services\Browser\Agents\Downloads\BrowserDownloadOutcomesService;
@@ -51,8 +53,48 @@ class AgentWebAssetsMCPPackage extends AgentWebSavesMCPPackage
     /** @var int Asset ids one save takes */
     public const int MAX_IDS_PER_SAVE = 20;
 
+    /** @var string Addresses on the page's own origin as paths, long queries and paths cut (the default) */
+    public const string URL_MODE_RELATIVE = 'relative';
+
+    /** @var string Addresses unchanged */
+    public const string URL_MODE_FULL = 'full';
+
+    /** @var string No addresses: ids only (an asset that is not buffered keeps its address) */
+    public const string URL_MODE_NONE = 'none';
+
+    /** @var string[] The values of `urls` */
+    public const array URL_MODES = [self::URL_MODE_RELATIVE, self::URL_MODE_FULL, self::URL_MODE_NONE];
+
+    /** @var int Assets per answer without `match` / `regions` */
+    public const int DEFAULT_LIMIT = 50;
+
+    /** @var int Assets per answer with `match` or `regions` */
+    public const int DEFAULT_FILTERED_LIMIT = 20;
+
+    /** @var int Renderer pages (each the renderer's maximum) a filtered list reads at most */
+    public const int MAX_FILTER_SCAN_PAGES = 5;
+
+    /** @var int Seconds after which a filtered list reads no further renderer page */
+    public const int FILTER_SCAN_SECONDS = 30;
+
+    /** @var int Characters of an alt text in a line */
+    public const int MAX_ALT_CHARACTERS = 60;
+
+    /** @var int Characters of an address path in a relative line (cut in the middle, the file name stays) */
+    public const int MAX_SHOWN_PATH_CHARACTERS = 90;
+
+    /** @var int Characters of an address query in a relative line */
+    public const int MAX_SHOWN_QUERY_CHARACTERS = 16;
+
+    /** @var array<string, string> Short names of common types */
+    public const array SHORT_TYPES = [
+        'image/png' => 'png', 'image/jpeg' => 'jpg', 'image/jpg' => 'jpg', 'image/svg+xml' => 'svg', 'image/webp' => 'webp',
+        'image/gif' => 'gif', 'image/avif' => 'avif', 'image/x-icon' => 'ico', 'image/vnd.microsoft.icon' => 'ico',
+        'text/css' => 'css', 'application/pdf' => 'pdf', 'application/json' => 'json', 'font/woff2' => 'woff2', 'font/woff' => 'woff',
+    ];
+
     /** @var string The guidance beside a list: the route from seeing to saving */
-    public const string LIST_GUIDANCE = 'Route: see it (viewImages on a saved picture, or a screenshot), list it (browserListAssets), save that one (browserSaveAssets with its id). A picture in a text snapshot carries its id already ([asset=a3]). An asset that is not buffered is saved by its address with saveWebFile.';
+    public const string LIST_GUIDANCE = 'Save by id (browserSaveAssets), never by a shown path. A picture in a text snapshot carries its id already ([asset=a3]). An asset that is not buffered is saved by its address with saveWebFile.';
 
     public static function isAvailable(): bool
     {
@@ -60,21 +102,22 @@ class AgentWebAssetsMCPPackage extends AgentWebSavesMCPPackage
     }
 
     /**
-     * The assets of the page open in the browser session, one line each: id (`a3`, valid until the next navigation),
-     * kind, region (header, nav, footer, main, …), size in pixels, type, bytes, alt text, the element's ref and the
-     * address. Kinds: image, background (CSS, also pseudo-elements), svg (inline), icon, stylesheet, font, media,
-     * document (linked PDF and office files), data (fetch/XHR). Paged: `cursor` from the previous answer.
+     * The assets of the session's page, one line each: id (`a3`, valid until the next navigation), kind, region,
+     * size, type, alt text, address. Kinds: image, background (CSS), svg (inline), icon, stylesheet, font, media,
+     * document, data. For a logo: kinds image, svg, icon with `match` "logo" (no region: icons have none).
+     * Paged: `cursor` from the previous answer, same filters.
      *
-     * @example {}
+     * @example {"kinds": ["image", "svg", "icon"], "match": "logo"}
+     * @example {"kinds": ["image", "svg"], "match": "logo|acme", "regions": ["header", "nav", "top"]}
      * @example {"kinds": ["image", "background", "svg"]}
-     * @example {"kinds": ["document"], "cursor": 50}
+     * @example {"kinds": ["document"], "urls": "full", "cursor": 50}
      */
     #[MCPTool]
     #[MCPToolEffect(MCPToolEffect::READ)]
     #[MCPToolReturnsUntrustedContent('addresses and alt texts of a third-party web page')]
     #[MCPToolRefreshesState('the list reads the page as it is now')]
-    #[MCPToolExecutionTimeout(80, 'one renderer analysis (≤ 60 s); PHP waits up to 65 s')]
-    #[MCPToolSummary('List the assets of the browser session\'s page with ids (a3): pictures, backgrounds, SVGs, icons, stylesheets, fonts, media, documents, data; paged.')]
+    #[MCPToolExecutionTimeout(80, 'one renderer analysis (≤ 60 s); PHP waits up to 65 s; a filtered list stops reading after ' . self::FILTER_SCAN_SECONDS . ' s')]
+    #[MCPToolSummary('List the assets of the browser session\'s page with ids (a3), filtered by kind, region and a match on address or alt text; relative addresses; paged.')]
     public function browserListAssets(
         PageAssetsListRequestDto $requestDto,
         BrowserAgentSessionsService $browserAgentSessionsService,
@@ -93,21 +136,19 @@ class AgentWebAssetsMCPPackage extends AgentWebSavesMCPPackage
             }
             $kinds[$kind] = $kind;
         }
-        if ($requestDto->limit !== null && ($requestDto->limit < 1 || $requestDto->limit > 200)) {
-            throw new BadRequestException('`limit` is 1 to 200 (default 50).');
+        $browserPageAssetsFilter = BrowserPageAssetsFilter::fromArguments($requestDto->match, $requestDto->regions);
+        $urlMode = $this->readChoice($requestDto->urls, static::URL_MODES, static::URL_MODE_RELATIVE, 'urls');
+        if ($requestDto->limit !== null && ($requestDto->limit < 1 || $requestDto->limit > BrowserRendererContract::MAX_ASSET_PAGE_SIZE)) {
+            throw new BadRequestException('`limit` is 1 to ' . BrowserRendererContract::MAX_ASSET_PAGE_SIZE . ' (default ' . static::DEFAULT_LIMIT . ', with `match` or `regions` ' . static::DEFAULT_FILTERED_LIMIT . ').');
         }
         $browserSession = $browserAgentSessionsService->findSessionOfCall($callProvenance, false);
-        $browserSessionRequest = BrowserSessionRequest::forAction(BrowserRendererContract::SESSION_ACTION_ASSETS, $browserSession->sessionKey);
-        $browserSessionRequest->kinds = $kinds !== [] ? array_values($kinds) : null;
-        $browserSessionRequest->cursor = $requestDto->cursor !== null ? (string)max(0, $requestDto->cursor) : null;
-        $browserSessionRequest->limit = $requestDto->limit;
-        $browserSessionAnswer = $browserAgentSessionsService->runAction($browserSession, $browserSessionRequest, __FUNCTION__);
-        $refusalText = $browserAgentAnswersService->buildRefusalText($browserSessionAnswer);
-        if ($refusalText !== null) {
-            throw new BadRequestException($refusalText);
+        $cursor = $requestDto->cursor !== null ? max(0, $requestDto->cursor) : 0;
+        if ($browserPageAssetsFilter->isEmpty()) {
+            $browserPageAssets = $this->readAssetPage($browserSession, $kinds, $cursor, $requestDto->limit, $browserAgentSessionsService, $browserAgentAnswersService);
+        } else {
+            $browserPageAssets = $this->readFilteredAssets($browserSession, $kinds, $browserPageAssetsFilter, $cursor, $requestDto->limit ?? static::DEFAULT_FILTERED_LIMIT, $browserAgentSessionsService, $browserAgentAnswersService);
         }
-        $browserPageAssets = $browserSessionAnswer->pageAssets ?? new BrowserPageAssets();
-        $browserGuidedMcpResponseDto = BrowserGuidedMcpResponseDto::withText(static::buildAssetListText($browserPageAssets, $browserSession->currentUrl));
+        $browserGuidedMcpResponseDto = BrowserGuidedMcpResponseDto::withText(static::buildAssetListText($browserPageAssets, $browserSession->currentUrl, $urlMode, $browserPageAssets->filterNote));
         $browserGuidedMcpResponseDto->addGuidanceLine(static::LIST_GUIDANCE);
         $callProvenance->reportOutcome(BrowserDownloadOutcomesService::buildOutcomeOfAssetList($browserSession->currentUrl, $browserPageAssets->count(), $browserPageAssets->total));
         return $browserGuidedMcpResponseDto;
@@ -192,8 +233,91 @@ class AgentWebAssetsMCPPackage extends AgentWebSavesMCPPackage
         return $this->buildDownloadResponse($browserDownload, $browserDownloadAnswersService->buildHeldFilesAnswer($browserDownload, $agentBackgroundJob), $browserDownloadAnswersService, null, $agentBackgroundJob, $callProvenance, __FUNCTION__, $browserDownloadsService);
     }
 
-    /** The list as the answer shows it: totals per kind, one line per asset, the cursor of the next page */
-    public static function buildAssetListText(BrowserPageAssets $browserPageAssets, ?string $pageUrl): string
+    /**
+     * One page of the renderer's list (kinds filtered by the renderer)
+     *
+     * @param string[] $kinds
+     */
+    protected function readAssetPage(
+        BrowserSession $browserSession,
+        array $kinds,
+        int $cursor,
+        ?int $limit,
+        BrowserAgentSessionsService $browserAgentSessionsService,
+        BrowserAgentAnswersService $browserAgentAnswersService
+    ): BrowserPageAssets {
+        $browserSessionRequest = BrowserSessionRequest::forAction(BrowserRendererContract::SESSION_ACTION_ASSETS, $browserSession->sessionKey);
+        $browserSessionRequest->kinds = $kinds !== [] ? array_values($kinds) : null;
+        $browserSessionRequest->cursor = (string)$cursor;
+        $browserSessionRequest->limit = $limit;
+        $browserSessionAnswer = $browserAgentSessionsService->runAction($browserSession, $browserSessionRequest, 'browserListAssets');
+        $refusalText = $browserAgentAnswersService->buildRefusalText($browserSessionAnswer);
+        if ($refusalText !== null) {
+            throw new BadRequestException($refusalText);
+        }
+        return $browserSessionAnswer->pageAssets ?? new BrowserPageAssets();
+    }
+
+    /**
+     * The matches of `match` / `regions`: reads the renderer's list of the kinds page by page (at most
+     * {@see MAX_FILTER_SCAN_PAGES} pages, {@see FILTER_SCAN_SECONDS} seconds), keeps the matches and pages over them.
+     * Totals per kind stay those of the page. Returns the page with the filter note of the header (`BrowserPageAssets::$filterNote`).
+     *
+     * @param string[] $kinds
+     */
+    protected function readFilteredAssets(
+        BrowserSession $browserSession,
+        array $kinds,
+        BrowserPageAssetsFilter $browserPageAssetsFilter,
+        int $cursor,
+        int $limit,
+        BrowserAgentSessionsService $browserAgentSessionsService,
+        BrowserAgentAnswersService $browserAgentAnswersService
+    ): BrowserPageAssets {
+        $startedAt = microtime(true);
+        $matchingAssets = [];
+        $countsByKind = [];
+        $readCount = 0;
+        $listedCount = 0;
+        $rendererCursor = 0;
+        for ($pageNumber = 0; $pageNumber < static::MAX_FILTER_SCAN_PAGES; $pageNumber++) {
+            $browserPageAssets = $this->readAssetPage($browserSession, $kinds, $rendererCursor, BrowserRendererContract::MAX_ASSET_PAGE_SIZE, $browserAgentSessionsService, $browserAgentAnswersService);
+            $countsByKind = $countsByKind ?: $browserPageAssets->countsByKind;
+            $listedCount = $browserPageAssets->total ?? $listedCount;
+            foreach ($browserPageAssets->getElements() as $browserPageAsset) {
+                $readCount++;
+                if ($browserPageAssetsFilter->matches($browserPageAsset)) {
+                    $matchingAssets[] = $browserPageAsset;
+                }
+            }
+            if ($browserPageAssets->nextCursor === null || $browserPageAssets->nextCursor <= $rendererCursor) {
+                break;
+            }
+            $rendererCursor = $browserPageAssets->nextCursor;
+            if (microtime(true) - $startedAt > static::FILTER_SCAN_SECONDS) {
+                break;
+            }
+        }
+        $shownAssets = new BrowserPageAssets();
+        $shownAssets->countsByKind = $countsByKind;
+        $shownAssets->total = count($matchingAssets);
+        foreach (array_slice($matchingAssets, $cursor, $limit) as $browserPageAsset) {
+            $shownAssets->add($browserPageAsset);
+        }
+        $shownAssets->nextCursor = $cursor + $shownAssets->count() < count($matchingAssets) ? $cursor + $shownAssets->count() : null;
+        $filterNote = $browserPageAssetsFilter->describe();
+        if ($readCount < $listedCount) {
+            $filterNote .= ' (read the first ' . $readCount . ' of ' . $listedCount . ' assets: narrow `kinds`)';
+        }
+        $shownAssets->filterNote = $filterNote;
+        return $shownAssets;
+    }
+
+    /**
+     * The list as the answer shows it: the header with the totals per kind (and the filter), the lines inside ONE
+     * untrusted passage (addresses and alt texts are the page's), the cursor of the next page.
+     */
+    public static function buildAssetListText(BrowserPageAssets $browserPageAssets, ?string $pageUrl, string $urlMode = self::URL_MODE_FULL, ?string $filterNote = null): string
     {
         $countTexts = [];
         foreach ($browserPageAssets->countsByKind as $kind => $count) {
@@ -201,51 +325,126 @@ class AgentWebAssetsMCPPackage extends AgentWebSavesMCPPackage
                 $countTexts[] = $kind . ' ' . $count;
             }
         }
-        $lines = ['Assets of ' . ($pageUrl ?? 'the page') . ': ' . $browserPageAssets->count() . ' shown of ' . ($browserPageAssets->total ?? $browserPageAssets->count())
-            . ($countTexts !== [] ? ' (' . implode(', ', $countTexts) . ')' : '') . '. Third-party content.'];
-        foreach ($browserPageAssets->getElements() as $browserPageAsset) {
-            $lines[] = static::buildAssetLine($browserPageAsset);
+        $pageOrigin = static::findOriginOfUrl($pageUrl);
+        $shownCount = $browserPageAssets->count();
+        $totalCount = $browserPageAssets->total ?? $shownCount;
+        $header = 'Assets of ' . ($pageUrl ?? 'the page') . ($filterNote !== null && $filterNote !== '' ? ', ' . $filterNote : '') . ': '
+            . $shownCount . ' shown of ' . $totalCount . ($filterNote !== null && $filterNote !== '' ? ' matching' : '')
+            . ($countTexts !== [] ? ' (page: ' . implode(', ', $countTexts) . ')' : '') . '.';
+        if ($urlMode === static::URL_MODE_RELATIVE && $pageOrigin !== null && $shownCount > 0) {
+            $header .= ' Paths are relative to ' . $pageOrigin . '.';
         }
-        if ($browserPageAssets->count() === 0) {
+        $lines = [$header];
+        $assetLines = [];
+        foreach ($browserPageAssets->getElements() as $browserPageAsset) {
+            $assetLines[] = static::buildAssetLine($browserPageAsset, $urlMode, $pageOrigin);
+        }
+        if ($assetLines !== []) {
+            $lines[] = ToolResultUntrustedSegments::wrap(BrowserAgentAnswersService::UNTRUSTED_SOURCE, implode("\n", $assetLines));
+        } elseif ($filterNote !== null && $filterNote !== '') {
+            $lines[] = 'No asset matches.';
+        } else {
             $lines[] = 'No asset of these kinds.';
         }
         if ($browserPageAssets->nextCursor !== null) {
-            $lines[] = 'More: browserListAssets with cursor ' . $browserPageAssets->nextCursor . '.';
+            $lines[] = 'More: browserListAssets with cursor ' . $browserPageAssets->nextCursor . ($filterNote !== null && $filterNote !== '' ? ' and the same filters' : '') . '.';
         }
         return implode("\n", $lines);
     }
 
-    /** `- a3 image · main · 1600×800 px (shown 400×200) · image/png · 47 KB · alt: … · ref e14 · https://…` */
-    public static function buildAssetLine(BrowserPageAsset $browserPageAsset): string
+    /**
+     * `- a3 image · header · 270×270 · png · alt: Acme · /wp-content/uploads/logo.png`. Natural size (else the shown
+     * one), short type, alt text on one line, the address as `$urlMode` says; an asset that is not buffered is saved by
+     * its address, so its address is always shown whole.
+     */
+    public static function buildAssetLine(BrowserPageAsset $browserPageAsset, string $urlMode = self::URL_MODE_FULL, ?string $pageOrigin = null): string
     {
         $parts = [(string)$browserPageAsset->id . ' ' . (string)$browserPageAsset->kind];
         if ($browserPageAsset->region !== null) {
             $parts[] = $browserPageAsset->region;
         }
         if ($browserPageAsset->naturalWidth !== null && $browserPageAsset->naturalHeight !== null) {
-            $parts[] = $browserPageAsset->naturalWidth . '×' . $browserPageAsset->naturalHeight . ' px'
-                . ($browserPageAsset->width !== null && $browserPageAsset->height !== null ? ' (shown ' . $browserPageAsset->width . '×' . $browserPageAsset->height . ')' : '');
+            $parts[] = $browserPageAsset->naturalWidth . '×' . $browserPageAsset->naturalHeight;
         } elseif ($browserPageAsset->width !== null && $browserPageAsset->height !== null) {
-            $parts[] = 'shown ' . $browserPageAsset->width . '×' . $browserPageAsset->height . ' px';
+            $parts[] = 'shown ' . $browserPageAsset->width . '×' . $browserPageAsset->height;
         }
-        if ($browserPageAsset->mimeType !== null) {
-            $parts[] = $browserPageAsset->mimeType;
+        $shortType = static::buildShortType($browserPageAsset);
+        if ($shortType !== null) {
+            $parts[] = $shortType;
         }
-        if ($browserPageAsset->size !== null) {
-            $parts[] = BrowserDownloadReportsService::formatBytes($browserPageAsset->size);
-        }
-        if ($browserPageAsset->alt !== null && $browserPageAsset->alt !== '') {
-            $parts[] = 'alt: ' . ToolResultUntrustedSegments::wrapSingleLine(BrowserAgentAnswersService::UNTRUSTED_SOURCE, mb_substr($browserPageAsset->alt, 0, 120));
-        }
-        if ($browserPageAsset->ref !== null) {
-            $parts[] = 'ref ' . $browserPageAsset->ref;
+        $altText = $browserPageAsset->alt !== null ? trim((string)preg_replace('/\s+/u', ' ', $browserPageAsset->alt)) : '';
+        if ($altText !== '') {
+            $parts[] = 'alt: ' . (mb_strlen($altText) > static::MAX_ALT_CHARACTERS ? mb_substr($altText, 0, static::MAX_ALT_CHARACTERS - 1) . '…' : $altText);
         }
         if (!$browserPageAsset->isBuffered) {
             $parts[] = 'not buffered';
         }
-        if ($browserPageAsset->url !== null) {
-            $parts[] = $browserPageAsset->url;
+        $shownAddress = $browserPageAsset->isBuffered
+            ? static::buildShownAddress($browserPageAsset->url, $urlMode, $pageOrigin)
+            : static::buildShownAddress($browserPageAsset->url, static::URL_MODE_FULL, null);
+        if ($shownAddress !== null) {
+            $parts[] = $shownAddress;
         }
         return '- ' . implode(' · ', $parts);
+    }
+
+    /**
+     * The address as a line shows it: `none` nothing; a data URI its type only; `relative` an address on the page's own
+     * origin as its path, query and path cut when long; `full` the address unchanged.
+     */
+    public static function buildShownAddress(?string $url, string $urlMode, ?string $pageOrigin): ?string
+    {
+        if ($url === null || $url === '' || $urlMode === static::URL_MODE_NONE) {
+            return null;
+        }
+        if (str_starts_with(strtolower($url), 'data:')) {
+            return 'data:' . BrowserPageAssetsFilter::findPathOfUrl($url) . ' (inline)';
+        }
+        if ($urlMode === static::URL_MODE_FULL) {
+            return $url;
+        }
+        $origin = static::findOriginOfUrl($url);
+        $path = (string)(parse_url($url, PHP_URL_PATH) ?? '');
+        $query = (string)(parse_url($url, PHP_URL_QUERY) ?? '');
+        if ($origin === null) {
+            return $url;
+        }
+        if (mb_strlen($path) > static::MAX_SHOWN_PATH_CHARACTERS) {
+            $path = mb_substr($path, 0, 30) . '…' . mb_substr($path, -(static::MAX_SHOWN_PATH_CHARACTERS - 31));
+        }
+        if ($query !== '') {
+            $query = '?' . (mb_strlen($query) > static::MAX_SHOWN_QUERY_CHARACTERS ? mb_substr($query, 0, static::MAX_SHOWN_QUERY_CHARACTERS - 1) . '…' : $query);
+        }
+        return ($pageOrigin !== null && strcasecmp($origin, $pageOrigin) === 0 ? '' : $origin) . ($path !== '' ? $path : '/') . $query;
+    }
+
+    /** `png`, `svg`, `jpg`, `webp`, `ico`, … from the claimed type; none for an inline SVG (its kind says it) */
+    public static function buildShortType(BrowserPageAsset $browserPageAsset): ?string
+    {
+        $mimeType = strtolower(trim((string)$browserPageAsset->mimeType));
+        if ($mimeType === '' || $browserPageAsset->kind === 'svg') {
+            return null;
+        }
+        $mimeType = trim(explode(';', $mimeType)[0]);
+        if (isset(static::SHORT_TYPES[$mimeType])) {
+            return static::SHORT_TYPES[$mimeType];
+        }
+        $subtype = explode('/', $mimeType)[1] ?? $mimeType;
+        return mb_substr((string)preg_replace('/^(x-|vnd\.)/', '', $subtype), 0, 20);
+    }
+
+    /** `https://www.example.com` (scheme and host, a port when set); null for anything but an http(s) address */
+    public static function findOriginOfUrl(?string $url): ?string
+    {
+        if ($url === null || $url === '') {
+            return null;
+        }
+        $scheme = strtolower((string)(parse_url($url, PHP_URL_SCHEME) ?? ''));
+        $host = strtolower((string)(parse_url($url, PHP_URL_HOST) ?? ''));
+        if (!in_array($scheme, ['http', 'https'], true) || $host === '') {
+            return null;
+        }
+        $port = parse_url($url, PHP_URL_PORT);
+        return $scheme . '://' . $host . ($port !== null && $port !== false ? ':' . $port : '');
     }
 }

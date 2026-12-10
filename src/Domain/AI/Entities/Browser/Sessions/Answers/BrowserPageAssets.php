@@ -24,4 +24,7 @@ class BrowserPageAssets extends ObjectSet
 
     /** @var int[] Assets per kind (`image` => 4, …) */
     public array $countsByKind = [];
+
+    /** @var string|null The filter that selected this page, as the list's header names it (`match "logo" in header`) */
+    public ?string $filterNote = null;
 }

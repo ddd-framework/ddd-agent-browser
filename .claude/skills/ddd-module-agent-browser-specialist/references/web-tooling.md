@@ -29,6 +29,15 @@ server.
   `BrowserRendererContract::ANALYSIS_ASSETS`. Request fields `BrowserSessionRequest::$ids`, `BrowserSessionRequest::$form`, `BrowserSessionRequest::$limit`; the
   answer `BrowserSessionAnswer::$pageAssets` (`BrowserPageAssets`). A saved file: `BrowserCaptureFile::$assetId`,
   `BrowserCaptureFile::$form`; a refused one `BrowserCaptureSkippedFile::$assetId`, `BrowserCaptureSkippedFile::$message`, `BrowserCaptureSkippedFile::$size`.
+- The asset list answer is kept small (it is re-sent with every later model call): the renderer filters by kind
+  only; `match` (case-insensitive regex, plain text when it does not compile, refused when it holds `|` or `\`) and
+  `regions` (`BrowserRendererContract::ASSET_REGIONS`) are `BrowserPageAssetsFilter`, applied in PHP over every
+  renderer page (`AgentWebAssetsMCPPackage::MAX_FILTER_SCAN_PAGES` pages of `BrowserRendererContract::MAX_ASSET_PAGE_SIZE`,
+  `AgentWebAssetsMCPPackage::FILTER_SCAN_SECONDS`), default `AgentWebAssetsMCPPackage::DEFAULT_FILTERED_LIMIT` lines.
+  `urls` (`AgentWebAssetsMCPPackage::URL_MODES`): `relative` shows the page's own origin as a path and cuts long
+  queries and paths (`AgentWebAssetsMCPPackage::buildShownAddress()`), a data URI only as its type; an asset that is
+  not buffered keeps its whole address (it is saved by address). All lines sit in ONE untrusted passage, addresses
+  included. The renderer's payload has no element id, class or title: `match` cannot read them.
 - Snapshot: `BrowserSessionRequest::$maxBytes` asks for less than the capture store; the answer carries
   `BrowserCapture::$capBytes`, per file `BrowserCaptureFile::$path`, `BrowserCaptureFile::$status`, the roles
   `BrowserCaptureFile::ROLE_DOM` (`index.html`) and `BrowserCaptureFile::ROLE_MANIFEST`; left out

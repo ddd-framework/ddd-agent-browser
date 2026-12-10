@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+PHP only (the renderer is unchanged).
+
+- feat(agents): `browserListAssets` answers a small list instead of a long one; the answer is re-sent with every later
+  model call, so its size counts on every step after it.
+  - `match`: a case-insensitive regex over the address path with its file name (also of the largest `srcset`
+    candidate), the alt text and the region; plain text when it does not compile; a pattern with `|` or `\` that does
+    not compile is refused with the compiler's message. `regions`: header, nav, footer, aside, main, top, page
+    (`BrowserRendererContract::ASSET_REGIONS`). Both are applied in PHP (`BrowserPageAssetsFilter`) over every renderer
+    page of the asked kinds (at most 5 pages of 200, 30 s), paged over the matches with the same `cursor`; the default
+    `limit` with a filter is 20 (else 50 as before). The header keeps the page's totals per kind.
+  - `urls`: `relative` (default) shows an address on the page's own origin as its path and cuts queries over 16 and
+    paths over 90 characters (the file name stays); `full` as before; `none` ids only. A data URI shows its type only,
+    never its payload. An asset that is not buffered keeps its whole address (it is saved with `saveWebFile`).
+  - Leaner lines: id, kind, region, natural size (else the shown one), short type (`png`, `svg`, `jpg`, `webp`, …; none
+    for an inline SVG), alt text (one line, 60 characters), `not buffered`, address. Bytes, the shown size beside the
+    natural one and the snapshot ref are left out (the id saves the asset).
+  - The asset lines sit in ONE untrusted passage instead of one per alt text: addresses are screened as well.
+  - `BrowserRendererContract::MAX_ASSET_PAGE_SIZE` (200) names the renderer's page maximum; `AgentWebAssetsMCPPackage::buildAssetListText()`
+    and `buildAssetLine()` take the address mode (default `full`) and the filter note.
+  - The guidance beside the list is shorter: save by id, never by a shown path; not buffered → `saveWebFile`.
+  - Skill `Agent.Web.Downloads`: always narrow the list; for a logo `kinds: [image, svg, icon]` with `match: "logo"`,
+    then `"logo|<name>"`; `regions` only to narrow a long answer (icons have no region).
+
 ## 0.11.0
 
 PHP only (the renderer is unchanged since 0.10.6; its image tag follows the version).

@@ -150,7 +150,7 @@ endpoint when the source throws.
 | `agent.web.browserDesign.assets` (`Agent.Web.BrowserDesign`, only beside a file sink) | `browserExportAssets` |
 | `agent.web.downloads` (`Agent.Web.Downloads`, only beside a file sink and `pageCapture`) | `saveWebPage`, `saveWebSite`, `saveWebFile` (`url`, `urls`, a link's `ref`), `getWebDownload` (without `download`: the newest job) |
 | `agent.web.downloads.snapshot` (`Agent.Web.Downloads`; feature `pageSnapshot`, a file sink) | `browserSavePageSnapshot` (`folder`, `maxMegabytes`) |
-| `agent.web.downloads.assets` (`Agent.Web.Downloads`; feature `assetList`, a file sink) | `browserListAssets` (`kinds`, `cursor`, `limit`), `browserSaveAssets` (`ids` or `ref`, `form` source\|svg\|png, `folder`) |
+| `agent.web.downloads.assets` (`Agent.Web.Downloads`; feature `assetList`, a file sink) | `browserListAssets` (`kinds`, `match` regex over path, file name, alt and region, `regions`, `urls` relative\|full\|none, `cursor`, `limit`), `browserSaveAssets` (`ids` or `ref`, `form` source\|svg\|png, `folder`) |
 | `agent.web.downloads.logo` (`Agent.Web.Downloads` or `Agent.Web.BrowserDesign`; feature `logoCandidates`, a file sink) | `browserFindLogo` (`candidate` 1–5, `saveIfClear`, `ref`) |
 
 `browserClick` takes `download: true` (and `folder`): a file the click downloads (feature `clickDownloads`, host

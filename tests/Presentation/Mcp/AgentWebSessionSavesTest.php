@@ -122,10 +122,93 @@ class AgentWebSessionSavesTest extends TestCase
         $requestDto->kinds = ['image', 'svg'];
         $responseDto = (new WiredAgentWebAssetsMCPPackage())->browserListAssets($requestDto, $this->browserAgentSessionsService, new BrowserAgentAnswersService(), $this->buildProvenance());
 
-        self::assertStringContainsString('- a3 image · main · 1600×800 px (shown 400×200) · image/png', $responseDto->text);
-        self::assertStringContainsString('ref e14 · https://www.example.com/photo.png', $responseDto->text);
+        self::assertStringContainsString('- a3 image · main · 1600×800 · png · alt: Team · /photo.png', $responseDto->text, 'natural size, short type, the own host as path');
+        self::assertStringContainsString('Paths are relative to https://www.example.com.', $responseDto->text);
+        self::assertStringContainsString('(page: image 4, svg 1)', $responseDto->text, 'the totals per kind stay');
+        self::assertStringNotContainsString('ref e14', $responseDto->text, 'the id saves it: no ref');
         self::assertStringContainsString('More: browserListAssets with cursor 1.', $responseDto->text);
         self::assertSame(['image', 'svg'], $this->findRequests(BrowserRendererContract::SESSION_ACTION_ASSETS)[0]->kinds);
+        self::assertNull($this->findRequests(BrowserRendererContract::SESSION_ACTION_ASSETS)[0]->limit, 'no filter: the renderer pages with its default');
+    }
+
+    public function testAFilteredAssetListReadsEveryRendererPageAndPagesOverTheMatches(): void
+    {
+        $firstAssets = [];
+        for ($assetNumber = 1; $assetNumber <= 200; $assetNumber++) {
+            $firstAssets[] = (object)['id' => 'a' . $assetNumber, 'kind' => 'image', 'region' => $assetNumber % 2 === 0 ? 'header' : 'main', 'url' => 'https://www.example.com/img/' . ($assetNumber <= 30 ? 'logo-' : 'photo-') . $assetNumber . '.png', 'mime' => 'image/png', 'buffered' => true];
+        }
+        $this->script(BrowserRendererContract::SESSION_ACTION_ASSETS, (object)['reason' => 'OK', 'total' => 202, 'nextCursor' => 200, 'counts' => (object)['image' => 201, 'svg' => 1], 'assets' => $firstAssets]);
+        $this->script(BrowserRendererContract::SESSION_ACTION_ASSETS, (object)['reason' => 'OK', 'total' => 202, 'nextCursor' => null, 'counts' => (object)['image' => 201, 'svg' => 1], 'assets' => [
+            (object)['id' => 'a201', 'kind' => 'svg', 'region' => 'header', 'url' => null, 'mime' => 'image/svg+xml', 'width' => 120, 'height' => 40, 'alt' => 'Brand of the house', 'buffered' => true],
+            (object)['id' => 'a202', 'kind' => 'image', 'region' => 'header', 'url' => 'https://cdn.example.net/a/b.png', 'mime' => 'image/png', 'alt' => 'Partner', 'buffered' => true],
+        ]]);
+        $requestDto = new PageAssetsListRequestDto();
+        $requestDto->kinds = ['image', 'svg'];
+        $requestDto->match = 'logo|BRAND';
+        $requestDto->regions = ['header'];
+        $responseDto = (new WiredAgentWebAssetsMCPPackage())->browserListAssets($requestDto, $this->browserAgentSessionsService, new BrowserAgentAnswersService(), $this->buildProvenance());
+
+        $assetRequests = $this->findRequests(BrowserRendererContract::SESSION_ACTION_ASSETS);
+        self::assertCount(2, $assetRequests, 'the filter reads the whole list');
+        self::assertSame(['0', '200'], [$assetRequests[0]->cursor, $assetRequests[1]->cursor]);
+        self::assertSame(BrowserRendererContract::MAX_ASSET_PAGE_SIZE, $assetRequests[0]->limit);
+        self::assertStringContainsString('match "logo|BRAND" in header: 16 shown of 16 matching (page: image 201, svg 1).', $responseDto->text, '15 header logos and the inline SVG by its title');
+        self::assertStringContainsString('- a2 image · header · png · /img/logo-2.png', $responseDto->text);
+        self::assertStringContainsString('- a201 svg · header · shown 120×40 · alt: Brand of the house', $responseDto->text, 'an inline SVG names no type');
+        self::assertStringNotContainsString('photo-', $responseDto->text);
+        self::assertStringNotContainsString('a202', $responseDto->text, 'a header picture that does not match');
+        self::assertStringNotContainsString('More:', $responseDto->text);
+    }
+
+    public function testAFilteredAssetListShowsTwentyByDefaultAndPagesOnWithTheSameFilters(): void
+    {
+        $assets = [];
+        for ($assetNumber = 1; $assetNumber <= 25; $assetNumber++) {
+            $assets[] = (object)['id' => 'a' . $assetNumber, 'kind' => 'icon', 'region' => null, 'url' => 'https://www.example.com/icon-' . $assetNumber . '.png', 'mime' => 'image/png', 'buffered' => true];
+        }
+        $this->script(BrowserRendererContract::SESSION_ACTION_ASSETS, (object)['reason' => 'OK', 'total' => 25, 'nextCursor' => null, 'counts' => (object)['icon' => 25], 'assets' => $assets]);
+        $this->script(BrowserRendererContract::SESSION_ACTION_ASSETS, (object)['reason' => 'OK', 'total' => 25, 'nextCursor' => null, 'counts' => (object)['icon' => 25], 'assets' => $assets]);
+        $requestDto = new PageAssetsListRequestDto();
+        $requestDto->match = 'icon';
+        $firstResponseDto = (new WiredAgentWebAssetsMCPPackage())->browserListAssets($requestDto, $this->browserAgentSessionsService, new BrowserAgentAnswersService(), $this->buildProvenance());
+        $requestDto->cursor = 20;
+        $secondResponseDto = (new WiredAgentWebAssetsMCPPackage())->browserListAssets($requestDto, $this->browserAgentSessionsService, new BrowserAgentAnswersService(), $this->buildProvenance());
+
+        self::assertStringContainsString('20 shown of 25 matching', $firstResponseDto->text);
+        self::assertStringContainsString('More: browserListAssets with cursor 20 and the same filters.', $firstResponseDto->text);
+        self::assertStringContainsString('5 shown of 25 matching', $secondResponseDto->text);
+        self::assertStringContainsString('- a25 icon', $secondResponseDto->text);
+        self::assertStringNotContainsString('- a20 icon', $secondResponseDto->text);
+    }
+
+    public function testUrlsNoneListsIdsOnlyAndAnAssetNotBufferedKeepsItsWholeAddress(): void
+    {
+        $this->script(BrowserRendererContract::SESSION_ACTION_ASSETS, (object)['reason' => 'OK', 'total' => 2, 'nextCursor' => null, 'counts' => (object)['image' => 2], 'assets' => [
+            (object)['id' => 'a1', 'kind' => 'image', 'region' => 'header', 'url' => 'https://www.example.com/logo.svg?ver=6.4.2-long-cache-buster', 'mime' => 'image/svg+xml', 'buffered' => true],
+            (object)['id' => 'a2', 'kind' => 'image', 'region' => 'footer', 'url' => 'https://www.example.com/footer-logo.png?ver=6.4.2-long-cache-buster', 'mime' => 'image/png', 'buffered' => false],
+        ]]);
+        $requestDto = new PageAssetsListRequestDto();
+        $requestDto->urls = 'none';
+        $responseDto = (new WiredAgentWebAssetsMCPPackage())->browserListAssets($requestDto, $this->browserAgentSessionsService, new BrowserAgentAnswersService(), $this->buildProvenance());
+
+        self::assertStringContainsString("- a1 image · header · svg\n", $responseDto->text);
+        self::assertStringContainsString('- a2 image · footer · png · not buffered · https://www.example.com/footer-logo.png?ver=6.4.2-long-cache-buster', $responseDto->text, 'saved by its address, so shown whole');
+        self::assertStringNotContainsString('Paths are relative', $responseDto->text);
+    }
+
+    public function testTheListRefusesAnUnknownRegionUrlsModeOrABrokenRegex(): void
+    {
+        foreach ([['regions', ['sidebar'], '`regions` takes'], ['urls', 'short', '`urls` is relative or full or none'], ['match', 'logo|(brand', 'is no valid regex']] as [$argumentName, $value, $expectedText]) {
+            $requestDto = new PageAssetsListRequestDto();
+            $requestDto->$argumentName = $value;
+            try {
+                (new WiredAgentWebAssetsMCPPackage())->browserListAssets($requestDto, $this->browserAgentSessionsService, new BrowserAgentAnswersService(), $this->buildProvenance());
+                self::fail($argumentName . ' should be refused');
+            } catch (BadRequestException $badRequestException) {
+                self::assertStringContainsString($expectedText, $badRequestException->getMessage());
+            }
+        }
+        self::assertSame([], $this->findRequests(BrowserRendererContract::SESSION_ACTION_ASSETS), 'refused before the renderer is asked');
     }
 
     public function testSavedAssetsCarryTheirDriveReferenceAndPixelSize(): void
