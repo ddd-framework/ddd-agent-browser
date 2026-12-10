@@ -1,59 +1,60 @@
-# Knowledge check 1.0.0
+# Knowledge check 1.0.1
 
-Version: 1.0.0
-Since: v0.13.0
+Version: 1.0.1
+Since: v1.0.0
 
 ## Changelog entries
 
-- **BREAKING: env variables renamed, no fallback** (`AGENT_BROWSER_RENDERER_ENDPOINT` → `AI_BROWSER_RENDERER_URL`,
-  `…_SESSION_ENDPOINT` → `AI_BROWSER_RENDERER_SESSION_URL`, `…_TOKEN` → `AI_BROWSER_RENDERER_TOKEN`, `…_EXTRA_HEADERS`
-  → `AI_BROWSER_RENDERER_EXTRA_HEADERS`). Taught by: CHANGELOG `## Unreleased` (table and host steps), `renames.json`
-  (four `envVar` entries, version 1.0.0, consumed by `vendor/bin/ddd-renames`), README › Install step 2 and
-  "Renderer contract" › caller classes, SKILL.md › "Config / env" row, the comments in
-  `config/app/AI/Browser/renderer.php`, the k8s comment in `renderer/deploy/k8s/sessions/service.yaml`, the admin
-  card text (`BrowserRendererCard`, i18n key and hint renamed together; `npm run i18n:check` passes).
-- **Config keys `endpointEnv`, `sessionEndpointEnv`, `tokenEnv`, `extraHeadersEnv` keep their names, defaults are the
-  new names**: `config/app/AI/Browser/renderer.php` (comment per key) and README Install step 2 ("A host that keeps
-  other env names overrides the `*Env` keys").
-- **Requires ddd 4.0, ddd-argus 2.0, ddd-agents 1.0**: CHANGELOG; README › Install step 1 and the SKILL.md host
-  checklist named ddd-agents ≥ 0.46 only — updated in this pass.
-- **Renderer keeps `RENDER_*` / `RENDER_TOKENS_<CLASS>`, image needs no change for the rename**: renderer/README.md
-  env table (unchanged, still correct); `renames.json` note on the token entry.
-- **Test bootstrap no longer sets `LAZYLOAD_DEFAULT_REPO_TYPE`** (Core 4.0 setting `Base.LazyLoad.defaultRepoType`):
-  comment in `tests/bootstrap.php`; no knowledge outside tests needed.
+- `browserListPictures`: a name only from hover text or only from a file name counts as sure only when the list shows the same name as visible text or alt of that picture; otherwise it stays unsure and every answer about it says where the name comes from. An unchecked `?` line stays unsure, and a sheet or crop confirms no such name (`AgentWebPicturesMCPPackage::LIST_GUIDANCE`, skill `Agent.Web.Downloads`). A picture without any text carries its file name as the field `file name:` (like `hidden:` for hover text) instead of only in the tail; an inline `data:` picture has none and keeps `inline` in the tail. — Taught by: agent skill `config/app/AI/Skills/Agent/Web/Downloads.md` › "Pictures with their text" (pinned by `tests/Config/BrowserDownloadsSkillTextTest.php`); the guidance constant itself; developer reference `references/web-tooling.md` › picture list (`VIA_FILE`, the `file name:` field, `inline`).
+- Saved files: a stored picture whose type differs from its address's extension (a CDN serving WebP for a `.jpg` address) names it in its line: `saved as WebP (.webp; the address says .jpg)`; a `saveWebFile` file, which keeps its address's name, reads `saved as WebP, named .jpg (the address says .jpg)`. The skill `Agent.Web.Downloads` says to keep the delivered format unless the owner asked for a format, and to convert in one step in the shell, never by fetching again. — Taught by: agent skill `Agent.Web.Downloads` › "The format as delivered"; developer reference `references/web-downloads.md` › answers (`buildStoredFormatText()`, both wordings, which tool names a file after what).
 
 ## New symbols
 
-None since v0.13.0 (`ddd-knowledge-check`: 0 new symbols).
+| Symbol | Declared in | Knowledge |
+|---|---|---|
+| `AgentWebPicturesMCPPackage::VIA_FILE` | src/Presentation/Mcp/Client/Browser/AgentWebPicturesMCPPackage.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-tooling.md |
+| `BrowserDownloadAnswersService::PICTURE_TYPES_BY_EXTENSION` | src/Domain/AI/Services/Browser/Agents/BrowserDownloadAnswersService.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-downloads.md |
+| `BrowserDownloadAnswersService::PICTURE_TYPE_NAMES` | src/Domain/AI/Services/Browser/Agents/BrowserDownloadAnswersService.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-downloads.md |
+| `BrowserDownloadAnswersService::buildStoredFormatText()` | src/Domain/AI/Services/Browser/Agents/BrowserDownloadAnswersService.php | .claude/skills/ddd-module-agent-browser-specialist/references/web-downloads.md |
+
+## Knowledge pass (a fresh session, not the one that built the change)
+
+- Status: `e56cf13`, `07fd569` since v1.0.0 reviewed against the code and `## Unreleased` by a session that did not
+  build them. Two small defects fixed with tests in a separate `fix:` commit (below); no blocking finding left.
+- Skills new or updated, their `description` triggers: no new skill. Agent skill `Agent.Web.Downloads` updated (picture
+  names, delivered format); its `description` already names `browserListPictures` (names beside pictures) and
+  `browserSaveAssets` / `saveWebFile`. Developer skill `ddd-module-agent-browser-specialist`: description unchanged
+  (already names pictures with names and the download answers); only its references changed.
+- References and READMEs updated: `references/web-tooling.md` (the `file name:` field, `VIA_FILE`, `inline` for a
+  `data:` picture), `references/web-downloads.md` (format note, both wordings). README needs no change (no new tool,
+  setting, route or contract).
+- Stale knowledge removed: the skill said "a save … names the file by its bytes"; true for `browserSaveAssets` (the
+  renderer's `named()` in `renderer/lib/analysis/asset-save.mjs` corrects the extension), false for `saveWebFile`
+  (`BrowserDownloadWorkService` names a `KIND_FILES` file after its final address, `buildTargetFileName()` keeps it).
+  Reworded in the skill and the reference. No renamed or removed symbol; no package links to the changed lines.
+- List-line format (`file name:` field, no file name in the default tail): nothing parses these lines. The renderer
+  only produces `via`; `browserSaveAssets` takes ids (`BrowserRendererContract::PICTURE_ID_PATTERN`), not lines; the
+  eval drift check (`BrowserEvalHarnessMCPPackage`) hashes file names from the answer's assets, not lines; no surface
+  or request snapshot in this repository holds a picture line.
+- Format note per download path: `browserSaveAssets` `form: "source"` names by bytes → `(.webp; …)`; `saveWebFile`
+  keeps the address's name → was `saved as WebP (.jpg; the address says .jpg)` (self-contradictory), now
+  `saved as WebP, named .jpg (…)`. `form: "png"` / `"svg"` carry the page's address as `sourceUrl`, so the note fires
+  only when the page itself is a picture address; the note is then true and harmless, and `form` is not stored on
+  `BrowserDownloadFile` (a "converted as asked" wording would need a new column): left as is.
+- Foreign text in `file name:`: the same guard as `hidden:` and the former tail — `oneLine()` folds whitespace,
+  C0/DEL and line separators, `buildFileName()` bounds it to `MAX_FILE_NAME_CHARACTERS` (48), the field to 120, the
+  line to `MAX_LINE_CHARACTERS`, and the list is wrapped in `ToolResultUntrustedSegments`. Neither field goes through
+  `UnsafeNameCharacters` (bidi controls stay); model-facing only and unchanged by this release: non-blocking.
+- Renderer: no contract change, no new feature flag; `CONTRACT_VERSION` follows the release (1.0.1), a 1.0.0 image
+  stays compatible (`isCompatibleContractVersion()`, same major).
+- `ddd-standards`: no own token, link format or secret; no setting added.
+- Tests: PHP 305 OK (303 before the fix commit); `ddd-knowledge-check release --since v1.0.0` and `check` green with composer.json at 1.0.1 (restored afterwards).
 
 ## Trigger questions
 
 | Question | Skill picked |
 |---|---|
-| "After moving to ddd-agent-browser 1.0 the agents have no browser: `AGENT_BROWSER_RENDERER_ENDPOINT` is set — what changed?" | `ddd-module-agent-browser-specialist` (Config / env row → `AI_BROWSER_RENDERER_URL`; CHANGELOG 1.0.0, `ddd-renames`) |
-| "Which env variables does the browser module read for the renderer token and gateway headers?" | `ddd-module-agent-browser-specialist` (Config / env row) |
-
-## Knowledge pass (a fresh session, not the one that built the change)
-
-- Status: `9fa97bf` since v0.13.0 reviewed against the code and `## Unreleased` by a session that did not build it.
-  **One blocking code finding (below): fix it before the tag.**
-- Old names: none read anywhere (PHP, config, renderer, k8s, Dockerfile, web); only CHANGELOG and `renames.json` name
-  them. `BrowserRendererService::readEnv()` reads one name (Dotenv, then the process env of the same name); no reader
-  chains two env names.
-- `renames.json`: `ddd-renames validate` passes (6 renames, 0 problems; the 1.0.0 warnings vanish with the bump); it
-  covers all four renames. The renderer has no renamed variables.
-- Renderer image: no code or Dockerfile change since v0.13.0 (only a k8s comment).
-- Skill description: 1,022 characters, quoted, no problem.
-- Tests: PHP 299 OK; web typecheck, 17 tests, `i18n:check` OK.
-- `ddd-standards`: no own token format or secret per feature; the four values are a URL pair, a secret and gateway
-  headers (secret), read from env; settings stay in `AI.Browser.*`.
-- **Blocking: renderer contract major.** The release workflow writes the tag's version into `renderer/package.json` and
-  checks `BrowserRendererContract::CONTRACT_VERSION` against it, so 1.0.0 makes `CONTRACT_VERSION` and the image's
-  `/healthz` `contractVersion` 1.0.0. `isCompatibleContractVersion()` accepts only the major of
-  `MINIMUM_CONTRACT_VERSION` (`0.1.0`, `src/Domain/AI/Entities/Browser/Renderer/BrowserRendererContract.php:20`,
-  `:252`): PHP 1.0.0 would refuse the 1.0.0 image (and `tests/Domain/Browser/BrowserRendererContractTest.php:16`
-  fails after the bump). Decide before the tag: either accept 0.x and 1.x (the contract did not break) or raise the
-  minimum to 1.0.0 and say in the CHANGELOG that the renderer image must be the 1.0.0 one (which contradicts "image
-  needs no change"); adjust the test (`:19` asserts 1.0.0 is refused).
-- Non-blocking: the Composer `conflict` on `mgamadeus/ddd-agents <0.46.0` stays; ddd 4.0 already excludes older
-  ddd-agents. The release replaces the `dev-env-cut as …` requirements with `^4.0` / `^2.0` / `^1.0`.
+| "The agent named a team photo after its hover text and stated it as fact — where is the rule that such a name stays unsure?" | `ddd-module-agent-browser-specialist` (references/web-tooling.md › picture list; the agent side is `Agent.Web.Downloads`) |
+| (agent) "Save the team photos from this page with the people's names." | `Agent.Web.Downloads` (browserListPictures, `hidden:` / `file name:` stay unsure) |
+| "A saved picture from a `.jpg` address is WebP in the drive — why, and what does the answer tell the agent?" | `ddd-module-agent-browser-specialist` (references/web-downloads.md › `buildStoredFormatText()`) |
+| (agent) "Download this product picture as JPG." | `Agent.Web.Downloads` (keep the delivered format unless asked; convert in one step in the shell) |
