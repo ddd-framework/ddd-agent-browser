@@ -235,7 +235,9 @@ class BrowserRendererContract
     }
 
     /**
-     * Whether a renderer that reports `$rendererContractVersion` serves this package (same major, at least the minimum).
+     * Whether a renderer that reports `$rendererContractVersion` serves this package: at least the minimum, and a major
+     * from the minimum's up to this package's own (a renderer of an older major whose protocol this release still
+     * speaks keeps working; a renderer of a newer major is refused).
      * @param string|null $rendererContractVersion
      * @return bool
      */
@@ -250,6 +252,8 @@ class BrowserRendererContract
         }
         $rendererMajor = (int)explode('.', $rendererCoreVersion)[0];
         $minimumMajor = (int)explode('.', static::MINIMUM_CONTRACT_VERSION)[0];
-        return $rendererMajor === $minimumMajor && version_compare($rendererCoreVersion, static::MINIMUM_CONTRACT_VERSION, '>=');
+        $ownMajor = (int)explode('.', static::CONTRACT_VERSION)[0];
+        return $rendererMajor >= $minimumMajor && $rendererMajor <= $ownMajor
+            && version_compare($rendererCoreVersion, static::MINIMUM_CONTRACT_VERSION, '>=');
     }
 }

@@ -14,6 +14,10 @@ mgamadeus/ddd-agents 1.0.
 | `AGENT_BROWSER_RENDERER_TOKEN` | `AI_BROWSER_RENDERER_TOKEN` |
 | `AGENT_BROWSER_RENDERER_EXTRA_HEADERS` | `AI_BROWSER_RENDERER_EXTRA_HEADERS` |
 
+The renderer image needs no change: a 1.x release accepts a renderer of contract 0.x from
+`MINIMUM_CONTRACT_VERSION` on as well as its own 1.x image (`BrowserRendererContract::isCompatibleContractVersion()`: a
+major from the minimum's up to the own, a newer major refused).
+
 The config keys that name them (`endpointEnv`, `sessionEndpointEnv`, `tokenEnv`, `extraHeadersEnv` of
 `AI.Browser.renderer`) keep their names; their defaults are the new names. A host that names its own variables there
 keeps them.

@@ -384,7 +384,8 @@ deployments are still probed (sessions use them). A host that wants a real probe
 
 Contract version = the package version; `BrowserRendererContract::CONTRACT_VERSION` (PHP) and
 `renderer/package.json` "version" (the release workflow writes the tag's version into it before the image build). The
-PHP side needs at least `BrowserRendererContract::MINIMUM_CONTRACT_VERSION` within the same major. Within a major the
+PHP side needs at least `BrowserRendererContract::MINIMUM_CONTRACT_VERSION`, of a major from the minimum's up to its own
+(a renderer of an older major keeps working while the release still speaks its protocol; a newer major is refused). Within a major the
 contract only grows: the renderer is deployed first, then the PHP release that reads a new field.
 
 - **Health:** `GET /healthz` (no auth): 200 `{status: "ok", contractVersion, chromeVersion, role}` or 503
@@ -420,7 +421,7 @@ contract only grows: the renderer is deployed first, then the PHP release that r
   asked again, up to `BrowserRendererService::MAX_HEALTH_PROBES_FOR_A_SERVING_POD` (3) times
   (`probeHealthPreferringAServingPod()`), and the first answer of a serving pod counts. When only draining pods answer,
   the row notes it, and a contract problem from them adds `the pod drains: likely the previous release, run again
-  after the rollout`. The command compares the contract version by semver compatibility, not by string: same major, core version at least
+  after the rollout`. The command compares the contract version by semver compatibility, not by string: a major from the minimum's up to the package's own, core version at least
   `MINIMUM_CONTRACT_VERSION`, a pre-release suffix allowed. The release workflow checks that `CONTRACT_VERSION` is the
   core of the release tag.
 - **Role:** env `RENDER_ROLE=stateless|session|all` (default `stateless`). Session routes exist only in `session` and

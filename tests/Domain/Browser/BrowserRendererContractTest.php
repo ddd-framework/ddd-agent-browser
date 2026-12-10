@@ -11,15 +11,26 @@ use PHPUnit\Framework\TestCase;
 /** The contract version check and the bodies of the session routes */
 class BrowserRendererContractTest extends TestCase
 {
-    public function testTheSameMajorAtLeastTheMinimumIsCompatible(): void
+    public function testAMajorUpToTheOwnAtLeastTheMinimumIsCompatible(): void
     {
         self::assertTrue(BrowserRendererContract::isCompatibleContractVersion(BrowserRendererContract::CONTRACT_VERSION));
         self::assertTrue(BrowserRendererContract::isCompatibleContractVersion('0.1.0-rc.3'), 'a prerelease of the same version');
         self::assertTrue(BrowserRendererContract::isCompatibleContractVersion('0.4.2'));
-        self::assertFalse(BrowserRendererContract::isCompatibleContractVersion('1.0.0'), 'another major');
+        $ownMajor = (int)explode('.', BrowserRendererContract::CONTRACT_VERSION)[0];
+        self::assertFalse(BrowserRendererContract::isCompatibleContractVersion(($ownMajor + 1) . '.0.0'), 'a newer major');
         self::assertFalse(BrowserRendererContract::isCompatibleContractVersion('0.0.9'));
         self::assertFalse(BrowserRendererContract::isCompatibleContractVersion(null));
         self::assertFalse(BrowserRendererContract::isCompatibleContractVersion('latest'));
+    }
+
+    public function testAReleaseOfANewMajorStillAcceptsTheRendererOfTheMajorBefore(): void
+    {
+        $contractOfTheNextMajor = new class extends BrowserRendererContract {
+            public const string CONTRACT_VERSION = '1.0.0';
+        };
+        self::assertTrue($contractOfTheNextMajor::isCompatibleContractVersion('1.0.0'), 'its own image');
+        self::assertTrue($contractOfTheNextMajor::isCompatibleContractVersion('0.13.0'), 'a renderer of the major before');
+        self::assertFalse($contractOfTheNextMajor::isCompatibleContractVersion('2.0.0'), 'a newer major');
     }
 
     public function testANavigationSendsOnlyItsSetParameters(): void
