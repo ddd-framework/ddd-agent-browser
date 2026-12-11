@@ -103,12 +103,13 @@ test('chrome sandbox on: a Chrome that cannot start sandboxed fails the launch o
     launches.push(options.args);
     throw new Error('Failed to launch: No usable sandbox! Update your kernel or see https://chromium.googlesource.com/…');
   };
-  await assert.rejects(launchChrome({ sandbox: true, headless: true, launch: refusing }), /did not start with its sandbox \(RENDER_CHROME_SANDBOX=1\).*never falls back to --no-sandbox.*No usable sandbox/);
+  const inspectSandbox = async () => ({ state: 'on', reasons: [] });
+  await assert.rejects(launchChrome({ sandbox: true, headless: true, launch: refusing, inspectSandbox }), /did not start with its sandbox \(RENDER_CHROME_SANDBOX=1\).*never falls back to --no-sandbox.*No usable sandbox/);
   assert.equal(launches.length, 1, 'no second launch');
   assert.ok(!launches[0].includes('--no-sandbox'));
   // with the sandbox off a launch error is passed on as it is
-  await assert.rejects(launchChrome({ sandbox: false, headless: true, launch: async () => { throw new Error('no display'); } }), /^Error: no display$/);
-  const started = await launchChrome({ sandbox: true, headless: true, launch: async options => ({ args: options.args }) });
+  await assert.rejects(launchChrome({ sandbox: false, headless: true, launch: async () => { throw new Error('no display'); }, inspectSandbox }), /^Error: no display$/);
+  const started = await launchChrome({ sandbox: true, headless: true, launch: async options => ({ args: options.args }), inspectSandbox });
   assert.ok(!started.args.includes('--no-sandbox'));
 });
 

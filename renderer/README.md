@@ -58,21 +58,53 @@ sessions or the pod.
 - **Chrome sandbox** (`RENDER_CHROME_SANDBOX`, `0` by default): without the sandbox one renderer exploit reaches every
   session in the pod and the tokens in the renderer's environment (caller, peer and metrics tokens). Most clusters cannot run it (runc with the RuntimeDefault seccomp profile, AppArmor restricting
   unprivileged user namespaces). The way to switch it on: a gVisor RuntimeClass for the pod plus
-  `RENDER_CHROME_SANDBOX=1`, tried on a dev deployment first. With `1` Chrome starts without `--no-sandbox`; when it
-  cannot start sandboxed the start fails with the cause (exit 1), never a silent `--no-sandbox`. Site isolation stays
+  `RENDER_CHROME_SANDBOX=1`, tried on a dev deployment first. With `1` Chrome is launched with `chromiumSandbox: true`
+  and without `--no-sandbox` in its own switches (Playwright adds `--no-sandbox` to its default switches by itself
+  unless `chromiumSandbox` is `true`; no `ignoreDefaultArgs` is passed); when it cannot start sandboxed the start fails
+  with the cause (exit 1), never a silent `--no-sandbox`. Up to 1.0.3 the option was missing: with `1` every Chrome
+  process still ran with `--no-sandbox` and `Seccomp: 0` while log, health and metric said on. Site isolation stays
   off with either value: the guard's CDP layer sees a cross-site frame only in the page's own process (with isolation a
   cross-site frame's early redirect hop left before a per-frame interceptor could attach); the sessions and renders are
   separate browser contexts, which never share a renderer process. What stays: inside one session or render the
   frames of all sites share one process, so a compromised or Spectre-type page reads the other frames of that same
-  session (only what that session itself holds). The state is logged at the start (`chrome ready`
-  `sandbox`, plus a warning while it is off), named in `/healthz` (`chromeSandbox`, authenticated callers) and in
-  `/metrics` (`renderer_chrome_sandbox`). Camoufox keeps Firefox's own content sandbox; the setting does not change it.
+  session (only what that session itself holds).
+  **The state reported is read from Chrome's processes, never taken from the setting** (`lib/chrome-sandbox-state.mjs`,
+  after every launch in `launchChrome()`): the browser process (the pid Patchright's in-process driver holds, else the
+  child of node on Playwright's pipe) and its descendants by `PPid` in `/proc/<pid>/status`; a probe context with one
+  blank page makes a renderer process to judge, then it is closed. `on`: no Chrome process carries `--no-sandbox` in
+  `/proc/<pid>/cmdline` (`--no-zygote-sandbox` does not count) and every renderer (the zygote's children) runs under a
+  seccomp-bpf filter of its own: `Seccomp: 2` with more `Seccomp_filters` than the browser process. `Seccomp: 2` alone
+  proves nothing: a container runtime's profile (Docker's default, Kubernetes' `RuntimeDefault`) puts every process
+  of the container under its filter (measured: `--no-sandbox` Chrome under Docker's default profile, every process
+  `Seccomp: 2`, `Seccomp_filters: 1`). Without `Seccomp_filters` (kernels before 5.9) a renderer counts only when the
+  browser process runs outside any filter (`Seccomp: 0`, as under gVisor, whose host-side filter the container never
+  sees). `off`: every Chrome process carries `--no-sandbox` and no renderer has a filter of its own; `mismatch`:
+  anything between (also: no renderer found, the browser process not read); `unknown`: no `/proc` (not Linux) or no
+  browser process. A process that cannot be read is left out, never counted as sandboxed; a read error of the whole
+  check is `unknown`.
+  **Processes started later** (a renderer per new page, utility processes) are read again every 30 s while the state
+  is `on` (`readSandboxViolations()`, `watchChromeSandbox()` in `lib/chrome.mjs`, no probe page): a `--no-sandbox` on
+  any Chrome process, a renderer without its own filter in two reads in a row (a renderer just forked takes a moment
+  until its filter is on) or a `/proc` no longer readable turns the state to `mismatch` (health and metric at once),
+  logs `chrome runs a process without its sandbox` with the reasons and, with `RENDER_CHROME_SANDBOX=1`, ends the
+  process (exit 1; the orchestrator restarts it, open sessions answer `SESSION_GONE`). Not judged: the zygotes (they
+  run no page) and the GPU process, which Chrome starts from the unsandboxed zygote and which ran with `Seccomp: 0` in
+  the measurements (software rendering under Xvfb; Chrome goes on when the GPU sandbox cannot start).
+  With `RENDER_CHROME_SANDBOX=1` any state other than `on` ends the start like a launch failure (exit 1, `Chrome
+  started without its sandbox although RENDER_CHROME_SANDBOX=1 (state read from its processes: …)`, Chrome closed
+  first). The read state is logged (`chrome ready` `sandbox` = the state, `sandboxRequired` = the setting, a warning
+  with the reasons while it is not `on`), named in `/healthz` (`chromeSandbox` true only for `on`,
+  `chromeSandboxState`, `chromeSandboxRequired`; authenticated callers) and in `/metrics` (`renderer_chrome_sandbox` 1
+  only for `on`). Before Chrome runs the state is `null` and the metric 0. A Chrome crash ends the process; the new
+  process reads the state of its own Chrome again. Camoufox keeps Firefox's own content sandbox; the setting does not
+  change it.
 - **Click downloads** are bound to their own download: the file Chrome writes under the download's GUID and that GUID's
   progress events, never a guess by time or address ("Click downloads").
 - **`/metrics`** needs `Authorization: Bearer <RENDER_METRICS_TOKEN>`; without the token set only a request from
   inside the pod (loopback: a remote address in `127.0.0.0/8` or `::1`) reads it. Behind a service-mesh sidecar that
   delivers inbound traffic over loopback every caller looks local: set the token there. **`/healthz`** names no caller class to a caller without a valid
-  `X-Render-Token` (`sessions`, `caps` and `chromeSandbox` only with one).
+  `X-Render-Token` (`sessions`, `caps`, `chromeSandbox`, `chromeSandboxState` and `chromeSandboxRequired` only with
+  one).
 - **Resources:** the example Deployment sets CPU and memory limits and a `sizeLimit` on `/tmp` (`deploy/k8s/sessions/`),
   so one pod cannot take a node's memory or disk.
 
@@ -94,7 +126,7 @@ A route of the other role answers `404`. The roles `session` and `all` also open
 | | |
 |---|---|
 | Port | `PORT` (8080) |
-| `GET /healthz` | `200 {"status":"ok","contractVersion":"0.1.0","chromeVersion":"…","role":"session","features":["pageCapture","pageSnapshot","assetList","clickDownloads","logoCandidates","requestCaps","fileFetch"],"limits":{"assetMaxFileBytes":25000000,"captureStoreBytes":96000000,"maxTypedChars":200,"downloadMaxBytes":52428800,"downloadSessionBytes":150000000,"fetchMaxBytes":52428800},"chromeSandbox":false,"sessions":{"prod":1},"pod":{"incarnation":"0f1e2d3c4b5a6978"},"caps":{"prod":4},"draining":false,"peerService":null}` once Chrome runs, `503 {"status":"starting",…}` before; no auth. `sessions`, `caps` (they name caller classes) and `chromeSandbox` only for a caller with a valid `X-Render-Token`; without one they are left out (with no `RENDER_TOKENS_*` at all every caller counts as `dev` and sees them). `pod`, `caps`, `draining`, `peerService` only in the session roles; with peers also `"peers":{"seen":2,"reachable":2,"checkedAt":"…","drainingPeers":[],"unreachablePeers":[]}` ("Several session pods" › Peer table) and 200 only once the first peer round has ended (whatever it found). It never asks DNS or a peer itself, a lost peer never changes it, and it stays 200 while draining |
+| `GET /healthz` | `200 {"status":"ok","contractVersion":"0.1.0","chromeVersion":"…","role":"session","features":["pageCapture","pageSnapshot","assetList","clickDownloads","logoCandidates","requestCaps","fileFetch"],"limits":{"assetMaxFileBytes":25000000,"captureStoreBytes":96000000,"maxTypedChars":200,"downloadMaxBytes":52428800,"downloadSessionBytes":150000000,"fetchMaxBytes":52428800},"chromeSandbox":false,"chromeSandboxState":"off","chromeSandboxRequired":false,"sessions":{"prod":1},"pod":{"incarnation":"0f1e2d3c4b5a6978"},"caps":{"prod":4},"draining":false,"peerService":null}` once Chrome runs, `503 {"status":"starting",…}` before; no auth. `sessions`, `caps` (they name caller classes), `chromeSandbox`, `chromeSandboxState` (`on` / `off` / `mismatch` / `unknown` as read from Chrome's processes, `null` before Chrome runs: "Security fences") and `chromeSandboxRequired` (the setting) only for a caller with a valid `X-Render-Token`; without one they are left out (with no `RENDER_TOKENS_*` at all every caller counts as `dev` and sees them). `pod`, `caps`, `draining`, `peerService` only in the session roles; with peers also `"peers":{"seen":2,"reachable":2,"checkedAt":"…","drainingPeers":[],"unreachablePeers":[]}` ("Several session pods" › Peer table) and 200 only once the first peer round has ended (whatever it found). It never asks DNS or a peer itself, a lost peer never changes it, and it stays 200 while draining |
 | Contract version | the `version` of `package.json`, which the release workflow sets to the release tag. Within one major the contract only grows |
 | Features | `features` in `/healthz`: `pageCapture` (the `capture` analysis and the `files` action, role `session` or `all`), `pageSnapshot` (the `pageSnapshot` action), `assetList` (`assets`, `saveAssets`, asset ids in text snapshots), `clickDownloads` (`acceptClickDownloads` of `open`, `downloads[]` of `act` and `navigate`), `logoCandidates` (the `logo` action and the rebuilt logo ranking), `requestCaps` (the per-request caps `maxFileBytes`, `maxBytes`, `maxDownloadBytes` and the session's `limits`), `fileFetch` (`POST /browser/fetch`, every role). A caller offers a tool only when the renderer names its feature. A session feature this pod cannot serve is left out and named with its reason in `unavailableFeatures` (`{"clickDownloads": "no downloads directory: …"}`) |
 | Limits | `limits` in `/healthz` (session roles too): the caps of the deployment (`assetMaxFileBytes`, `captureStoreBytes`, `maxTypedChars`, `downloadMaxBytes`, `downloadSessionBytes`, `uploadMaxBytes`, `uploadSessionBytes`, `uploadMaxFilesPerClick`, `maxTabs`, `maxNavigations`, `maxTransferBytes`, `snapshotMaxChars`, `screenshotMaxBytes`, `screenshotFormats`, `filesPacketBytes`; "Environment"). A request may ask for less (never more). Features `fileUploads` and `configurableLimits` name this release |
@@ -656,7 +688,7 @@ text of the site.
 | `RENDER_MAX_PAGES_<CLASS>` / `RENDER_MAX_SESSIONS_<CLASS>` | 2 / 3 (`…prod`), 1 / 1 | per class |
 | `RENDER_QUEUE_MAX` | 10 | waiting screenshots per class |
 | `RENDER_HOST_GAP_MS` | 5000 | gap between two screenshots of one host |
-| `RENDER_CHROME_SANDBOX` | `0` | `1` runs Chrome with its sandbox (only under gVisor or with user namespaces; a Chrome that cannot start sandboxed ends the start, never a fallback); `0` adds `--no-sandbox`. Any other value stops the start. The older `RENDER_CHROME_NO_SANDBOX=0` still means `1` while `RENDER_CHROME_SANDBOX` is unset ("Security fences") |
+| `RENDER_CHROME_SANDBOX` | `0` | `1` runs Chrome with its sandbox (`chromiumSandbox: true`; only under gVisor or with user namespaces; a Chrome that cannot start sandboxed, or whose processes run without it, ends the start, never a fallback); `0` adds `--no-sandbox`. Any other value stops the start. The older `RENDER_CHROME_NO_SANDBOX=0` still means `1` while `RENDER_CHROME_SANDBOX` is unset ("Security fences") |
 | `RENDER_CAMOUFOX` | `0` | `1` switches the Camoufox fallback after a bot challenge on (stateless role; its redirect hops are judged only after they were sent, "Security fences"). Any other value stops the start |
 | `RENDER_METRICS_TOKEN` | — | the token `GET /metrics` needs as `Authorization: Bearer …`; unset: only a request from inside the pod (loopback) |
 | `RENDER_BLOCKED_ADDRESSES` | — | further IPs/CIDRs the guard refuses (the cluster's own public addresses) |
@@ -808,7 +840,7 @@ the acceptance run).
   <RENDER_METRICS_TOKEN>`, without the token set only from loopback, else `401`): `renderer_sessions_open{class}`,
   `renderer_sessions_cap{class}`, `renderer_session_forwards_total{result}`, `renderer_session_placements_total{result}`,
   `renderer_session_refusals_total{code}`, `renderer_peers_seen`, `renderer_peers_reachable`, `renderer_draining`,
-  `renderer_chrome_sandbox` (`lib/metrics.mjs`, `createMetrics()`, access `lib/endpoint-access.mjs`). Prometheus: the
+  `renderer_chrome_sandbox` (1 only while the state read from Chrome's processes is `on`; `lib/metrics.mjs`, `createMetrics()`, access `lib/endpoint-access.mjs`). Prometheus: the
   scrape job sets `authorization: {type: Bearer, credentials_file: …}` (a ServiceMonitor: `authorization.credentials`
   from the Secret key `metrics`); the labels name caller classes and the session load, nothing else. Results of the forwards: `ok`, `podGone`, `timeout`, `broken`, `brokenBody`, `aborted`,
   `peerTokenRefused`; of the placements: `placed`, `full`, `timeout`, `aborted`. The counters with a fixed set of labels
@@ -851,6 +883,10 @@ the acceptance run).
   6 GiB (`deploy/k8s/sessions/deployment.yaml`, `/tmp` `sizeLimit` 2 GiB, `/dev/shm` 1 GiB, which counts against the
   memory limit); a stateless pod about 3 CPU / 4.6 GiB as its limit (requests 1.5 CPU / 3 GiB), `/tmp` `sizeLimit`
   1 GiB, `/dev/shm` 1 GiB.
+- Memory under gVisor: an idle session pod uses about 920 MiB under gVisor against about 330 MiB under runc (measured
+  on a dev cluster with `RENDER_CHROME_SANDBOX=1`; gVisor's own kernel and page cache count against the pod). Plan
+  requests and limits for that base before the sessions: a limit sized from runc measurements ends a gVisor pod
+  earlier (OOMKilled, its sessions answer `podGone`).
 - A Chrome crash ends the process (exit 1); the orchestrator restarts it. Open sessions are lost and answer
   `SESSION_GONE` (a new process has a new incarnation: through another pod `podGone`).
 - Signals: `docker-entrypoint.sh` is PID 1 until it `exec`s node; a SIGTERM / SIGINT while it waits for the display

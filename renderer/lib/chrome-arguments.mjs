@@ -33,7 +33,9 @@ export const chromeSandboxFromEnv = (env = process.env) => {
  * process between contexts; with the sandbox on, a compromised page process stays inside its sandbox.
  *
  * Sandbox off (the default): `--no-sandbox`. On: without it — a Chrome that cannot start sandboxed fails the launch
- * (launchChrome() in chrome.mjs), never a silent fallback.
+ * (launchChrome() in chrome.mjs), never a silent fallback. Leaving the switch out here is not enough: Playwright adds
+ * `--no-sandbox` to its own default switches unless the launch passes `chromiumSandbox: true` (chromeLaunchOptions()
+ * in chrome.mjs), and the state reported is read from the processes (chrome-sandbox-state.mjs).
  *
  * @param {{sandbox: boolean}} options
  * @returns {string[]}

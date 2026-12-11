@@ -89,15 +89,17 @@ spec:
                   key: metrics
             # Chrome's sandbox: 0 (the default) under runc with the RuntimeDefault seccomp profile, where it cannot start.
             # Without it one renderer exploit reaches every session of the pod. 1 only under a runtime that allows it
-            # (gVisor: runtimeClassName below), tried on a dev deployment first; a Chrome that cannot start sandboxed
-            # ends the start, it never falls back to --no-sandbox
+            # (gVisor: runtimeClassName below), tried on a dev deployment first; a Chrome that cannot start sandboxed,
+            # or whose processes run without it (read from /proc after the launch), ends the start, it never falls back
+            # to --no-sandbox. /healthz chromeSandboxState and renderer_chrome_sandbox report the state read, not this
             - name: RENDER_CHROME_SANDBOX
               value: "0"
           # One session is one Chrome context: about 150–400 MiB with a heavy page, more while it captures or downloads.
           # With RENDER_MAX_SESSIONS_<CLASS> = 4 (and a second class beside it) a pod holds up to 8 contexts plus Chrome's
           # own processes, Xvfb and node. The limits keep one pod from taking a node: over the memory limit the
           # container is ended (OOMKilled) and its sessions answer podGone; the memory-backed /dev/shm below counts
-          # against the memory limit too. Measure with the host's own load and adjust.
+          # against the memory limit too. Under gVisor an idle pod already uses about 920 MiB (about 330 MiB under
+          # runc): plan the limits for that base. Measure with the host's own load and adjust.
           resources:
             requests:
               cpu: "1"

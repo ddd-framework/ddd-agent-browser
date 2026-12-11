@@ -758,9 +758,12 @@ test('server, /metrics with RENDER_METRICS_TOKEN: only its Bearer, also from loo
     const authenticated = await getJson(`${server.url}/healthz`, { 'X-Render-Token': 'caller-token' });
     assert.deepEqual(authenticated.json.caps, { 'acme-prod': 3 });
     assert.equal(authenticated.json.chromeSandbox, false);
+    assert.equal(authenticated.json.chromeSandboxState, null, 'no Chrome in this test: no state read, never the setting');
+    assert.equal(authenticated.json.chromeSandboxRequired, false);
+    assert.equal('chromeSandboxState' in anonymous.json || 'chromeSandboxRequired' in anonymous.json, false);
 
     const listening = server.logs.map(line => { try { return JSON.parse(line); } catch { return null; } }).find(entry => entry?.message === 'listening');
-    assert.equal(listening.chromeSandbox, false);
+    assert.equal(listening.chromeSandboxRequired, false);
     assert.equal(listening.metricsToken, 'on');
   } finally {
     await stopServer(server);
@@ -789,6 +792,20 @@ test('server, both ports cut a WebSocket upgrade (a page in the pod\'s Chrome re
     assert.equal(await upgradeAnswer(server.port), '', 'the public port answers no upgrade');
     assert.equal(await upgradeAnswer(server.peerPort), '', 'the peer port answers no upgrade, not even /metrics from loopback');
     assert.equal((await fetch(`${server.peerUrl}/metrics`)).status, 200, 'a plain request from loopback still reads the metrics without a token');
+  } finally {
+    await stopServer(server);
+  }
+});
+
+test('server, RENDER_CHROME_SANDBOX=1 alone is never reported as a sandbox: health and metric follow the processes read', async () => {
+  const server = await startServer({ RENDER_CHROME_SANDBOX: '1', RENDER_METRICS_TOKEN: 'scrape-secret' });
+  try {
+    const page = await (await fetch(`${server.peerUrl}/metrics`, { headers: { Authorization: 'Bearer scrape-secret' } })).text();
+    assert.match(page, /^renderer_chrome_sandbox 0$/m, 'no Chrome process read (test stand-in): 0, not the setting');
+    const health = await getJson(`${server.url}/healthz`);
+    assert.equal(health.json.chromeSandbox, false);
+    assert.equal(health.json.chromeSandboxState, null);
+    assert.equal(health.json.chromeSandboxRequired, true);
   } finally {
     await stopServer(server);
   }

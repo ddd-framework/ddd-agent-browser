@@ -1,0 +1,256 @@
+// Unit tests of Chrome's sandbox: the launch options (chromiumSandbox, no --no-sandbox in the switches Patchright
+// computes itself), the state read from a fake /proc tree (cmdline with and without --no-sandbox, Seccomp 0 and 2), and
+// the start that fails when the setting asks for the sandbox but the processes run without it. `npm test`.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { chromium } from 'patchright';
+import { chromeLaunchOptions, chromeSandboxStateOf, launchChrome, watchChromeSandbox } from '../lib/chrome.mjs';
+import { findChromeBrowserPids, judgeChromeSandbox, readChromeProcessTree, readSandboxViolations, splitCommandLine } from '../lib/chrome-sandbox-state.mjs';
+
+/**
+ * Writes a fake /proc: one directory per process with `status` (PPid, Seccomp) and `cmdline` (NUL-separated, or one
+ * space-joined string as Chrome's zygote children rewrite it).
+ *
+ * @param {Array<{pid: number, parentPid: number, seccomp: number, argv: string[], joined?: boolean}>} processes
+ * @returns {string} the fake proc root
+ */
+const writeFakeProc = processes => {
+  const procRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-proc-'));
+  fs.mkdirSync(path.join(procRoot, 'self'));
+  for (const { pid, parentPid, seccomp, filters = seccomp === 2 ? 1 : 0, argv, joined = false } of processes) {
+    const directory = path.join(procRoot, String(pid));
+    fs.mkdirSync(directory);
+    // filters null: a kernel that does not name Seccomp_filters
+    fs.writeFileSync(path.join(directory, 'status'), `Name:\tchrome\nState:\tS (sleeping)\nPid:\t${pid}\nPPid:\t${parentPid}\nSeccomp:\t${seccomp}\n${filters === null ? '' : `Seccomp_filters:\t${filters}\n`}`);
+    fs.writeFileSync(path.join(directory, 'cmdline'), joined ? `${argv.join(' ')}\0\0\0` : `${argv.join('\0')}\0`);
+  }
+  return procRoot;
+};
+
+const CHROME = '/opt/google/chrome/chrome';
+const NODE_PID = 1;
+
+/** A Chrome tree as Patchright starts it: browser, two zygotes, a renderer, a utility process, the crash handler. */
+const chromeTree = ({ noSandbox, rendererSeccomp, utilityNoSandbox = noSandbox }) => {
+  const sandboxSwitch = noSandbox ? ['--no-sandbox'] : [];
+  return [
+    { pid: NODE_PID, parentPid: 0, seccomp: 0, argv: ['node', 'server.mjs'] },
+    { pid: 100, parentPid: NODE_PID, seccomp: 0, argv: [CHROME, '--disable-quic', ...sandboxSwitch, '--user-data-dir=/tmp/p', '--remote-debugging-pipe', '--no-startup-window'] },
+    { pid: 101, parentPid: 100, seccomp: 0, argv: ['/opt/google/chrome/chrome_crashpad_handler', '--monitor-self', '--database=/tmp/c'] },
+    { pid: 102, parentPid: 100, seccomp: 0, argv: [CHROME, '--type=zygote', '--no-zygote-sandbox', ...sandboxSwitch] },
+    { pid: 103, parentPid: 100, seccomp: 0, argv: [CHROME, '--type=zygote', ...sandboxSwitch] },
+    { pid: 104, parentPid: 103, seccomp: rendererSeccomp, argv: [CHROME, '--type=renderer', ...sandboxSwitch, '--lang=de-DE'], joined: true },
+    { pid: 105, parentPid: 100, seccomp: 0, argv: [CHROME, '--type=utility', '--utility-sub-type=network.mojom.NetworkService', ...(utilityNoSandbox ? ['--no-sandbox'] : [])] },
+    // another program of the pod (Xvfb), never part of the tree
+    { pid: 200, parentPid: 0, seccomp: 0, argv: ['Xvfb', ':99', '--no-sandbox'] },
+  ];
+};
+
+test('launch options: chromiumSandbox follows the setting; with it on no --no-sandbox reaches Chrome, not even from Patchright\'s default switches', () => {
+  const on = chromeLaunchOptions({ sandbox: true, headless: false });
+  const off = chromeLaunchOptions({ sandbox: false, headless: false });
+  assert.equal(on.chromiumSandbox, true);
+  assert.equal(off.chromiumSandbox, false);
+  assert.ok(!on.args.includes('--no-sandbox'));
+  assert.ok(off.args.includes('--no-sandbox'));
+  assert.equal('ignoreDefaultArgs' in on || 'ignoreAllDefaultArgs' in on, false, 'the default switches stay as the library computes them');
+  assert.equal(on.channel, 'chrome');
+
+  // the switches Patchright itself puts before ours (its server-side Chromium type, as in a real launch)
+  const patchrightChromium = chromium._connection.toImpl(chromium);
+  assert.equal(typeof patchrightChromium._innerDefaultArgs, 'function', 'Patchright moved its default switches: check chromiumSandbox again');
+  const effectiveOn = patchrightChromium._innerDefaultArgs(on);
+  const effectiveOff = patchrightChromium._innerDefaultArgs(off);
+  assert.ok(!effectiveOn.includes('--no-sandbox'), effectiveOn.join(' '));
+  assert.ok(effectiveOff.includes('--no-sandbox'));
+  // the defect of 1.0.3: our switches without --no-sandbox, but no chromiumSandbox — Patchright adds it itself
+  const { chromiumSandbox, ...withoutOption } = on;
+  assert.equal(chromiumSandbox, true);
+  assert.ok(patchrightChromium._innerDefaultArgs(withoutOption).includes('--no-sandbox'));
+});
+
+test('sandbox state: the switches of a rewritten command line, --no-zygote-sandbox is no --no-sandbox', () => {
+  assert.deepEqual(splitCommandLine(`${CHROME} --type=renderer --no-sandbox --lang=de-DE\0\0`), [CHROME, '--type=renderer', '--no-sandbox', '--lang=de-DE']);
+  assert.deepEqual(splitCommandLine(`${CHROME}\0--type=zygote\0--no-zygote-sandbox\0`), [CHROME, '--type=zygote', '--no-zygote-sandbox']);
+});
+
+test('sandbox state from /proc: no --no-sandbox and renderers under seccomp-bpf (Seccomp: 2) is on', () => {
+  const procRoot = writeFakeProc(chromeTree({ noSandbox: false, rendererSeccomp: 2 }));
+  try {
+    const tree = readChromeProcessTree({ rootPids: [100], procRoot });
+    assert.deepEqual(tree.map(entry => [entry.pid, entry.type]).sort((a, b) => a[0] - b[0]), [[100, 'browser'], [102, 'zygote'], [103, 'zygote'], [104, 'renderer'], [105, 'utility']], 'the crash handler, node and Xvfb are no part of it');
+    const verdict = judgeChromeSandbox(tree);
+    assert.equal(verdict.state, 'on');
+    assert.deepEqual(verdict.reasons, []);
+    assert.equal(tree.find(entry => entry.pid === 102).noSandbox, false, '--no-zygote-sandbox does not count');
+  } finally {
+    fs.rmSync(procRoot, { recursive: true, force: true });
+  }
+});
+
+test('sandbox state from /proc: --no-sandbox everywhere and Seccomp: 0 is off (what 1.0.3 ran under RENDER_CHROME_SANDBOX=1)', () => {
+  const procRoot = writeFakeProc(chromeTree({ noSandbox: true, rendererSeccomp: 0 }));
+  try {
+    const verdict = judgeChromeSandbox(readChromeProcessTree({ rootPids: [100], procRoot }));
+    assert.equal(verdict.state, 'off');
+    assert.match(verdict.reasons.join(' '), /--no-sandbox on 5 of 5 Chrome processes/);
+    assert.match(verdict.reasons.join(' '), /renderer 104 runs with Seccomp: 0/);
+  } finally {
+    fs.rmSync(procRoot, { recursive: true, force: true });
+  }
+});
+
+test('sandbox state from /proc: everything between is a mismatch, never on', () => {
+  const cases = [
+    { name: 'no --no-sandbox, but the renderer without seccomp-bpf', tree: chromeTree({ noSandbox: false, rendererSeccomp: 0 }), reason: /renderer 104 runs with Seccomp: 0/ },
+    { name: '--no-sandbox on one child only', tree: chromeTree({ noSandbox: false, rendererSeccomp: 2, utilityNoSandbox: true }), reason: /--no-sandbox on 1 of 5 Chrome processes \(utility 105\)/ },
+    { name: 'no renderer to judge', tree: chromeTree({ noSandbox: false, rendererSeccomp: 2 }).filter(entry => entry.pid !== 104), reason: /no renderer process/ },
+  ];
+  for (const { name, tree, reason } of cases) {
+    const procRoot = writeFakeProc(tree);
+    try {
+      const verdict = judgeChromeSandbox(readChromeProcessTree({ rootPids: [100], procRoot }));
+      assert.equal(verdict.state, 'mismatch', name);
+      assert.match(verdict.reasons.join(' '), reason, name);
+    } finally {
+      fs.rmSync(procRoot, { recursive: true, force: true });
+    }
+  }
+  assert.equal(judgeChromeSandbox(null).state, 'unknown', 'no /proc (not Linux)');
+  assert.equal(judgeChromeSandbox([]).state, 'unknown', 'no browser process found');
+  assert.equal(readChromeProcessTree({ rootPids: [100], procRoot: path.join(os.tmpdir(), 'no-such-proc-root') }), null);
+});
+
+test('sandbox state: the browser process by the driver\'s pid, else the child of this node process on Playwright\'s pipe', () => {
+  const procRoot = writeFakeProc(chromeTree({ noSandbox: false, rendererSeccomp: 2 }));
+  try {
+    const driven = { _connection: { toImpl: () => ({ options: { browserProcess: { process: { pid: 4242 } } } }) } };
+    assert.deepEqual(findChromeBrowserPids({ browser: driven, procRoot, parentPid: NODE_PID }), [4242]);
+    assert.deepEqual(findChromeBrowserPids({ browser: {}, procRoot, parentPid: NODE_PID }), [100], 'no zygote, renderer or crash handler');
+    assert.deepEqual(findChromeBrowserPids({ browser: {}, procRoot, parentPid: 999 }), []);
+  } finally {
+    fs.rmSync(procRoot, { recursive: true, force: true });
+  }
+});
+
+test('start: the setting asks for the sandbox but the processes run without it — the launch fails with the cause and Chrome is closed', async () => {
+  const launched = [];
+  const launch = async options => {
+    const browser = { options, closed: false, close: async () => { browser.closed = true; } };
+    launched.push(browser);
+    return browser;
+  };
+  for (const state of ['off', 'mismatch', 'unknown']) {
+    await assert.rejects(
+      launchChrome({ sandbox: true, headless: true, launch, inspectSandbox: async () => ({ state, reasons: [`reason of ${state}`] }) }),
+      new RegExp(`started without its sandbox although RENDER_CHROME_SANDBOX=1 \\(state read from its processes: ${state}; reason of ${state}\\)`),
+    );
+    assert.equal(launched.at(-1).closed, true, `${state}: the Chrome that runs without its sandbox is closed`);
+    assert.equal(launched.at(-1).options.chromiumSandbox, true);
+  }
+  // a check that throws counts as unknown: never on
+  await assert.rejects(launchChrome({ sandbox: true, headless: true, launch, inspectSandbox: async () => { throw new Error('proc gone'); } }), /state read from its processes: unknown; the Chrome processes could not be read: proc gone/);
+
+  const sandboxed = await launchChrome({ sandbox: true, headless: true, launch, inspectSandbox: async () => ({ state: 'on', reasons: [] }) });
+  assert.deepEqual(chromeSandboxStateOf(sandboxed), { state: 'on', reasons: [], rootPids: [] });
+  assert.equal(sandboxed.closed, false);
+  // setting off: Chrome runs, the state read is what health and metric report
+  const unsandboxed = await launchChrome({ sandbox: false, headless: true, launch, inspectSandbox: async () => ({ state: 'off', reasons: ['--no-sandbox'] }) });
+  assert.equal(chromeSandboxStateOf(unsandboxed).state, 'off');
+  assert.equal(unsandboxed.options.chromiumSandbox, false);
+  // every launch is judged again (a Chrome started again gets its own state)
+  const again = await launchChrome({ sandbox: true, headless: true, launch, inspectSandbox: async () => ({ state: 'on', reasons: [] }) });
+  assert.notEqual(again, sandboxed);
+  assert.equal(chromeSandboxStateOf(again).state, 'on');
+  assert.equal(chromeSandboxStateOf(null), null);
+});
+
+/**
+ * The same tree under a container runtime's seccomp profile (Docker's default, Kubernetes' RuntimeDefault): every
+ * process of the container carries its filter (Seccomp: 2, Seccomp_filters: 1); Chrome's own filter adds one more.
+ */
+const containerFilteredTree = ({ noSandbox, rendererFilters, withFilterCounts = true }) => chromeTree({ noSandbox, rendererSeccomp: 2 })
+  .map(entry => ({ ...entry, seccomp: 2, filters: withFilterCounts ? (entry.pid === 104 ? rendererFilters : 1) : null }));
+
+test('sandbox state under a container seccomp profile: Seccomp 2 alone is the runtime\'s, only a filter of the renderer\'s own counts', () => {
+  const cases = [
+    // measured: RENDER_CHROME_SANDBOX=0 under Docker's default profile, every process Seccomp 2 / 1 filter
+    { name: '--no-sandbox everywhere, renderer only under the runtime\'s filter', tree: containerFilteredTree({ noSandbox: true, rendererFilters: 1 }), state: 'off', reason: /renderer 104 runs with Seccomp: 2 but no filter of its own \(Seccomp_filters 1, the browser process: Seccomp 2, Seccomp_filters 1/ },
+    { name: 'no --no-sandbox, renderer only under the runtime\'s filter', tree: containerFilteredTree({ noSandbox: false, rendererFilters: 1 }), state: 'mismatch', reason: /no filter of its own/ },
+    { name: 'no --no-sandbox, Chrome\'s filter on top of the runtime\'s', tree: containerFilteredTree({ noSandbox: false, rendererFilters: 2 }), state: 'on', reason: null },
+    { name: 'a kernel without Seccomp_filters under a runtime filter: cannot be told apart, never on', tree: containerFilteredTree({ noSandbox: false, rendererFilters: 2, withFilterCounts: false }), state: 'mismatch', reason: /Seccomp_filters unnamed/ },
+  ];
+  for (const { name, tree, state, reason } of cases) {
+    const procRoot = writeFakeProc(tree);
+    try {
+      const verdict = judgeChromeSandbox(readChromeProcessTree({ rootPids: [100], procRoot }), { rootPids: [100] });
+      assert.equal(verdict.state, state, name);
+      if (reason) assert.match(verdict.reasons.join(' '), reason, name);
+    } finally {
+      fs.rmSync(procRoot, { recursive: true, force: true });
+    }
+  }
+  // without a browser process in the tree no renderer counts (nothing to compare with)
+  const procRoot = writeFakeProc(chromeTree({ noSandbox: false, rendererSeccomp: 2 }));
+  try {
+    const verdict = judgeChromeSandbox(readChromeProcessTree({ rootPids: [100], procRoot }).filter(entry => entry.pid !== 100), { rootPids: [100] });
+    assert.equal(verdict.state, 'mismatch');
+    assert.match(verdict.reasons.join(' '), /browser process itself was not read/);
+  } finally {
+    fs.rmSync(procRoot, { recursive: true, force: true });
+  }
+});
+
+test('later processes: --no-sandbox at once, a renderer without its own filter in two reads in a row, /proc gone', () => {
+  const sandboxed = chromeTree({ noSandbox: false, rendererSeccomp: 2 });
+  let procRoot = writeFakeProc(sandboxed);
+  try {
+    assert.deepEqual(readSandboxViolations({ rootPids: [100], procRoot }).violations, []);
+  } finally {
+    fs.rmSync(procRoot, { recursive: true, force: true });
+  }
+  // a new renderer that has not set its filter yet: a suspect first, a violation only when the next read still sees it so
+  procRoot = writeFakeProc([...sandboxed, { pid: 106, parentPid: 103, seccomp: 0, argv: [CHROME, '--type=renderer'], joined: true }]);
+  try {
+    const first = readSandboxViolations({ rootPids: [100], procRoot });
+    assert.deepEqual(first.violations, []);
+    assert.deepEqual([...first.suspects], [106]);
+    const second = readSandboxViolations({ rootPids: [100], procRoot, suspects: first.suspects });
+    assert.deepEqual(second.violations, ['renderer 106 runs with Seccomp: 0']);
+    // a suspect that set its filter in between is no violation
+    assert.deepEqual(readSandboxViolations({ rootPids: [100], procRoot, suspects: new Set([104]) }).violations, []);
+  } finally {
+    fs.rmSync(procRoot, { recursive: true, force: true });
+  }
+  procRoot = writeFakeProc([...sandboxed, { pid: 107, parentPid: 100, seccomp: 0, argv: [CHROME, '--type=utility', '--no-sandbox'] }]);
+  try {
+    assert.deepEqual(readSandboxViolations({ rootPids: [100], procRoot }).violations, ['--no-sandbox on utility 107']);
+  } finally {
+    fs.rmSync(procRoot, { recursive: true, force: true });
+  }
+  assert.match(readSandboxViolations({ rootPids: [100], procRoot: path.join(os.tmpdir(), 'no-such-proc-root') }).violations.join(' '), /can no longer be read/);
+});
+
+test('watch: a Chrome judged on that later runs a process without its sandbox turns mismatch and reports once', async () => {
+  const procRoot = writeFakeProc([...chromeTree({ noSandbox: false, rendererSeccomp: 2 }), { pid: 108, parentPid: 100, seccomp: 0, argv: [CHROME, '--type=utility', '--no-sandbox'] }]);
+  try {
+    const browser = await launchChrome({ sandbox: true, headless: true, launch: async () => ({ close: async () => {} }), inspectSandbox: async () => ({ state: 'on', reasons: [], rootPids: [100] }) });
+    const reported = [];
+    const stop = watchChromeSandbox(browser, { intervalMs: 10, procRoot, onViolation: reasons => reported.push(reasons) });
+    await new Promise(resolve => setTimeout(resolve, 80));
+    stop();
+    assert.equal(reported.length, 1, 'reported once');
+    assert.deepEqual(reported[0], ['--no-sandbox on utility 108']);
+    assert.equal(chromeSandboxStateOf(browser).state, 'mismatch');
+    // a Chrome not judged on is not watched
+    const unsandboxed = await launchChrome({ sandbox: false, headless: true, launch: async () => ({}), inspectSandbox: async () => ({ state: 'off', reasons: [], rootPids: [100] }) });
+    const none = [];
+    watchChromeSandbox(unsandboxed, { intervalMs: 10, procRoot, onViolation: reasons => none.push(reasons) })();
+    assert.deepEqual(none, []);
+  } finally {
+    fs.rmSync(procRoot, { recursive: true, force: true });
+  }
+});

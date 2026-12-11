@@ -32,7 +32,7 @@ import { refererHeader } from './lib/referer.mjs';
 import { getCookieFiltersEngine } from './lib/consent.mjs';
 import { CallerRegistry } from './lib/callers.mjs';
 import { FIXTURE_HOSTS } from './lib/guard.mjs';
-import { chromeSandboxFromEnv, launchChrome } from './lib/chrome.mjs';
+import { chromeSandboxFromEnv, chromeSandboxStateOf, launchChrome, watchChromeSandbox } from './lib/chrome.mjs';
 import { createMetricsAccess, healthViewFor } from './lib/endpoint-access.mjs';
 import { SessionManager, sessionLimitsFromEnv } from './lib/session/manager.mjs';
 import { SESSION_ACTIONS, validateSessionRequest } from './lib/session/requests.mjs';
@@ -103,6 +103,12 @@ const SERVES_SESSIONS = ROLE === 'session' || ROLE === 'all';
 const PORT = configured(() => portFromEnv('PORT', 8080));
 /** Chrome's sandbox (lib/chrome-arguments.mjs): off by default; on only where the runtime allows it (gVisor) */
 const CHROME_SANDBOX = configured(() => chromeSandboxFromEnv(process.env));
+/**
+ * The state Chrome really runs with, read from its processes after its launch (lib/chrome-sandbox-state.mjs): `on`,
+ * `off`, `mismatch`, `unknown`; null before Chrome runs. Health, metric and log report this, never the setting alone.
+ */
+const chromeSandboxState = () => chromeSandboxStateOf(renderer.chrome)?.state ?? null;
+const isChromeSandboxOn = () => chromeSandboxState() === 'on';
 /**
  * The Camoufox fallback after a bot challenge (stateless role): off unless RENDER_CAMOUFOX=1. Firefox has no CDP, so
  * its redirect hops are judged only after they were sent; the Chrome path checks every hop before.
@@ -221,7 +227,7 @@ if (SERVES_SESSIONS) {
   metrics.gauge('renderer_peers_seen', () => peers?.stats().seen ?? 0);
   metrics.gauge('renderer_peers_reachable', () => peers?.stats().reachable ?? 0);
   metrics.gauge('renderer_draining', () => (isDraining() ? 1 : 0));
-  metrics.gauge('renderer_chrome_sandbox', () => (CHROME_SANDBOX ? 1 : 0));
+  metrics.gauge('renderer_chrome_sandbox', () => (isChromeSandboxOn() ? 1 : 0));
 }
 
 // ---- HTTP
@@ -700,7 +706,9 @@ const health = () => ({
   features: [...(SERVES_SESSIONS ? SESSION_FEATURES.filter(feature => !(feature in UNAVAILABLE_SESSION_FEATURES)) : []), 'fileFetch'],
   ...(SERVES_SESSIONS && Object.keys(UNAVAILABLE_SESSION_FEATURES).length ? { unavailableFeatures: UNAVAILABLE_SESSION_FEATURES } : {}),
   limits: { ...settingsView(), captureStoreBytes: CAPTURE_STORE_BYTES },
-  chromeSandbox: CHROME_SANDBOX,
+  chromeSandbox: isChromeSandboxOn(),
+  chromeSandboxState: chromeSandboxState(),
+  chromeSandboxRequired: CHROME_SANDBOX,
   ...(sessions ? {
     sessions: sessions.openByClass(),
     pod: { incarnation: INCARNATION },
@@ -808,7 +816,7 @@ const listen = (target, port) => new Promise((resolve, reject) => {
     sessionMaxSeconds: SESSION_LIMITS ? SESSION_LIMITS.maxAgeMs / 1000 : undefined,
     drainTimeoutSeconds: DRAIN_TIMEOUT_MS !== null ? DRAIN_TIMEOUT_MS / 1000 : undefined,
     queueMax: QUEUE_MAX,
-    chromeSandbox: CHROME_SANDBOX,
+    chromeSandboxRequired: CHROME_SANDBOX,
     camoufox: SERVES_SCREENSHOTS ? CAMOUFOX_ENABLED : undefined,
     metricsToken: SERVES_SESSIONS ? ((process.env.RENDER_METRICS_TOKEN ?? '').trim() ? 'on' : 'off (loopback only)') : undefined,
   });
@@ -821,7 +829,8 @@ const listen = (target, port) => new Promise((resolve, reject) => {
     log('warn', 'test sessions without Chrome (RENDER_TEST_FAKE_SESSIONS)');
   } else {
     // a shutdown during the launch exits without waiting for it: Patchright kills the Chrome it is starting on exit
-    // with the sandbox on, a Chrome that cannot start sandboxed ends the start (exit 1): never a silent --no-sandbox
+    // with the sandbox on, a Chrome that cannot start sandboxed, or that runs without it by its processes, ends the
+    // start (exit 1): never a silent --no-sandbox, never a sandbox reported that the processes do not have
     const launched = await launchChrome({ sandbox: CHROME_SANDBOX });
     if (closing) return;
     const chrome = await renderer.start(launched);
@@ -831,8 +840,17 @@ const listen = (target, port) => new Promise((resolve, reject) => {
       log('error', 'chrome disconnected — exiting so the orchestrator restarts the service');
       process.exit(1);
     });
-    log('info', 'chrome ready', { version: chrome.version(), sandbox: CHROME_SANDBOX, cookieList: getCookieFiltersEngine() !== null });
-    if (!CHROME_SANDBOX) log('warn', 'chrome runs without its sandbox: one renderer exploit reaches every session of this pod (RENDER_CHROME_SANDBOX=1 under gVisor)');
+    const sandboxState = chromeSandboxStateOf(chrome);
+    log('info', 'chrome ready', { version: chrome.version(), sandbox: sandboxState?.state ?? null, sandboxRequired: CHROME_SANDBOX, cookieList: getCookieFiltersEngine() !== null });
+    // the processes Chrome starts later (a renderer per new page) are read again on a timer: a renderer without its
+    // filter or a --no-sandbox turns the state to mismatch, and with the sandbox required ends the process (exit 1)
+    watchChromeSandbox(chrome, {
+      onViolation: reasons => {
+        log('error', 'chrome runs a process without its sandbox', { sandbox: 'mismatch', sandboxRequired: CHROME_SANDBOX, reasons });
+        if (CHROME_SANDBOX) process.exit(1);
+      },
+    });
+    if (sandboxState?.state !== 'on') log('warn', 'chrome runs without its sandbox: one renderer exploit reaches every session of this pod (RENDER_CHROME_SANDBOX=1 under gVisor)', { sandbox: sandboxState?.state ?? null, reasons: sandboxState?.reasons ?? [] });
   }
   await peersStarted;
 })().catch(error => {

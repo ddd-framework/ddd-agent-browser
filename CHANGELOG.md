@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+**fix(security): the Chrome sandbox is really on with `RENDER_CHROME_SANDBOX=1`, and health and metric report the
+processes.** With 1.0.3, `RENDER_CHROME_SANDBOX=1` did not sandbox Chrome: the renderer left `--no-sandbox` out of
+its own switches but launched without `chromiumSandbox: true`, so Playwright added `--no-sandbox` itself, and the main
+process, the zygote and the utility children ran with `--no-sandbox` and `Seccomp: 0`, while the log, `/healthz`
+`chromeSandbox` and `renderer_chrome_sandbox` said on (they reported the setting). The wire stays compatible.
+
+- **Launch:** the one Chrome launch (`launchChrome()`, shared by the stateless and the session roles) passes
+  `chromiumSandbox` from the setting (`chromeLaunchOptions()`), no `ignoreDefaultArgs`; the local test harness too.
+- **The state is read from the processes** after every launch (`lib/chrome-sandbox-state.mjs`): the browser process and
+  its descendants in `/proc`; `on` only with no `--no-sandbox` on any Chrome process and every renderer under a
+  seccomp-bpf filter of its own (`Seccomp: 2` with more `Seccomp_filters` than the browser process: under a container
+  runtime's seccomp profile every process shows `Seccomp: 2`), else `off`, `mismatch` or `unknown`. With
+  `RENDER_CHROME_SANDBOX=1` any state other than `on` ends the start (exit 1) with the reasons, like a launch failure.
+- **Processes started later** are read again every 30 s while the state is `on`: a `--no-sandbox`, a renderer without
+  its own filter in two reads in a row or an unreadable `/proc` turns the state to `mismatch`, logs
+  `chrome runs a process without its sandbox` and, with `RENDER_CHROME_SANDBOX=1`, ends the process (exit 1).
+- **Reported:** `/healthz` `chromeSandbox` is true only for `on`, new `chromeSandboxState` and `chromeSandboxRequired`
+  (authenticated callers only); `renderer_chrome_sandbox` is 1 only for `on`; the log names the state read
+  (`chrome ready` `sandbox`, `sandboxRequired`), the `listening` line names the setting as `chromeSandboxRequired`.
+- **Memory under gVisor:** an idle session pod uses about 920 MiB under gVisor against about 330 MiB under runc; plan
+  the limits for that (renderer/README.md › "Image and runtime", `deploy/k8s/sessions/deployment.yaml`).
+
 ## 1.0.3
 
 **Security fix of the renderer** (one renderer serves every account of a host, so each item crossed accounts). The
