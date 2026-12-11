@@ -1,5 +1,64 @@
 # Changelog
 
+## Unreleased
+
+**Hardening of the renderer (1.1.0 of the multi-tenant plan).** The wire stays compatible; every new fence below is
+on by default except the egress proxy (opt-in) and the multi-tenant start checks (a later release).
+
+**Host steps:**
+
+- **Tokens as files (recommended):** mount the Secret and set `RENDER_TOKENS_<CLASS>_FILE`, `RENDER_PEER_TOKEN_FILE`,
+  `RENDER_METRICS_TOKEN_FILE` instead of the variables (`deploy/k8s/sessions/deployment.yaml`). A variable and its file
+  for the same token stop the start.
+- **Renderer caps:** every renderer now runs with a V8 heap cap of 2 GiB and a WebAssembly memory cap of 1 GiB
+  (`RENDER_RENDERER_HEAP_BYTES`, `RENDER_RENDERER_WASM_BYTES`; an invalid value stops the start). A page above them
+  crashes its own renderer (its tab or render fails) instead of the pod; lower them for small pods.
+- **X display cookie:** the image writes a random MIT-MAGIC-COOKIE and starts Xvfb with `-auth` (no `-ac`); an own
+  image that replaces `docker-entrypoint.sh` needs `xauth` and the same step.
+- **Egress proxy (opt-in):** deploy `egress-proxy/deploy/k8s/` (image
+  `ghcr.io/ddd-framework/ddd-agent-browser-egress-proxy:<version>`, Secret `browser-egress-proxy-keys` with `key`
+  (≥ 32 bytes) and `control-token` (≥ 16 bytes), `EGRESS_PROXY_BLOCKED_CIDRS` = the cluster's pod and service ranges
+  and the ingress addresses), set the four `RENDER_EGRESS_PROXY_*` on the session pods (key and control token as
+  files) and replace `network-policy.yaml` by `network-policy-egress-proxy.yaml`. Through the proxy a plain `ws://`
+  socket is refused (`wss://` works), and `RENDER_CAMOUFOX=1` stops the start (Camoufox cannot use a per-context
+  proxy). The start fails unless the proxy's self-test passes.
+- **`RENDER_CHROME_SANDBOX=1` under gVisor:** the check now also needs every renderer in pid, net and user namespaces
+  of its own, read from `/proc/<pid>/ns/*`. Whether gVisor shows those links is not yet measured: try the release on
+  a dev deployment first and read `/healthz` `chromeSandboxState`; run the B0 spike there (`docs/b0-spike-runbook.md`)
+  before production. A pod that reports `mismatch` with a namespace reason goes back to `RENDER_CHROME_SANDBOX=0`.
+- **Memory:** an idle gVisor pod measured 949–953 MiB; plan the limits for that base.
+
+**Changes:**
+
+- **feat(security): renderer sandbox check with namespaces and forbidden switches.** `on` needs no `--no-sandbox`,
+  `--renderer-cmd-prefix`, `--no-zygote` or `--single-process` on any Chrome process, and every renderer under its own
+  seccomp filter AND in pid, net and user namespaces other than the browser's (an unreadable link counts as shared).
+  With `=1`, a violation found by the 30 s re-read kills the offending processes, closes every session (cause
+  `sandboxLost`) and ends the process. `isReady` requires the state `on` while the sandbox is required.
+- **feat(egress): browser-egress-proxy** (`egress-proxy/`, Go, standard library only): per-context credentials
+  (`v1.<tenant>.<contextId>.<expiresAt>`, HMAC-SHA256 from a derived key), one credential per client connection,
+  upstream pools per context, every resolved address checked and the connect pinned, CONNECT only to 443 and plain
+  http only to 80, uniform refusals (`403 egress refused` on a timing quantum, `429` for budgets), revocation over the
+  control port, a self-test host, metrics per tenant. Image built by the release workflow; CI runs `go vet` and
+  `go test -race`.
+- **feat(egress): the renderer through the proxy.** Each session and render context gets its own credential (revoked
+  on close), Chrome runs with the proxy and `<-loopback>`, the renderer's own transfers use a credential per caller
+  class (`http.Agent` with `proxyEnv`), server login challenges are never answered with the proxy credential, the
+  guard accepts answers only from the proxy's address, and the start runs the self-test (`/healthz` `egressProxy`).
+- **feat(limits):** tabs and contexts are reserved synchronously before they open (a popup storm never exceeds
+  `RENDER_SESSION_MAX_TABS`; refused popups are closed); an action over its deadline closes its tab (`tabClosed`,
+  `tabOpened`) and a second timeout within 60 s closes the session (`sessionClosed`, cause `actionTimeout`); renderer
+  heap and Wasm caps; renderers get `oom_score_adj` 1000 (`/healthz` `rendererOomScore`); the downloads directory is
+  checked 0700 and owned by the renderer (Playwright keeps one browser-wide downloads path, so there is no directory
+  per context).
+- **feat(security):** Chrome's environment holds only `PATH`, `HOME`, `DISPLAY`, `XAUTHORITY`, `LANG`, `TZ`; secrets
+  from files, and every secret variable dropped from the renderer's own environment once read; Xvfb with an xauth
+  cookie.
+- **test:** container suite with real Chrome under runc behind the proxy (`npm run test:container`), the B0 spike
+  script for a gVisor dev cluster (`test/cluster/b0-spike.mjs`, `docs/b0-spike-runbook.md`), CI jobs for the renderer
+  unit tests and the proxy.
+- **docs:** the 1.0.4 text on gVisor and `--oci-seccomp` now states the condition instead of a version claim (below).
+
 ## 1.0.4
 
 **fix(security): the Chrome sandbox is really on with `RENDER_CHROME_SANDBOX=1`, and health and metric report the
@@ -12,12 +71,13 @@ process, the zygote and the utility children ran with `--no-sandbox` and `Seccom
 `RENDER_CHROME_NO_SANDBOX=0`):** with 1.0.3 the setting changed nothing; with 1.0.4 it is enforced, and a pod whose
 Chrome cannot run sandboxed now ends its start (exit 1) and crash-loops. Hosts on the default `0` change nothing.
 Before rolling 1.0.4 out with `1`, run it on a dev deployment and check `/healthz` `chromeSandboxState` is `on`; if not,
-set `RENDER_CHROME_SANDBOX=0` until the runtime allows the sandbox. Under gVisor no seccomp profile may be loaded inside
-the sandbox: current runsc releases load the pod's profile there (`--oci-seccomp`, on by default), Kubernetes'
-RuntimeDefault refuses the user namespaces Chrome's sandbox needs, and gVisor names no `Seccomp_filters`, so Chrome's
-own filter cannot be told apart from the profile's (state `mismatch`, the reason names this). Run runsc with
-`--oci-seccomp=false` or give the gVisor pod `seccompProfile: Unconfined` (gVisor's own host-side filter stays;
-renderer/README.md › "Security fences", `deploy/k8s/sessions/deployment.yaml`).
+set `RENDER_CHROME_SANDBOX=0` until the runtime allows the sandbox. Under gVisor the pod's seccomp profile matters
+only where runsc applies it inside the sandbox (runsc `--oci-seccomp`): then Kubernetes' RuntimeDefault refuses the
+user namespaces Chrome's sandbox needs, gVisor names no `Seccomp_filters`, and Chrome's own filter cannot be told apart
+from the profile's (state `mismatch`, the reason names this); turn `--oci-seccomp` off or give the gVisor pod
+`seccompProfile: Unconfined` (renderer/README.md › "Security fences", `deploy/k8s/sessions/deployment.yaml`). (Text
+corrected in 1.1.0: it first claimed `--oci-seccomp` is on by default in current runsc releases; a dev cluster under
+gVisor with RuntimeDefault started with the sandbox `on`.)
 
 - **Launch:** the one Chrome launch (`launchChrome()`, shared by the stateless and the session roles) passes
   `chromiumSandbox` from the setting (`chromeLaunchOptions()`), no `ignoreDefaultArgs`; the local test harness too.

@@ -58,11 +58,14 @@ sessions or the pod.
 - **Chrome sandbox** (`RENDER_CHROME_SANDBOX`, `0` by default): without the sandbox one renderer exploit reaches every
   session in the pod and the tokens in the renderer's environment (caller, peer and metrics tokens). Most clusters cannot run it (runc with the RuntimeDefault seccomp profile, AppArmor restricting
   unprivileged user namespaces). The way to switch it on: a gVisor RuntimeClass for the pod plus
-  `RENDER_CHROME_SANDBOX=1`, tried on a dev deployment first. Under gVisor no seccomp profile may be loaded inside the
-  sandbox: current runsc releases load the pod's profile there (`--oci-seccomp`, on by default), RuntimeDefault refuses
-  the user namespaces Chrome's sandbox needs, and gVisor names no `Seccomp_filters`, so Chrome's own filter could not be
-  told apart from the profile's either (state `mismatch`, exit 1). Run runsc with `--oci-seccomp=false` or give the pod
-  `seccompProfile: Unconfined` under the gVisor RuntimeClass (gVisor's own host-side filter stays). With `1` Chrome is launched with `chromiumSandbox: true`
+  `RENDER_CHROME_SANDBOX=1`, tried on a dev deployment first. The pod's seccomp profile matters only where runsc
+  applies it inside the sandbox (runsc `--oci-seccomp`): then the browser process shows a filter, RuntimeDefault refuses
+  the user namespaces Chrome's sandbox needs, gVisor names no `Seccomp_filters`, and the check reports `mismatch`
+  (exit 1); turn `--oci-seccomp` off for the RuntimeClass or use `seccompProfile: Unconfined` (a namespace that
+  enforces Pod Security `restricted` refuses Unconfined). Without `--oci-seccomp` RuntimeDefault stays on the host side
+  and the sandbox starts: measured on a dev cluster (gVisor, RuntimeDefault, `RENDER_CHROME_SANDBOX=1`): state `on`,
+  idle pod 949–953 MiB, no restarts. Whether the namespace links (below) are readable under gVisor is open: the B0
+  spike reads it (the package's `docs/b0-spike-runbook.md`). With `1` Chrome is launched with `chromiumSandbox: true`
   and without `--no-sandbox` in its own switches (Playwright adds `--no-sandbox` to its default switches by itself
   unless `chromiumSandbox` is `true`; no `ignoreDefaultArgs` is passed); when it cannot start sandboxed the start fails
   with the cause (exit 1), never a silent `--no-sandbox`. Up to 1.0.3 the option was missing: with `1` every Chrome
@@ -76,8 +79,13 @@ sessions or the pod.
   after every launch in `launchChrome()`): the browser process (the pid Patchright's in-process driver holds, else the
   child of node on Playwright's pipe) and its descendants by `PPid` in `/proc/<pid>/status`; a probe context with one
   blank page makes a renderer process to judge, then it is closed. `on`: no Chrome process carries `--no-sandbox` in
-  `/proc/<pid>/cmdline` (`--no-zygote-sandbox` does not count) and every renderer (the zygote's children) runs under a
-  seccomp-bpf filter of its own: `Seccomp: 2` with more `Seccomp_filters` than the browser process. `Seccomp: 2` alone
+  `/proc/<pid>/cmdline` (`--no-zygote-sandbox` does not count), none carries a switch that moves or drops the sandbox
+  (`--renderer-cmd-prefix`, `--no-zygote`, `--single-process`), and every renderer (the zygote's children) runs under
+  a seccomp-bpf filter of its own (`Seccomp: 2` with more `Seccomp_filters` than the browser process) AND in pid, net
+  and user namespaces other than the browser process's (`/proc/<pid>/ns/*`; a link that cannot be read counts as
+  shared). The mount namespace is not judged: under runc the renderers share the browser's (measured), their sandbox
+  is a chroot into an empty directory (`/proc/<renderer>/root` is an emptied `fdinfo`; the X socket path is not
+  there). `Seccomp: 2` alone
   proves nothing: a container runtime's profile (Docker's default, Kubernetes' RuntimeDefault) puts every process
   of the container under its filter (measured: `--no-sandbox` Chrome under Docker's default profile, every process
   `Seccomp: 2`, `Seccomp_filters: 1`). Without `Seccomp_filters` (kernels before 5.9) a renderer counts only when the
@@ -90,8 +98,11 @@ sessions or the pod.
   is `on` (`readSandboxViolations()`, `watchChromeSandbox()` in `lib/chrome.mjs`, no probe page): a `--no-sandbox` on
   any Chrome process, a renderer without its own filter in two reads in a row (a renderer just forked takes a moment
   until its filter is on) or a `/proc` no longer readable turns the state to `mismatch` (health and metric at once),
-  logs `chrome runs a process without its sandbox` with the reasons and, with `RENDER_CHROME_SANDBOX=1`, ends the
-  process (exit 1; the orchestrator restarts it, open sessions answer `SESSION_GONE`). Utility processes are judged by
+  logs `chrome runs a process without its sandbox` with the reasons and, with `RENDER_CHROME_SANDBOX=1`, kills the
+  offending processes (SIGKILL), closes every session (`SESSION_GONE`, cause `sandboxLost`) and ends the process (exit
+  1; the orchestrator restarts it). An idle pod has no renderer at all (no page open) and keeps the state `on`: the
+  start judged the renderer of its probe page, and each later renderer is read from the next 30 s read on; one without
+  its sandbox is acted on in the second read in a row, so up to 60 s after it started. Utility processes are judged by
   `--no-sandbox` only: their seccomp policy depends on the sandbox type Chrome gives each service
   (`--service-sandbox-type`, `none` for some), and they run no page content. Not judged at all: the zygotes (they run no page) and the GPU process, which Chrome starts from the unsandboxed zygote and which ran with `Seccomp: 0` in
   the measurements (software rendering under Xvfb; Chrome goes on when the GPU sandbox cannot start).
@@ -103,13 +114,48 @@ sessions or the pod.
   only for `on`). Before Chrome runs the state is `null` and the metric 0. A Chrome crash ends the process; the new
   process reads the state of its own Chrome again. Camoufox keeps Firefox's own content sandbox; the setting does not
   change it.
+- **Egress proxy** (`RENDER_EGRESS_PROXY_URL`, opt-in in 1.1.0; `egress-proxy/` of the package, image
+  `ghcr.io/ddd-framework/ddd-agent-browser-egress-proxy`): every browser context (a session, a render) gets its own
+  proxy credential (`v1.<caller class>.<context id>.<expires>` with an HMAC-SHA256 password from a key derived from
+  `RENDER_EGRESS_PROXY_KEY`), Chrome is started with the proxy and `<-loopback>` (so `localhost`, `127.0.0.1`, `[::1]`
+  go to the proxy too, which refuses them), and the renderer's own transfers (`/browser/fetch`, assets, logo files)
+  leave through the proxy with a credential per caller class. The proxy resolves, checks every address (no loopback,
+  private, link-local or cluster address, `EGRESS_PROXY_BLOCKED_CIDRS`), pins the connect, takes only CONNECT to 443 and
+  plain http to 80 (a plain `ws://` is refused; `wss://` works) and answers every refusal alike (403 `egress refused`).
+  A closed context's credential is revoked at once (`POST /revocations` on the proxy's control port, every replica).
+  A site's own login challenge is never answered with the proxy credential (the renderer cancels server challenges).
+  The start fails unless the self-test passes: a forged credential refused, the context's own accepted, loopback
+  refused (`/healthz` `egressProxy`). With the proxy the guard accepts an answer only from the proxy's address; the
+  NetworkPolicy `deploy/k8s/sessions/network-policy-egress-proxy.yaml` lets the pod out only to the proxy, DNS and the
+  peers. Camoufox cannot use the per-context proxy: `RENDER_CAMOUFOX=1` together with the proxy stops the start.
+- **Chrome's environment** holds only `PATH`, `HOME`, `DISPLAY`, `XAUTHORITY`, `LANG`, `TZ` (`CHROME_ENVIRONMENT_VARIABLES`
+  in `lib/chrome.mjs`): no token reaches a Chrome process. Tokens can come from files (`RENDER_TOKENS_<CLASS>_FILE`,
+  `RENDER_PEER_TOKEN_FILE`, `RENDER_METRICS_TOKEN_FILE`, `RENDER_EGRESS_PROXY_KEY_FILE`,
+  `RENDER_EGRESS_PROXY_CONTROL_TOKEN_FILE`; a variable and its file both set stop the start), and the renderer drops
+  every secret variable from its own environment once read.
+- **X display:** Xvfb takes connections only with the pod's random MIT-MAGIC-COOKIE (`XAUTHORITY` in `/tmp`, mode
+  0600, written by `docker-entrypoint.sh` with `xauth`); no `-ac`. A process without the cookie is refused.
+- **Tabs and contexts are reserved before they open:** a popup storm or simultaneous `tabs open` never holds more than
+  `RENDER_SESSION_MAX_TABS` tabs at any moment; a refused popup is closed. Session and render slots are taken
+  synchronously before the context is created.
+- **Action timeouts stop the work:** an action over its deadline answers `TIMEOUT` with `tabClosed` (its tab is closed
+  without `beforeunload`, which stops the page's scripts) and `tabOpened` (a blank tab when none is left); a second
+  timeout within 60 s closes the session (`sessionClosed`, cause `actionTimeout`).
+- **Renderer caps:** every renderer runs with a V8 heap cap and a WebAssembly memory cap (`RENDER_RENDERER_HEAP_BYTES`,
+  default 2 GiB; `RENDER_RENDERER_WASM_BYTES`, default 1 GiB; one `--js-flags`). A page above them crashes its own
+  renderer, never the pod. They do not bound native memory (canvas, buffers) nor the sum over a page's workers.
+- **OOM order:** every renderer gets `oom_score_adj` 1000 (checked every 5 s; Chrome sets 300 itself), so the kernel
+  ends page processes before Chrome, Xvfb or node (`/healthz` `rendererOomScore`). Under gVisor a pod-wide OOM may
+  still end the whole pod (B0 spike).
+- **Downloads directory:** private to the renderer (0700, owned by its uid, checked at start). Playwright keeps one
+  browser-wide downloads path, so contexts share it; files are named by Chrome's GUID and bound to their download.
 - **Click downloads** are bound to their own download: the file Chrome writes under the download's GUID and that GUID's
   progress events, never a guess by time or address ("Click downloads").
 - **`/metrics`** needs `Authorization: Bearer <RENDER_METRICS_TOKEN>`; without the token set only a request from
   inside the pod (loopback: a remote address in `127.0.0.0/8` or `::1`) reads it. Behind a service-mesh sidecar that
   delivers inbound traffic over loopback every caller looks local: set the token there. **`/healthz`** names no caller class to a caller without a valid
-  `X-Render-Token` (`sessions`, `caps`, `chromeSandbox`, `chromeSandboxState` and `chromeSandboxRequired` only with
-  one).
+  `X-Render-Token` (`sessions`, `caps`, `chromeSandbox`, `chromeSandboxState`, `chromeSandboxRequired`, `egressProxy`
+  (`{configured, selfTest}`), `rendererCaps` and `rendererOomScore` only with one).
 - **Resources:** the example Deployment sets CPU and memory limits and a `sizeLimit` on `/tmp` (`deploy/k8s/sessions/`),
   so one pod cannot take a node's memory or disk.
 
@@ -690,6 +736,13 @@ text of the site.
 |---|---|---|
 | `RENDER_ROLE` | `stateless` | `stateless`, `session` or `all` |
 | `RENDER_TOKENS_<CLASS>` | — | caller tokens of a class |
+| `RENDER_TOKENS_<CLASS>_FILE` | — | the same from a file (one token per line or comma-separated); with the variable too: the start stops. `RENDER_PEER_TOKEN_FILE`, `RENDER_METRICS_TOKEN_FILE` likewise |
+| `RENDER_EGRESS_PROXY_URL` | — | the egress proxy (`http://<service>:3128`); set: every context and the renderer's own transfers go through it ("Security fences"). The four `RENDER_EGRESS_PROXY_*` come together; one missing stops the start |
+| `RENDER_EGRESS_PROXY_KEY` / `_FILE` | — | the base key shared with the proxy (at least 32 bytes) |
+| `RENDER_EGRESS_PROXY_CONTROL_URL` | — | the proxy's control port (`http://<headless service>:3129`): revocations go to every address it resolves to |
+| `RENDER_EGRESS_PROXY_CONTROL_TOKEN` / `_FILE` | — | the control token shared with the proxy (at least 16 bytes) |
+| `RENDER_RENDERER_HEAP_BYTES` | 2,147,483,648 | V8 heap cap of every renderer (at least 256 MiB); an invalid value stops the start |
+| `RENDER_RENDERER_WASM_BYTES` | 1,073,741,824 | one WebAssembly memory of a renderer (at least 16 MiB); an invalid value stops the start |
 | `RENDER_MAX_PAGES_<CLASS>` / `RENDER_MAX_SESSIONS_<CLASS>` | 2 / 3 (`…prod`), 1 / 1 | per class |
 | `RENDER_QUEUE_MAX` | 10 | waiting screenshots per class |
 | `RENDER_HOST_GAP_MS` | 5000 | gap between two screenshots of one host |
@@ -888,7 +941,7 @@ the acceptance run).
   6 GiB (`deploy/k8s/sessions/deployment.yaml`, `/tmp` `sizeLimit` 2 GiB, `/dev/shm` 1 GiB, which counts against the
   memory limit); a stateless pod about 3 CPU / 4.6 GiB as its limit (requests 1.5 CPU / 3 GiB), `/tmp` `sizeLimit`
   1 GiB, `/dev/shm` 1 GiB.
-- Memory under gVisor: an idle session pod uses about 920 MiB under gVisor against about 330 MiB under runc (measured
+- Memory under gVisor: an idle session pod uses about 920–950 MiB under gVisor against about 330 MiB under runc (measured
   on a dev cluster with `RENDER_CHROME_SANDBOX=1`; gVisor's own kernel and page cache count against the pod). Plan
   requests and limits for that base before the sessions: a limit sized from runc measurements ends a gVisor pod
   earlier (OOMKilled, its sessions answer `podGone`).
@@ -911,7 +964,24 @@ cd renderer && npm ci && npm test            # unit tests (no browser)
 npm run test:local                            # the picture reader in a local Chrome against the fixture pages (no image)
 npm run test:integration                      # the image against fixture pages (Docker)
 RENDER_IMAGE=ddd-browser-renderer:test node --test --test-concurrency=1 test/integration/peers.test.mjs   # three pods in one Docker network
+docker build -t ddd-browser-hardening-proxy:local ../egress-proxy
+docker tag ddd-browser-renderer:test ddd-browser-hardening-renderer:local
+npm run test:container                        # the hardening with real Chrome under runc behind the egress proxy
 ```
+
+`test/container/run.sh` starts the egress proxy and a session pod with `RENDER_CHROME_SANDBOX=1` on a Docker network of
+its own (names with the prefix `ddd-browser-hardening`, removed at the end), runs `hardening.container.test.mjs` as
+uid 1000 (sandbox state and the `--renderer-cmd-prefix` / `--no-sandbox` mutations, loopback literals and the
+`<-loopback>` mutation, the context credential on page, fetch, worker and WebSocket requests, revocation, a site's 401,
+popups, an endless action, the caps, the OOM score, the X cookie) and `root.container.test.mjs` as root with
+`CAP_SYS_PTRACE` (Chrome's environment, the renderers' namespaces and roots). Chrome's sandbox under runc needs user
+namespaces, so the renderer runs with `seccomp=unconfined`.
+
+**B0 spike (gVisor, a dev cluster).** What gVisor changes (the sandbox under the pod's profile, namespace links,
+per-context proxy auth for every request kind, `<-loopback>`, the caps and the native memory per renderer, OOM, focus
+emulation, a per-context download directory, pod memory) only the cluster can show: `test/cluster/b0-spike.mjs` runs
+inside a session pod and prints one JSON report; the steps and the go / no-go per item are in the package's
+`docs/b0-spike-runbook.md`.
 
 The unit tests (`test/*.test.mjs`) need no browser, no network beyond localhost and no fixed port; the image build runs
 them. `test/integration/` and `test/cluster/` never run in the build. The cluster acceptance

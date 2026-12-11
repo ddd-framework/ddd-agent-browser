@@ -30,7 +30,9 @@ application never renders or executes foreign content itself.
    gateway in front of the renderer, e.g. `{"X-Gateway-Token": "…"}`; sent with every call — sessions, page
    screenshots, file fetch, health probe — the package's own headers win; config key `extraHeaders`,
    `BrowserRendererService::getExtraHeaders()`). A host that keeps other env names overrides the `*Env` keys in its own
-   copy of the file.
+   copy of the file. The renderer's own security settings (Chrome sandbox, tokens as files, renderer caps, the optional
+   egress proxy `egress-proxy/` with its image `ghcr.io/ddd-framework/ddd-agent-browser-egress-proxy`) are in
+   `renderer/README.md` › "Security fences"; what a gVisor cluster has to confirm first is in `docs/b0-spike-runbook.md`.
 3. `php bin/console app:agent-browser:check-renderer` in the deploy: exit 1 when a deployment is unreachable, not ready,
    speaks an incompatible contract, or the sessions deployment serves no session routes.
 4. Tables (through the schema diff): `BrowserSessions`, `BrowserSessionEvents`.
