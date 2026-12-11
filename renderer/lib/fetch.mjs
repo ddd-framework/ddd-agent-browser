@@ -8,7 +8,7 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import { Transform } from 'node:stream';
-import { AddressGuard, publicOnlyLookup } from './guard.mjs';
+import { AddressGuard, isProxyEndpoint, publicOnlyLookup } from './guard.mjs';
 import { currentEgressTenant } from './egress-proxy.mjs';
 import { refererFor } from './referer.mjs';
 import { SETTINGS } from './settings.mjs';
@@ -187,6 +187,36 @@ const hopRequestOptions = (lookup, protocol) => {
   return { agent: protocol === 'https:' ? agents.https : agents.http, rejectUnauthorized: true };
 };
 
+/** The error code of a fetch whose connection did not go to the egress proxy although it should have. */
+export const EGRESS_BYPASS_CODE = 'EGRESS_BYPASS';
+
+/**
+ * With the egress proxy, the connection of a fetch must end at the proxy's endpoint (isProxyEndpoint()): a Node that
+ * ignored the agent's `proxyEnv` (older than 24.5.0) would connect to the host itself, around the proxy and with only
+ * the guard's own name check. Checked when a plain socket connects and again when the answer arrives (a TLS socket
+ * tunnelled through the proxy names the proxy's address too); anything else destroys the request with
+ * EGRESS_BYPASS_CODE — fail closed, the body is never read.
+ *
+ * @param {import('node:http').ClientRequest} request
+ * @returns {(socket: import('node:net').Socket|undefined) => boolean} the check of the answer's socket
+ */
+const enforceProxyRoute = request => {
+  const refuse = socket => {
+    request.destroy(Object.assign(new Error(`the fetch connected to ${socket?.remoteAddress ?? 'an unknown address'}:${socket?.remotePort ?? '?'}, not to the egress proxy`), { code: EGRESS_BYPASS_CODE }));
+    return false;
+  };
+  request.on('socket', socket => {
+    if (!socket.connecting) {
+      if (socket.remoteAddress && !isProxyEndpoint(socket.remoteAddress, socket.remotePort)) refuse(socket);
+      return;
+    }
+    socket.once('connect', () => {
+      if (!isProxyEndpoint(socket.remoteAddress, socket.remotePort)) refuse(socket);
+    });
+  });
+  return socket => (isProxyEndpoint(socket?.remoteAddress, socket?.remotePort) ? true : refuse(socket));
+};
+
 /** The reason of a request error that is no plain failure */
 const reasonOfRequestError = error => {
   if (error?.code === 'EBLOCKED') return 'BLOCKED';
@@ -260,6 +290,10 @@ const requestOnce = (url, { maxBytes, headers, remainingMs, lookup }) => new Pro
     ...connectOptions,
     timeout: remainingMs,
   }, response => {
+    if (checkProxyRoute && !checkProxyRoute(response.socket)) {
+      resolve({ reason: 'FETCH_FAILED', cause: { phase: 'connect', code: EGRESS_BYPASS_CODE, family: null, address: response.socket?.remoteAddress ?? null } });
+      return;
+    }
     const statusCode = response.statusCode ?? 0;
     if (statusCode >= 300 && statusCode < 400) {
       response.resume();
@@ -286,6 +320,7 @@ const requestOnce = (url, { maxBytes, headers, remainingMs, lookup }) => new Pro
     response.on('end', () => resolve({ reason: 'OK', statusCode, contentType: response.headers['content-type'] ?? null, body: Buffer.concat(chunks) }));
     response.on('error', error => resolve({ reason: 'FETCH_FAILED', statusCode, cause: describeFailure(error, progress) }));
   });
+  const checkProxyRoute = connectOptions.agent ? enforceProxyRoute(request) : null;
   const progress = watchRequest(request, parsed.protocol);
   request.on('timeout', () => {
     const cause = describeFailure({ code: 'ETIMEDOUT' }, progress);
@@ -431,6 +466,10 @@ const openStream = (url, { offset, headers, idleTimeoutMs, lookup }) => new Prom
     ...connectOptions,
     timeout: idleTimeoutMs,
   }, response => {
+    if (checkProxyRoute && !checkProxyRoute(response.socket)) {
+      resolve({ reason: 'FETCH_FAILED', cause: { phase: 'connect', code: EGRESS_BYPASS_CODE, family: null, address: response.socket?.remoteAddress ?? null } });
+      return;
+    }
     const statusCode = response.statusCode ?? 0;
     if (statusCode >= 300 && statusCode < 400) {
       response.resume();
@@ -439,6 +478,7 @@ const openStream = (url, { offset, headers, idleTimeoutMs, lookup }) => new Prom
     }
     resolve({ reason: 'OK', statusCode, response });
   });
+  const checkProxyRoute = connectOptions.agent ? enforceProxyRoute(request) : null;
   const progress = watchRequest(request, parsed.protocol);
   request.on('timeout', () => {
     const cause = describeFailure({ code: 'ETIMEDOUT' }, progress);

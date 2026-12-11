@@ -9,10 +9,12 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   contextProxyOption, createContextCredential, deriveSigningKey, egressProxySettingsFromEnv, EgressFetchAgents,
-  PROXY_BYPASS, revokeContextCredential, runAsEgressTenant, currentEgressTenant, signCredential,
+  longestCredentialLifetimeSeconds, PendingRevocations, PROXY_BYPASS, PROXY_REFUSAL_BODY, revokeContextCredential,
+  runAsEgressTenant, runEgressFetchSelfTest, currentEgressTenant, SELF_TEST_HOST, signCredential, supportsAgentProxyEnv,
 } from '../lib/egress-proxy.mjs';
-import { AddressGuard, setProxyEndpoint } from '../lib/guard.mjs';
-import { forgetSecretEnvironment, secretFromEnvOrFile } from '../lib/secret-files.mjs';
+import { AddressGuard, isProxyEndpoint, setProxyEndpoint } from '../lib/guard.mjs';
+import { guardedFetch } from '../lib/fetch.mjs';
+import { findDirectSecretVariables, forgetSecretEnvironment, secretFromEnvOrFile } from '../lib/secret-files.mjs';
 import { CallerRegistry } from '../lib/callers.mjs';
 import { applyRendererOomScores, chromeEnvironment, chromeLaunchOptions, RENDERER_OOM_SCORE_ADJ } from '../lib/chrome.mjs';
 import { DEFAULT_RENDERER_HEAP_BYTES, rendererCapsFromEnv, rendererCapsJsFlags } from '../lib/chrome-arguments.mjs';
@@ -63,7 +65,14 @@ test('egress settings: unset is no proxy; half a setting, a short key, both a ke
     assert.throws(() => egressProxySettingsFromEnv({ ...complete, RENDER_EGRESS_PROXY_CONTROL_URL: '' }), /CONTROL_URL is required/);
     assert.throws(() => egressProxySettingsFromEnv({ ...complete, RENDER_EGRESS_PROXY_URL: 'http://proxy:3128/path' }), /no path/);
     assert.throws(() => egressProxySettingsFromEnv({ ...complete, RENDER_EGRESS_PROXY_URL: 'https://proxy:3128' }), /http:\/\//);
-    assert.throws(() => egressProxySettingsFromEnv({ ...complete, RENDER_EGRESS_PROXY_KEY: BASE_KEY }), /not both/);
+    // the proxy's secrets only as files: a variable stays in /proc/<pid>/environ
+    assert.throws(() => egressProxySettingsFromEnv({ ...complete, RENDER_EGRESS_PROXY_KEY: BASE_KEY }), /RENDER_EGRESS_PROXY_KEY is refused/);
+    assert.throws(() => egressProxySettingsFromEnv({ ...complete, RENDER_EGRESS_PROXY_KEY_FILE: '', RENDER_EGRESS_PROXY_KEY: BASE_KEY }), /RENDER_EGRESS_PROXY_KEY is refused/);
+    assert.throws(() => egressProxySettingsFromEnv({ ...complete, RENDER_EGRESS_PROXY_CONTROL_TOKEN: 'control-token-of-the-proxy' }), /CONTROL_TOKEN is refused/);
+    // a Node that ignores http.Agent proxyEnv would send the renderer's own fetches around the proxy
+    assert.throws(() => egressProxySettingsFromEnv(complete, { nodeVersion: '24.4.1' }), /needs Node 24\.5\.0/);
+    assert.throws(() => egressProxySettingsFromEnv(complete, { nodeVersion: '22.20.0' }), /needs Node 24\.5\.0/);
+    assert.ok(egressProxySettingsFromEnv(complete, { nodeVersion: '24.5.0' }));
     assert.throws(() => egressProxySettingsFromEnv({ ...complete, RENDER_EGRESS_PROXY_KEY_FILE: writeSecret(directory, 'short', 'too-short') }), /at least 32 bytes/);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
@@ -104,8 +113,12 @@ test('egress fetch: one credential per caller class, renewed before it expires; 
   const first = agents.agentsFor('acme-prod');
   assert.equal(agents.agentsFor('acme-prod'), first, 'the same agents while the credential lives');
   assert.notEqual(agents.agentsFor('other-prod'), first, 'another class, another credential');
+  let destroyed = 0;
+  first.http.destroy = () => { destroyed++; };
+  first.https.destroy = () => { destroyed++; };
   now += 3400 * 1000;
   assert.notEqual(agents.agentsFor('acme-prod'), first, 'renewed 5 minutes before the expiry');
+  assert.equal(destroyed, 0, 'the old agents are replaced, never destroyed: a running fetch keeps its socket');
   assert.equal(currentEgressTenant(), null);
   assert.equal(await runAsEgressTenant('acme-prod', async () => { await new Promise(resolve => setTimeout(resolve, 1)); return currentEgressTenant(); }), 'acme-prod');
 });
@@ -143,6 +156,8 @@ test('secrets from files: the file instead of the variable, both is an error, an
     const env = { RENDER_TOKENS_DEV: 'x', RENDER_PEER_TOKEN_FILE: 'y', RENDER_METRICS_TOKEN: 'z', RENDER_EGRESS_PROXY_KEY_FILE: 'k', RENDER_EGRESS_PROXY_CONTROL_TOKEN: 't', RENDER_ROLE: 'session', PATH: '/usr/bin' };
     assert.deepEqual(forgetSecretEnvironment(env).sort(), ['RENDER_EGRESS_PROXY_CONTROL_TOKEN', 'RENDER_EGRESS_PROXY_KEY_FILE', 'RENDER_METRICS_TOKEN', 'RENDER_PEER_TOKEN_FILE', 'RENDER_TOKENS_DEV']);
     assert.deepEqual(env, { RENDER_ROLE: 'session', PATH: '/usr/bin' });
+    // the variables set directly (not as files): warned about, refused with the egress proxy (server.mjs)
+    assert.deepEqual(findDirectSecretVariables({ RENDER_TOKENS_DEV: 'x', RENDER_TOKENS_ACME_PROD_FILE: '/f', RENDER_PEER_TOKEN: 'p', RENDER_METRICS_TOKEN: '', RENDER_ROLE: 'session' }).sort(), ['RENDER_PEER_TOKEN', 'RENDER_TOKENS_DEV']);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
@@ -243,4 +258,132 @@ test('R-B4 action timeout stops the work: the tab it ran in is closed and a blan
   assert.equal(second.reason, 'TIMEOUT');
   assert.equal(second.sessionClosed, true);
   assert.equal(session.closed.cause, 'actionTimeout');
+});
+
+
+// ---- review of 1.1.0: the renderer's own fetches through the proxy, the guard's new ranges, revocations sent again
+
+/**
+ * A tiny stand-in of the proxy for the Node path: answers the self-test host with `ok <nonce>`, refuses anything else
+ * with 403 and the refusal body; `requireAuth` checks only that a Proxy-Authorization header came.
+ */
+const startProxyStandIn = (answer = null) => new Promise(resolve => {
+  const seen = [];
+  const server = http.createServer((request, response) => {
+    seen.push({ url: request.url, authorized: Boolean(request.headers['proxy-authorization']) });
+    if (answer) return answer(request, response);
+    const url = new URL(request.url);
+    if (url.hostname === SELF_TEST_HOST) {
+      response.writeHead(200, { 'Content-Type': 'text/plain' });
+      return response.end(`ok ${url.pathname.slice(1)}\n`);
+    }
+    response.writeHead(403, { 'Content-Type': 'text/plain' });
+    response.end(PROXY_REFUSAL_BODY);
+  });
+  server.listen(0, '127.0.0.1', () => resolve({ server, seen, port: server.address().port }));
+});
+
+const proxySettingsFor = port => ({ server: `http://127.0.0.1:${port}`, host: '127.0.0.1', port, signingKey: deriveSigningKey(Buffer.from(BASE_KEY)) });
+
+test('fetch self-test: the Node path reaches the self-test host through the proxy and loopback is refused by it', async () => {
+  const proxy = await startProxyStandIn();
+  setProxyEndpoint({ addresses: new Set(['127.0.0.1']), port: proxy.port });
+  try {
+    const outcome = await runEgressFetchSelfTest(proxySettingsFor(proxy.port), { loopbackPort: 9, longestLifetimeSeconds: 7500 });
+    assert.equal(outcome.passed, true);
+    assert.equal(proxy.seen.length, 2);
+    assert.ok(proxy.seen.every(entry => entry.authorized), 'both carried the credential');
+    assert.match(proxy.seen[0].url, new RegExp(`^http://${SELF_TEST_HOST.replace(/\./g, '\\.')}/`));
+    assert.equal(proxy.seen[1].url, 'http://127.0.0.1:9/healthz');
+  } finally {
+    setProxyEndpoint(null);
+    proxy.server.close();
+  }
+});
+
+test('fetch self-test: a 407 for the longest credential names the lifetime mismatch; an answer not from the proxy\'s endpoint fails', async () => {
+  const refusing = await startProxyStandIn((request, response) => { response.writeHead(407); response.end(); });
+  setProxyEndpoint({ addresses: new Set(['127.0.0.1']), port: refusing.port });
+  try {
+    await assert.rejects(runEgressFetchSelfTest(proxySettingsFor(refusing.port), { loopbackPort: 9, longestLifetimeSeconds: 90_000 }), /EGRESS_PROXY_MAX_CREDENTIAL_SECONDS.*RENDER_SESSION_MAX_SECONDS/);
+  } finally {
+    setProxyEndpoint(null);
+    refusing.server.close();
+  }
+  const proxy = await startProxyStandIn();
+  // the endpoint the renderer expects is another one: the connection did not end at the proxy
+  setProxyEndpoint({ addresses: new Set(['10.96.0.42']), port: 3128 });
+  try {
+    await assert.rejects(runEgressFetchSelfTest(proxySettingsFor(proxy.port), { loopbackPort: 9, longestLifetimeSeconds: 3600 }), /did not go through the proxy/);
+  } finally {
+    setProxyEndpoint(null);
+    proxy.server.close();
+  }
+});
+
+test('the longest credential: a session\'s maximum age + 300 s, at least the own fetches\' hour; Node 24.5.0 is the first with proxyEnv', () => {
+  assert.equal(longestCredentialLifetimeSeconds({}), 3600);
+  assert.equal(longestCredentialLifetimeSeconds({ sessionMaxAgeMs: 2 * 3600 * 1000 }), 7500);
+  assert.equal(supportsAgentProxyEnv('24.5.0'), true);
+  assert.equal(supportsAgentProxyEnv('24.22.2'), true);
+  assert.equal(supportsAgentProxyEnv('26.0.0'), true);
+  assert.equal(supportsAgentProxyEnv('24.4.9'), false);
+  assert.equal(supportsAgentProxyEnv('22.21.0'), false);
+});
+
+test('guarded fetch through the proxy: a connection that does not end at the proxy\'s endpoint fails closed (EGRESS_BYPASS)', async () => {
+  const proxy = await startProxyStandIn((request, response) => { response.writeHead(200, { 'Content-Type': 'text/plain' }); response.end('internal'); });
+  const agents = new EgressFetchAgents(proxySettingsFor(proxy.port));
+  const { setEgressFetchAgents } = await import('../lib/fetch.mjs');
+  const publicGuard = new AddressGuard(async () => [{ address: '93.184.216.34', family: 4 }]);
+  setEgressFetchAgents(agents);
+  try {
+    // the expected endpoint is the stand-in: the fetch passes
+    setProxyEndpoint({ addresses: new Set(['127.0.0.1']), port: proxy.port });
+    const passed = await runAsEgressTenant('acme-prod', () => guardedFetch('http://example.com/file', { guard: publicGuard }));
+    assert.equal(passed.reason, 'OK');
+    assert.equal(passed.body.toString(), 'internal');
+    // the expected endpoint is elsewhere: what answered is no proxy, nothing is read
+    setProxyEndpoint({ addresses: new Set(['10.96.0.42']), port: 3128 });
+    const refused = await runAsEgressTenant('acme-prod', () => guardedFetch('http://example.com/file', { guard: publicGuard }));
+    assert.equal(refused.reason, 'FETCH_FAILED');
+    assert.equal(refused.cause?.code, 'EGRESS_BYPASS');
+    assert.equal(refused.body, undefined);
+    // no endpoint known at all: fail closed as well
+    setProxyEndpoint(null);
+    assert.equal(isProxyEndpoint('127.0.0.1', proxy.port), false);
+  } finally {
+    setEgressFetchAgents(null);
+    setProxyEndpoint(null);
+    proxy.server.close();
+  }
+});
+
+test('guard: Azure WireServer, site-local, Teredo and IPv4-translated addresses are refused, as literals and as DNS answers; Service names never resolve', async () => {
+  const guard = new AddressGuard(async host => (host === 'wire.example' ? [{ address: '168.63.129.16', family: 4 }] : [{ address: '2001:0:4136:e378:8000:63bf:3fff:fdd2', family: 6 }]));
+  for (const url of ['http://168.63.129.16/machine?comp=goalstate', 'http://[fec0::1]/', 'http://[2001::1]/', 'http://[::ffff:0:a00:1]/', 'http://wire.example/', 'http://teredo.example/']) {
+    assert.equal(await guard.classifyUrl(url), 'BLOCKED', url);
+  }
+  const resolved = [];
+  const serviceGuard = new AddressGuard(async host => { resolved.push(host); return [{ address: '93.184.216.34', family: 4 }]; });
+  assert.equal(await serviceGuard.classifyUrl('https://kubernetes.default.svc/'), 'BLOCKED');
+  assert.deepEqual(resolved, []);
+  assert.equal(await new AddressGuard().classifyUrl('http://168.63.129.17/'), 'PUBLIC', 'the neighbour stays public');
+});
+
+test('revocations: one that did not reach every replica is sent again until a round reaches all, or until it expired', async () => {
+  let now = 1_000_000_000_000;
+  const answers = [{ sent: 1, failed: 1 }, { sent: 2, failed: 0 }];
+  const sent = [];
+  const pending = new PendingRevocations({ now: () => now, revoke: async (settings, credential) => { sent.push(credential.contextId); return answers.shift() ?? { sent: 2, failed: 0 }; } });
+  pending.add({ contextId: 'a'.repeat(32), expiresAt: now / 1000 + 600, tenant: 'acme-prod' });
+  pending.add({ contextId: 'b'.repeat(32), expiresAt: now / 1000 - 1, tenant: 'acme-prod' });
+  let round = await pending.retry({});
+  assert.deepEqual(round, { retried: 1, done: 0, expired: 1 });
+  assert.equal(pending.count(), 1, 'still pending after a failed replica');
+  round = await pending.retry({});
+  assert.deepEqual(round, { retried: 1, done: 1, expired: 0 });
+  assert.equal(pending.count(), 0);
+  assert.deepEqual(sent, ['a'.repeat(32), 'a'.repeat(32)]);
+  now += 1;
 });

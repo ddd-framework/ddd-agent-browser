@@ -19,6 +19,8 @@ for (const [network, prefix] of [
   ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12],
   ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['198.51.100.0', 24],
   ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4],
+  // Azure's WireServer (platform metadata and VM provisioning on port 80): public by its range, named on its own
+  ['168.63.129.16', 32],
 ]) {
   blockedRanges.addSubnet(network, prefix, 'ipv4');
 }
@@ -26,8 +28,10 @@ for (const [network, prefix] of [
   // ::/96 holds ::, ::1 and the deprecated IPv4-compatible addresses (::127.0.0.1)
   // 64:ff9b:1::/48 is the local-use NAT64 prefix (RFC 8215: may translate to private IPv4), 2002::/16 6to4 (deprecated;
   // embeds an IPv4 address of any range)
-  ['::', 96], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8], ['2001:db8::', 32], ['100::', 64], ['64:ff9b::', 96],
-  ['64:ff9b:1::', 48], ['2002::', 16],
+  // ::ffff:0:0:0/96 the IPv4-translated addresses (SIIT), fec0::/10 the deprecated site-local range, 2001::/23 the IETF
+  // protocol assignments with Teredo (2001::/32, which embeds an IPv4 address of any range)
+  ['::', 96], ['::ffff:0:0:0', 96], ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8], ['2001::', 23],
+  ['2001:db8::', 32], ['100::', 64], ['64:ff9b::', 96], ['64:ff9b:1::', 48], ['2002::', 16],
 ]) {
   blockedRanges.addSubnet(network, prefix, 'ipv6');
 }
@@ -61,6 +65,21 @@ const proxyEndpoint = { addresses: null, port: null };
 export const setProxyEndpoint = endpoint => {
   proxyEndpoint.addresses = endpoint ? new Set([...endpoint.addresses].map(address => address.toLowerCase())) : null;
   proxyEndpoint.port = endpoint ? String(endpoint.port) : null;
+};
+
+/**
+ * Whether a connection went to the egress proxy's own endpoint (an address of its Service on its port). Without a
+ * proxy endpoint set this is false: a caller that expects the proxy fails closed.
+ *
+ * @param {string|undefined|null} address the socket's remote address
+ * @param {number|string|undefined|null} port the socket's remote port
+ * @returns {boolean}
+ */
+export const isProxyEndpoint = (address, port) => {
+  if (proxyEndpoint.addresses === null) return false;
+  const bareAddress = String(address ?? '').replace(/^\[|\]$/g, '').toLowerCase().replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/, '');
+  if (bareAddress === '' || port === undefined || port === null || port === '') return false;
+  return (proxyEndpoint.addresses.has(bareAddress) || proxyEndpoint.addresses.has(`::ffff:${bareAddress}`)) && String(port) === proxyEndpoint.port;
 };
 
 /** The schemes a page may load besides http(s) (they never reach the network). */
@@ -217,7 +236,7 @@ export class AddressGuard {
     const lowerHost = host.toLowerCase();
     if (FIXTURE_HOSTS.has(lowerHost)) return 'PUBLIC';
     if (lowerHost === 'localhost' || lowerHost.endsWith('.localhost') || lowerHost.endsWith('.local')
-      || lowerHost.endsWith('.internal') || lowerHost.endsWith('.cluster.local') || !lowerHost.includes('.')) {
+      || lowerHost.endsWith('.internal') || lowerHost.endsWith('.cluster.local') || lowerHost.endsWith('.svc') || !lowerHost.includes('.')) {
       return 'BLOCKED';
     }
     let addresses;

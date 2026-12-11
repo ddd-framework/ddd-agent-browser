@@ -23,6 +23,12 @@ func main() {
 	config.OwnAddresses = findOwnAddresses()
 	config.LogOutput = os.Stdout
 	proxy := NewProxy(config)
+	// the pod and Service networks must be blocked ranges: the proxy's own address stands for the pod network,
+	// KUBERNETES_SERVICE_HOST for the Service network
+	if unblocked := proxy.addresses.findUnblockedClusterAddresses(config.OwnAddresses, os.Getenv("KUBERNETES_SERVICE_HOST")); len(unblocked) > 0 {
+		logger.log("error", "startup failed", map[string]any{"error": "cluster addresses outside every blocked range: name the pod and Service networks in EGRESS_PROXY_BLOCKED_CIDRS", "unblocked": unblocked})
+		os.Exit(1)
+	}
 	proxyServer := proxy.NewProxyServer(listen.proxyListenAddress)
 	controlServer := proxy.NewControlServer(listen.controlListenAddress)
 

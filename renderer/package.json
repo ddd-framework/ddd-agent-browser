@@ -14,7 +14,7 @@
     "test:container": "test/container/run.sh"
   },
   "engines": {
-    "node": ">=24"
+    "node": ">=24.5.0"
   },
   "dependencies": {
     "@duckduckgo/autoconsent": "18.9.0",

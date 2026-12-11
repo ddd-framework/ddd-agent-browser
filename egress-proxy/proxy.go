@@ -82,7 +82,7 @@ func NewProxy(config Config) *Proxy {
 	}
 	if config.Resolve == nil {
 		config.Resolve = func(ctx context.Context, host string) ([]netip.Addr, error) {
-			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+			return net.DefaultResolver.LookupNetIP(ctx, "ip", absoluteHostName(host))
 		}
 	}
 	if config.Dial == nil {
@@ -286,7 +286,9 @@ func (proxy *Proxy) ServeHTTP(writer http.ResponseWriter, request *http.Request)
 	}
 	bound, newlyBound := connectionState.bindToContext(credential.contextID)
 	if !bound {
-		// one credential per client connection: a second one closes the connection, nothing is forwarded
+		// one credential per client connection: a second one closes the connection, nothing is forwarded. The
+		// connection is hijacked to close it (no StateClosed follows), so it leaves the registry here
+		proxy.connections.unregisterConnection(connectionState.currentContextID(), connectionState.connection)
 		proxy.logRequest(credential, kind, "", "", "credentialSwitch", 0, arrivedAt)
 		closeClientConnection(writer)
 		return
@@ -554,7 +556,8 @@ func (proxy *Proxy) servePlainHTTP(writer http.ResponseWriter, request *http.Req
 	forwardContext := context.WithValue(request.Context(), checkedDestinationKey{}, checkedDestination{host: host, addresses: addresses})
 	outbound := request.Clone(forwardContext)
 	outbound.RequestURI = ""
-	outbound.URL.Host = host
+	// an IPv6 literal needs its brackets back (`[2606:4700::1111]:80`), else its last group reads as the port
+	outbound.URL.Host = net.JoinHostPort(host, "80")
 	outbound.Host = request.Host
 	removeHopByHopHeaders(outbound.Header)
 	if request.Body != nil && request.Body != http.NoBody {

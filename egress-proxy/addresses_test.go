@@ -16,13 +16,16 @@ func TestAddressPolicyRefusesEveryNonPublicAddress(t *testing.T) {
 		"255.255.255.255", "::", "::1", "::127.0.0.1", "::ffff:127.0.0.1", "::ffff:10.0.0.1", "::ffff:169.254.169.254",
 		"fc00::1", "fd12::1", "fe80::1", "ff02::1", "2001:db8::1", "100::1", "64:ff9b::7f00:1", "64:ff9b:1::1",
 		"2002:7f00:1::1", "93.184.215.14", "8.8.4.4",
+		// Azure WireServer, site-local, Teredo and the IETF protocol block, IPv4-translated (SIIT)
+		"168.63.129.16", "::ffff:168.63.129.16", "fec0::1", "feff::1", "2001::1", "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+		"2001:1ff::1", "::ffff:0:a00:1", "::ffff:0:808:808",
 	}
 	for _, text := range blocked {
 		if policy.isAddressAllowed(netip.MustParseAddr(text)) {
 			t.Errorf("%s allowed", text)
 		}
 	}
-	for _, text := range []string{"1.1.1.1", "8.8.8.8", "::ffff:1.1.1.1", "2606:4700:4700::1111"} {
+	for _, text := range []string{"1.1.1.1", "8.8.8.8", "::ffff:1.1.1.1", "2606:4700:4700::1111", "168.63.129.15", "168.63.129.17", "2001:200::1"} {
 		if !policy.isAddressAllowed(netip.MustParseAddr(text)) {
 			t.Errorf("%s refused", text)
 		}
@@ -40,7 +43,7 @@ func TestAllowAddressForTestOverride(t *testing.T) {
 }
 
 func TestRefusedHostNames(t *testing.T) {
-	for _, host := range []string{"localhost", "a.localhost", "printer.local", "db.internal", "svc.ns.svc.cluster.local", "intranet", ""} {
+	for _, host := range []string{"localhost", "a.localhost", "printer.local", "db.internal", "svc.ns.svc.cluster.local", "intranet", "", "kubernetes.default.svc", "grafana.monitoring.svc"} {
 		if !isRefusedHostName(host) {
 			t.Errorf("%q not refused", host)
 		}
@@ -98,5 +101,40 @@ func TestBudgetsFileAndEnvironment(t *testing.T) {
 		if _, _, err := loadConfigFromEnvironment(environment(values), readFile); err == nil {
 			t.Errorf("%s accepted", name)
 		}
+	}
+}
+
+func TestHostsAreResolvedAsAbsoluteNames(t *testing.T) {
+	for input, expected := range map[string]string{
+		"example.com": "example.com.", "example.com.": "example.com.", "grafana.monitoring": "grafana.monitoring.",
+		"1.2.3.4": "1.2.3.4", "2606:4700::1111": "2606:4700::1111",
+	} {
+		if actual := absoluteHostName(input); actual != expected {
+			t.Errorf("%q resolved as %q, expected %q", input, actual, expected)
+		}
+	}
+}
+
+func TestStartCheckOfClusterAddresses(t *testing.T) {
+	policy := &addressPolicy{}
+	if unblocked := policy.findUnblockedClusterAddresses([]netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("10.42.0.7"), netip.MustParseAddr("fe80::1")}, "10.96.0.1"); len(unblocked) != 0 {
+		t.Fatalf("RFC 1918 cluster flagged: %v", unblocked)
+	}
+	// a cluster on public ranges: both flagged until EGRESS_PROXY_BLOCKED_CIDRS names them
+	unblocked := policy.findUnblockedClusterAddresses([]netip.Addr{netip.MustParseAddr("44.1.2.3")}, "45.0.0.1")
+	if len(unblocked) != 2 {
+		t.Fatalf("public pod and Service networks not flagged: %v", unblocked)
+	}
+	// the own address is refused one by one anyway, but that does not cover the pod network: still flagged
+	withOwn := &addressPolicy{ownAddresses: []netip.Addr{netip.MustParseAddr("44.1.2.3")}}
+	if len(withOwn.findUnblockedClusterAddresses([]netip.Addr{netip.MustParseAddr("44.1.2.3")}, "")) != 1 {
+		t.Fatal("own address counted as a blocked range")
+	}
+	configured := &addressPolicy{extraBlockedPrefixes: []netip.Prefix{netip.MustParsePrefix("44.0.0.0/8"), netip.MustParsePrefix("45.0.0.0/16")}}
+	if unblocked := configured.findUnblockedClusterAddresses([]netip.Addr{netip.MustParseAddr("44.1.2.3")}, "45.0.0.1"); len(unblocked) != 0 {
+		t.Fatalf("configured ranges ignored: %v", unblocked)
+	}
+	if len(policy.findUnblockedClusterAddresses(nil, "api.example")) != 1 {
+		t.Fatal("a KUBERNETES_SERVICE_HOST that is no address passed")
 	}
 }

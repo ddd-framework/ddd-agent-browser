@@ -33,9 +33,12 @@ import { getCookieFiltersEngine } from './lib/consent.mjs';
 import { CallerRegistry } from './lib/callers.mjs';
 import { FIXTURE_HOSTS } from './lib/guard.mjs';
 import { chromeSandboxFromEnv, chromeSandboxStateOf, launchChrome, rendererCapsFromEnv, watchChromeSandbox, watchRendererOomScores } from './lib/chrome.mjs';
-import { EgressFetchAgents, egressProxySettingsFromEnv, refuseServerChallengesWithProxyCredentials, resolveProxyEndpoint, runAsEgressTenant, runEgressSelfTest, setActiveEgressProxy } from './lib/egress-proxy.mjs';
+import {
+  EgressFetchAgents, egressProxySettingsFromEnv, longestCredentialLifetimeSeconds, refuseServerChallengesWithProxyCredentials,
+  resolveProxyEndpoint, runAsEgressTenant, runEgressFetchSelfTest, runEgressSelfTest, setActiveEgressProxy, startRevocationRetries,
+} from './lib/egress-proxy.mjs';
 import { setProxyEndpoint } from './lib/guard.mjs';
-import { forgetSecretEnvironment, secretFromEnvOrFile } from './lib/secret-files.mjs';
+import { findDirectSecretVariables, forgetSecretEnvironment, secretFromEnvOrFile } from './lib/secret-files.mjs';
 import { createMetricsAccess, healthViewFor } from './lib/endpoint-access.mjs';
 import { SessionManager, sessionLimitsFromEnv } from './lib/session/manager.mjs';
 import { SESSION_ACTIONS, validateSessionRequest } from './lib/session/requests.mjs';
@@ -161,7 +164,13 @@ const FAKE_SESSIONS = SERVES_SESSIONS && process.env.RENDER_TEST_FAKE_SESSIONS =
 const fakeSessions = FAKE_SESSIONS ? await import('./test/fixtures/fake-sessions.mjs') : null;
 
 const callers = configured(() => new CallerRegistry());
-// every secret was read: none stays in this process's environment (Chrome gets an environment of its own anyway)
+// a secret in a variable stays in /proc/<pid>/environ for the life of this process (deleting it from process.env
+// below does not change that): with the egress proxy (the hardened setup) only `_FILE` is accepted, else a warning
+const DIRECT_SECRET_VARIABLES = findDirectSecretVariables(process.env);
+if (EGRESS_PROXY && DIRECT_SECRET_VARIABLES.length > 0) configured(() => { throw new Error(`${DIRECT_SECRET_VARIABLES.join(', ')}: with RENDER_EGRESS_PROXY_URL every secret must come as <NAME>_FILE (a mounted Secret); a variable stays readable in /proc/<pid>/environ`); });
+if (DIRECT_SECRET_VARIABLES.length > 0) log('warn', 'secrets set as variables stay readable in /proc/<pid>/environ for every process of this uid; set <NAME>_FILE instead', { variables: DIRECT_SECRET_VARIABLES });
+// every secret was read: no child process this one starts inherits them (Chrome gets an environment of its own anyway);
+// /proc/<pid>/environ of this process keeps what it started with
 forgetSecretEnvironment(process.env);
 const sessionCapFor = callerClass => callers.limit(callerClass, 'MAX_SESSIONS', 3, 1);
 
@@ -869,9 +878,13 @@ const listen = (target, port) => new Promise((resolve, reject) => {
       // accept the context's own, and refuse loopback (no bypass) — else the start fails
       await refuseServerChallengesWithProxyCredentials(launched);
       const selfTest = await runEgressSelfTest(launched, EGRESS_PROXY, { loopbackPort: port });
+      // the renderer's own fetches (Node, not Chrome) through the proxy too, with a credential as long as the longest
+      // context's: Node honours proxyEnv, the connection ends at the proxy, the proxy accepts that lifetime
+      const fetchSelfTest = await runEgressFetchSelfTest(EGRESS_PROXY, { loopbackPort: port, longestLifetimeSeconds: longestCredentialLifetimeSeconds({ sessionMaxAgeMs: SESSION_LIMITS?.maxAgeMs ?? null }) });
       if (closing) return;
       egressSelfTest = 'passed';
-      log('info', 'egress proxy self-test passed', { proxy: EGRESS_PROXY.server, steps: selfTest.steps });
+      startRevocationRetries({ log });
+      log('info', 'egress proxy self-test passed', { proxy: EGRESS_PROXY.server, steps: [...selfTest.steps, ...fetchSelfTest.steps] });
     }
     rendererOomWatch = watchRendererOomScores(launched, { log });
     const chrome = await renderer.start(launched);

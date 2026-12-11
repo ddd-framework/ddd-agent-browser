@@ -16,7 +16,7 @@ import { AddressGuard } from './guard.mjs';
 import { detectBotChallenge } from './challenge.mjs';
 import { ConsentHandler } from './consent.mjs';
 import { SETTINGS } from './settings.mjs';
-import { createContextEgress, revokeContextEgress } from './egress-proxy.mjs';
+import { createContextEgress, RENDER_CONTEXT_CREDENTIAL_SECONDS, revokeContextEgress } from './egress-proxy.mjs';
 
 const MAX_IMAGE_BYTES = SETTINGS.screenshotMaxBytes;
 const MAX_TRANSFER_BYTES = SETTINGS.pageMaxTransferBytes;
@@ -188,7 +188,7 @@ export class PageRenderer {
     };
     if (isMobile) Object.assign(contextOptions, { isMobile: true, hasTouch: true });
     // with the egress proxy (Chrome only; Camoufox does not start with it): the render's own credential, revoked after it
-    const egress = engine === 'chrome' ? createContextEgress(job.callerClass ?? 'dev', 15 * 60) : null;
+    const egress = engine === 'chrome' ? createContextEgress(job.callerClass ?? 'dev', RENDER_CONTEXT_CREDENTIAL_SECONDS) : null;
     if (egress) contextOptions.proxy = egress.proxy;
     const context = await browser.newContext(contextOptions);
     const state = { blocked: false, unresolvable: false, redirectBlocked: false, tooManyRedirects: false, tooLarge: false, mainDocumentRequests: 0, transferBytes: 0, inflight: 0, lastNetworkActivity: Date.now() };

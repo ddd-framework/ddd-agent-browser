@@ -16,6 +16,7 @@ import dns from 'node:dns/promises';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
+import { isProxyEndpoint } from './guard.mjs';
 import { secretFromEnvOrFile } from './secret-files.mjs';
 
 /** What the signing key of context credentials is derived for. */
@@ -31,8 +32,29 @@ const MINIMUM_BASE_KEY_BYTES = 32;
 const MINIMUM_CONTROL_TOKEN_BYTES = 16;
 const TENANT_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
 /** How long a credential of the renderer's own fetches lives, and when it is renewed. */
-const FETCH_CREDENTIAL_SECONDS = 3600;
+export const FETCH_CREDENTIAL_SECONDS = 3600;
+/** How long the credential of a stateless render's context lives (lib/renderer.mjs). */
+export const RENDER_CONTEXT_CREDENTIAL_SECONDS = 15 * 60;
+/** What a session context's credential lives beyond the session's maximum age (lib/session/session.mjs). */
+export const SESSION_CREDENTIAL_EXTRA_SECONDS = 300;
+/**
+ * The first Node release whose http.Agent honours `proxyEnv` (Node's http docs, `new Agent()` history: "v24.5.0: Add
+ * support for proxyEnv"). An older Node ignores the option without an error and connects to the host itself.
+ */
+export const MINIMUM_NODE_VERSION_FOR_PROXY_ENV = '24.5.0';
+/** How often revocations that did not reach every proxy replica are sent again. */
+export const REVOCATION_RETRY_INTERVAL_MS = 30_000;
 const FETCH_CREDENTIAL_RENEW_SECONDS = 300;
+
+/**
+ * @param {string} version e.g. `24.22.2`
+ * @returns {boolean} whether this Node honours `proxyEnv` on http.Agent
+ */
+export const supportsAgentProxyEnv = (version = process.versions.node) => {
+  const [major, minor] = String(version).split('.').map(part => Number.parseInt(part, 10));
+  const [minimumMajor, minimumMinor] = MINIMUM_NODE_VERSION_FOR_PROXY_ENV.split('.').map(Number);
+  return major > minimumMajor || (major === minimumMajor && minor >= minimumMinor);
+};
 
 const urlFromEnv = (env, name, { required }) => {
   const raw = String(env[name] ?? '').trim();
@@ -65,22 +87,33 @@ export const deriveSigningKey = baseKey => crypto.createHmac('sha256', baseKey).
  * only egress fence, as before 1.1.0).
  *
  * - `RENDER_EGRESS_PROXY_URL`: `http://<host>:<port>` of the proxy (its Service);
- * - `RENDER_EGRESS_PROXY_KEY_FILE` (or `RENDER_EGRESS_PROXY_KEY`): the base key shared with the proxy, at least 32 bytes;
+ * - `RENDER_EGRESS_PROXY_KEY_FILE`: the base key shared with the proxy, at least 32 bytes (the variable
+ *   `RENDER_EGRESS_PROXY_KEY` itself is refused: it would stay in /proc/<pid>/environ);
  * - `RENDER_EGRESS_PROXY_CONTROL_URL`: `http://<host>:<port>` of the proxy's control port, a headless Service so a
  *   revocation reaches every replica;
- * - `RENDER_EGRESS_PROXY_CONTROL_TOKEN_FILE` (or `RENDER_EGRESS_PROXY_CONTROL_TOKEN`): its Bearer token.
+ * - `RENDER_EGRESS_PROXY_CONTROL_TOKEN_FILE`: its Bearer token (the variable itself is refused as well).
+ *
+ * Node must be MINIMUM_NODE_VERSION_FOR_PROXY_ENV or later (the renderer's own fetches use http.Agent `proxyEnv`).
  *
  * @param {Record<string, string|undefined>} env
  * @returns {{server: string, host: string, port: number, signingKey: Buffer, controlUrl: URL, controlToken: string}|null}
  * @throws {Error} an incomplete or invalid setting (a start error, never a silent start without the proxy)
  */
-export const egressProxySettingsFromEnv = (env = process.env) => {
+export const egressProxySettingsFromEnv = (env = process.env, { nodeVersion = process.versions.node } = {}) => {
   const proxyUrl = urlFromEnv(env, 'RENDER_EGRESS_PROXY_URL', { required: false });
   if (proxyUrl === null) {
     for (const name of ['RENDER_EGRESS_PROXY_KEY', 'RENDER_EGRESS_PROXY_KEY_FILE', 'RENDER_EGRESS_PROXY_CONTROL_URL', 'RENDER_EGRESS_PROXY_CONTROL_TOKEN', 'RENDER_EGRESS_PROXY_CONTROL_TOKEN_FILE']) {
       if (String(env[name] ?? '').trim() !== '') throw new Error(`${name} is set but RENDER_EGRESS_PROXY_URL is not: set both or neither`);
     }
     return null;
+  }
+  if (!supportsAgentProxyEnv(nodeVersion)) {
+    throw new Error(`the egress proxy needs Node ${MINIMUM_NODE_VERSION_FOR_PROXY_ENV} or later (this is ${nodeVersion}): an older Node ignores the proxy of the renderer's own fetches`);
+  }
+  // the proxy's key and control token only as files: a variable stays readable in /proc/<pid>/environ for the life of
+  // the process, whatever the renderer deletes from process.env
+  for (const name of ['RENDER_EGRESS_PROXY_KEY', 'RENDER_EGRESS_PROXY_CONTROL_TOKEN']) {
+    if (String(env[name] ?? '').trim() !== '') throw new Error(`${name} is refused: set ${name}_FILE (a mounted Secret); a secret in a variable stays readable in /proc/<pid>/environ`);
   }
   const baseKey = secretFromEnvOrFile(env, 'RENDER_EGRESS_PROXY_KEY');
   if (Buffer.byteLength(baseKey) < MINIMUM_BASE_KEY_BYTES) throw new Error(`RENDER_EGRESS_PROXY_KEY(_FILE) must hold at least ${MINIMUM_BASE_KEY_BYTES} bytes`);
@@ -165,6 +198,61 @@ export const revokeContextCredential = async ({ controlUrl, controlToken }, { co
   return { sent: outcomes.length - failed, failed };
 };
 
+/**
+ * Revocations that did not reach every replica the control host named (a replica restarting, a timeout): sent again
+ * every REVOCATION_RETRY_INTERVAL_MS to every replica the host names then, until one round reaches all of them or the
+ * credential expired. A replica that starts after a revocation reached all the others never learns it: the credential
+ * stays valid there until its expiry (it lives only in the closed context's network stack).
+ */
+export class PendingRevocations {
+  /**
+   * @param {{now?: () => number, revoke?: Function}} options revoke: revokeContextCredential() (tests stub it)
+   */
+  constructor({ now = Date.now, revoke = revokeContextCredential } = {}) {
+    this.now = now;
+    this.revoke = revoke;
+    this.byContext = new Map();
+  }
+
+  /** @param {{contextId: string, expiresAt: number, tenant: string}} credential */
+  add(credential) {
+    this.byContext.set(credential.contextId, credential);
+  }
+
+  /** @returns {number} */
+  count() {
+    return this.byContext.size;
+  }
+
+  /**
+   * One round: expired ones are dropped, the others sent again; a revocation that reached every replica leaves.
+   *
+   * @param {{controlUrl: URL, controlToken: string}} settings
+   * @param {{log?: Function}} options
+   * @returns {Promise<{retried: number, done: number, expired: number}>}
+   */
+  async retry(settings, { log = () => {} } = {}) {
+    let expired = 0;
+    let done = 0;
+    const nowSeconds = Math.floor(this.now() / 1000);
+    const due = [];
+    for (const [contextId, credential] of this.byContext) {
+      if (credential.expiresAt < nowSeconds) {
+        this.byContext.delete(contextId);
+        expired++;
+      } else due.push(credential);
+    }
+    for (const credential of due) {
+      const outcome = await this.revoke(settings, credential, { log }).catch(() => ({ sent: 0, failed: 1 }));
+      if (outcome.failed === 0 && outcome.sent > 0) {
+        this.byContext.delete(credential.contextId);
+        done++;
+      }
+    }
+    return { retried: due.length, done, expired };
+  }
+}
+
 // ---- the renderer's own fetches
 
 /** The caller class whose work runs now (session actions, the fetch route): its credential carries the fetch. */
@@ -206,18 +294,29 @@ export class EgressFetchAgents {
   agentsFor(tenant) {
     const held = this.byTenant.get(tenant);
     if (held && held.credential.expiresAt - this.now() / 1000 > FETCH_CREDENTIAL_RENEW_SECONDS) return held.agents;
-    held?.agents.http.destroy();
-    held?.agents.https.destroy();
+    // the old agents are only replaced, never destroyed: a fetch still running on one keeps its socket (with
+    // keepAlive off there is no idle socket to close), its credential lives FETCH_CREDENTIAL_RENEW_SECONDS longer
     const credential = createContextCredential(this.settings, { tenant, lifetimeSeconds: FETCH_CREDENTIAL_SECONDS, now: this.now() });
-    const proxyUrl = new URL(this.settings.server);
-    proxyUrl.username = credential.username;
-    proxyUrl.password = credential.password;
-    const proxyEnv = { HTTP_PROXY: proxyUrl.href, HTTPS_PROXY: proxyUrl.href, NO_PROXY: '' };
-    const agents = { http: new http.Agent({ proxyEnv, keepAlive: false }), https: new https.Agent({ proxyEnv, keepAlive: false }) };
+    const agents = createProxyAgents(this.settings, credential);
     this.byTenant.set(tenant, { credential, agents });
     return agents;
   }
 }
+
+/**
+ * The http and https agents of one credential through the proxy (`proxyEnv`, Node MINIMUM_NODE_VERSION_FOR_PROXY_ENV).
+ *
+ * @param {{server: string}} settings
+ * @param {{username: string, password: string}} credential
+ * @returns {{http: http.Agent, https: https.Agent}}
+ */
+export const createProxyAgents = ({ server }, { username, password }) => {
+  const proxyUrl = new URL(server);
+  proxyUrl.username = username;
+  proxyUrl.password = password;
+  const proxyEnv = { HTTP_PROXY: proxyUrl.href, HTTPS_PROXY: proxyUrl.href, NO_PROXY: '' };
+  return { http: new http.Agent({ proxyEnv, keepAlive: false }), https: new https.Agent({ proxyEnv, keepAlive: false }) };
+};
 
 // ---- Chrome's answer to a site's own login challenge
 
@@ -315,6 +414,66 @@ export const runEgressSelfTest = async (browser, settings, { loopbackPort, timeo
   return { passed: true, steps };
 };
 
+/**
+ * The start check of the renderer's own fetches (the Node path, beside Chrome's): with a credential of the longest
+ * lifetime any context gets (`longestLifetimeSeconds`),
+ *  1. `http://<SELF_TEST_HOST>/<nonce>` answers `ok <nonce>` from the proxy, over a connection to the proxy's endpoint
+ *     (isProxyEndpoint()): Node honoured `proxyEnv`, and the proxy accepts a credential that long
+ *     (`EGRESS_PROXY_MAX_CREDENTIAL_SECONDS` of the proxy at least the session's maximum age + 300 s);
+ *  2. `http://127.0.0.1:<port>/healthz` (this renderer's own port) is refused by the proxy (403 with its refusal body).
+ *
+ * @param {ReturnType<typeof egressProxySettingsFromEnv>} settings
+ * @param {{loopbackPort: number, longestLifetimeSeconds: number, timeoutMs?: number, isEndpointOfProxy?: Function}} options
+ * @returns {Promise<{passed: true, steps: string[]}>}
+ * @throws {Error} the step that failed
+ */
+export const runEgressFetchSelfTest = async (settings, { loopbackPort, longestLifetimeSeconds, timeoutMs = 15_000, isEndpointOfProxy = isProxyEndpoint }) => {
+  const steps = [];
+  const nonce = crypto.randomBytes(12).toString('hex');
+  const credential = createContextCredential(settings, { tenant: 'renderer-self-test', lifetimeSeconds: longestLifetimeSeconds });
+  const agents = createProxyAgents(settings, credential);
+  const get = url => new Promise(resolve => {
+    const outgoing = http.request(url, { agent: agents.http, timeout: timeoutMs }, response => {
+      const socket = response.socket;
+      const viaProxy = isEndpointOfProxy(socket?.remoteAddress, socket?.remotePort);
+      const chunks = [];
+      response.on('data', chunk => { if (chunks.length < 16) chunks.push(chunk); });
+      response.on('end', () => resolve({ status: response.statusCode, body: Buffer.concat(chunks).toString('utf8'), viaProxy, remote: `${socket?.remoteAddress}:${socket?.remotePort}` }));
+      response.on('error', error => resolve({ failure: String(error.code ?? error.message) }));
+    });
+    outgoing.on('timeout', () => outgoing.destroy(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' })));
+    outgoing.on('error', error => resolve({ failure: String(error.code ?? error.message) }));
+    outgoing.end();
+  });
+  const reached = await get(`http://${SELF_TEST_HOST}/${nonce}`);
+  if (reached.status === 407) {
+    throw new Error(`egress proxy self-test (renderer fetch): a credential of ${longestLifetimeSeconds} s was refused (407): the proxy's EGRESS_PROXY_MAX_CREDENTIAL_SECONDS must be at least the session's maximum age (RENDER_SESSION_MAX_SECONDS) + ${SESSION_CREDENTIAL_EXTRA_SECONDS} s, else every session gets 407`);
+  }
+  if (reached.status !== 200 || !reached.body.includes(`ok ${nonce}`) || !reached.viaProxy) {
+    throw new Error(`egress proxy self-test (renderer fetch): the renderer's own fetch did not go through the proxy (status ${reached.status ?? '-'}, ${reached.failure ?? `from ${reached.remote}`}); Node ${process.versions.node} must honour http.Agent proxyEnv (${MINIMUM_NODE_VERSION_FOR_PROXY_ENV} or later)`);
+  }
+  steps.push(`fetch credential of ${longestLifetimeSeconds} s accepted via the proxy`);
+  const loopback = await get(`http://127.0.0.1:${loopbackPort}/healthz`);
+  if (!(loopback.status === 403 && loopback.body.includes(PROXY_REFUSAL_BODY) && loopback.viaProxy)) {
+    throw new Error(`egress proxy self-test (renderer fetch): http://127.0.0.1:${loopbackPort}/healthz was not refused by the proxy (status ${loopback.status ?? '-'}, ${loopback.failure ?? `from ${loopback.remote}`}): the renderer's own fetches bypass the proxy`);
+  }
+  steps.push('fetch to loopback refused by the proxy');
+  return { passed: true, steps };
+};
+
+/**
+ * The longest life any credential of this renderer gets: a session context (maximum age + 300 s), a stateless render
+ * context (15 min), the own fetches (1 h).
+ *
+ * @param {{sessionMaxAgeMs?: number|null}} options
+ * @returns {number} seconds
+ */
+export const longestCredentialLifetimeSeconds = ({ sessionMaxAgeMs = null } = {}) => Math.max(
+  FETCH_CREDENTIAL_SECONDS,
+  RENDER_CONTEXT_CREDENTIAL_SECONDS,
+  sessionMaxAgeMs ? Math.ceil(sessionMaxAgeMs / 1000) + SESSION_CREDENTIAL_EXTRA_SECONDS : 0,
+);
+
 // ---- the address of an answer that came through the proxy
 
 /**
@@ -364,5 +523,31 @@ export const createContextEgress = (tenant, lifetimeSeconds) => {
  */
 export const revokeContextEgress = (contextEgress, log) => {
   if (contextEgress === null || activeEgressProxy === null) return;
-  void revokeContextCredential(activeEgressProxy, contextEgress.credential, { log }).catch(() => {});
+  const settings = activeEgressProxy;
+  void revokeContextCredential(settings, contextEgress.credential, { log })
+    .then(outcome => { if (outcome.failed > 0 || outcome.sent === 0) pendingRevocations.add(contextEgress.credential); })
+    .catch(() => pendingRevocations.add(contextEgress.credential));
+};
+
+/** The revocations of this process still to be sent again (PendingRevocations). */
+export const pendingRevocations = new PendingRevocations();
+
+/**
+ * Sends the pending revocations again every REVOCATION_RETRY_INTERVAL_MS while the proxy is active.
+ *
+ * @param {{log?: Function, intervalMs?: number}} options
+ * @returns {() => void} stops it
+ */
+export const startRevocationRetries = ({ log = () => {}, intervalMs = REVOCATION_RETRY_INTERVAL_MS } = {}) => {
+  let running = false;
+  const timer = setInterval(() => {
+    if (running || activeEgressProxy === null || pendingRevocations.count() === 0) return;
+    running = true;
+    void pendingRevocations.retry(activeEgressProxy, { log })
+      .then(round => { if (round.done > 0 || round.expired > 0) log('info', 'egress revocations sent again', { ...round, pending: pendingRevocations.count() }); })
+      .catch(() => {})
+      .finally(() => { running = false; });
+  }, intervalMs);
+  timer.unref?.();
+  return () => clearInterval(timer);
 };

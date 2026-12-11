@@ -72,6 +72,8 @@ spec:
               - 100.64.0.0/10
               - 169.254.0.0/16
               - 127.0.0.0/8
+              # Azure WireServer (platform metadata on port 80; public by its range)
+              - 168.63.129.16/32
       ports:
         - protocol: TCP
           port: 80

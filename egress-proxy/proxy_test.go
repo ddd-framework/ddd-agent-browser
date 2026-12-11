@@ -138,6 +138,9 @@ func TestRefusalsAreIndistinguishable(t *testing.T) {
 	harness.resolverHosts["private.example"] = []netip.Addr{netip.MustParseAddr("10.0.0.7")}
 	harness.resolverHosts["mixed.example"] = []netip.Addr{netip.MustParseAddr("1.2.3.4"), netip.MustParseAddr("127.0.0.1")}
 	harness.resolverHosts["refusing.example"] = []netip.Addr{netip.MustParseAddr("1.2.3.6")}
+	harness.resolverHosts["wire.example"] = []netip.Addr{netip.MustParseAddr("168.63.129.16")}
+	// a Service name the cluster resolver would answer: refused by its name, never resolved
+	harness.resolverHosts["kubernetes.default.svc"] = []netip.Addr{netip.MustParseAddr("1.2.3.4")}
 	credential := harness.credentialHeader("acme-prod", testContextID)
 	requests := map[string]string{
 		"connect nxdomain":     "CONNECT missing.example:443 HTTP/1.1\r\nHost: missing.example:443\r\nProxy-Authorization: " + credential + "\r\n\r\n",
@@ -158,6 +161,11 @@ func TestRefusalsAreIndistinguishable(t *testing.T) {
 		"origin form":          "GET / HTTP/1.1\r\nHost: public.example\r\nProxy-Authorization: " + credential + "\r\n\r\n",
 		"http upgrade":         "GET http://refusing.example/ HTTP/1.1\r\nHost: refusing.example\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nProxy-Authorization: " + credential + "\r\n\r\n",
 		"http self-test nonce": "GET http://selftest.egress-proxy.invalid/x HTTP/1.1\r\nHost: selftest.egress-proxy.invalid\r\nProxy-Authorization: " + credential + "\r\n\r\n",
+		"http wireserver":      "GET http://168.63.129.16/machine?comp=goalstate HTTP/1.1\r\nHost: 168.63.129.16\r\nProxy-Authorization: " + credential + "\r\n\r\n",
+		"http wireserver dns":  "GET http://wire.example/ HTTP/1.1\r\nHost: wire.example\r\nProxy-Authorization: " + credential + "\r\n\r\n",
+		"connect wireserver":   "CONNECT wire.example:443 HTTP/1.1\r\nHost: wire.example:443\r\nProxy-Authorization: " + credential + "\r\n\r\n",
+		"http teredo":          "GET http://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/ HTTP/1.1\r\nHost: [2001:0:4136:e378:8000:63bf:3fff:fdd2]\r\nProxy-Authorization: " + credential + "\r\n\r\n",
+		"http service name":    "GET http://kubernetes.default.svc/ HTTP/1.1\r\nHost: kubernetes.default.svc\r\nProxy-Authorization: " + credential + "\r\n\r\n",
 	}
 	var reference string
 	for name, request := range requests {
@@ -289,6 +297,36 @@ func TestSecondCredentialOnOneConnectionClosesIt(t *testing.T) {
 	_ = connection.SetReadDeadline(time.Now().Add(2 * time.Second))
 	if _, err := send(otherContextID); err == nil {
 		t.Fatal("a second credential on the connection was answered")
+	}
+	// the closed connection left the revocation registry (a hijacked connection reports no StateClosed)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		harness.proxy.connections.mu.Lock()
+		remaining := len(harness.proxy.connections.byContext)
+		harness.proxy.connections.mu.Unlock()
+		if remaining == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d contexts still hold the closed connection in the registry", remaining)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestPlainHTTPToAnIPv6LiteralDialsPort80(t *testing.T) {
+	harness := startProxyHarness(t, harnessOptions{})
+	upstream, _, _ := startCountingUpstream(t, "v6")
+	harness.dialTargets["[2606:4700:4700::1111]:80"] = upstream.Listener.Addr().String()
+	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(harness.credentialURL("acme-prod", testContextID))}}
+	response, err := client.Get("http://[2606:4700:4700::1111]/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, _ := io.ReadAll(response.Body)
+	if response.StatusCode != 200 || string(body) != "v6" {
+		t.Fatalf("status %d body %q (the last group read as the port?)", response.StatusCode, body)
 	}
 }
 

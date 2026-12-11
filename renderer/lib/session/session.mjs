@@ -34,7 +34,7 @@ import { buildCropPicture, buildPictureSheet, captureMarkedPagePicture, captureM
 import { buildLogoContactSheet, describeLogoCandidate, exportLogoCandidate, findLogoCandidates } from '../analysis/logo.mjs';
 import { formatCause, guardedFetch } from '../fetch.mjs';
 import { SETTINGS, capRequested } from '../settings.mjs';
-import { createContextEgress, revokeContextEgress, runAsEgressTenant } from '../egress-proxy.mjs';
+import { createContextEgress, revokeContextEgress, runAsEgressTenant, SESSION_CREDENTIAL_EXTRA_SECONDS } from '../egress-proxy.mjs';
 
 /** The session limits; the environment sets them (lib/settings.mjs, RENDER_SESSION_*). */
 export const SESSION_LIMITS = {
@@ -186,7 +186,7 @@ export class BrowserSession {
     };
     if (device === 'mobile') Object.assign(contextOptions, { isMobile: true, hasTouch: true });
     // with the egress proxy: the context's own proxy credential (revoked when the session closes)
-    this.egress = createContextEgress(this.callerClass, this.limits.maxAgeMs / 1000 + 300);
+    this.egress = createContextEgress(this.callerClass, this.limits.maxAgeMs / 1000 + SESSION_CREDENTIAL_EXTRA_SECONDS);
     if (this.egress) contextOptions.proxy = this.egress.proxy;
     this.context = await this.browser.newContext(contextOptions);
     await this.context.route('**/*', route => this.routeLayer(route));

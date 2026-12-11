@@ -1,5 +1,6 @@
 # Every replica's control port by name: a revocation must reach each replica, so the renderer resolves this headless
-# Service and posts to every address it answers.
+# Service and posts to every address it answers. Not-ready replicas are published too: one that is not ready still
+# holds open tunnels and must learn a revocation.
 apiVersion: v1
 kind: Service
 metadata:
@@ -8,7 +9,7 @@ metadata:
     app.kubernetes.io/name: browser-egress-proxy
 spec:
   clusterIP: None
-  publishNotReadyAddresses: false
+  publishNotReadyAddresses: true
   selector:
     app.kubernetes.io/name: browser-egress-proxy
   ports:
