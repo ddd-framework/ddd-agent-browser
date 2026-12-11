@@ -151,9 +151,18 @@ export const runsUnderOwnSeccompFilter = (renderer, browserProcess) => {
   return renderer.seccompFilters > browserProcess.seccompFilters;
 };
 
+/**
+ * Why a renderer does not count. Where the kernel names no `Seccomp_filters` (gVisor never does, Linux before 5.9) and
+ * the browser process already runs under a filter (a seccomp profile loaded inside the sandbox: runsc's
+ * `--oci-seccomp`, on by default in current gVisor releases), Chrome's filter cannot be told apart from the runtime's:
+ * the reason names that and the host step, so a pod that ends its start says what to change.
+ */
 const describeSeccomp = (entry, browserProcess) => {
   if (entry.seccomp !== SECCOMP_FILTER) return `Seccomp: ${entry.seccomp ?? 'unreadable'}`;
-  return `Seccomp: 2 but no filter of its own (Seccomp_filters ${entry.seccompFilters ?? 'unnamed'}, the browser process: Seccomp ${browserProcess?.seccomp ?? 'unreadable'}, Seccomp_filters ${browserProcess?.seccompFilters ?? 'unnamed'}; the container runtime's filter)`;
+  const described = `Seccomp: 2 but no filter of its own (Seccomp_filters ${entry.seccompFilters ?? 'unnamed'}, the browser process: Seccomp ${browserProcess?.seccomp ?? 'unreadable'}, Seccomp_filters ${browserProcess?.seccompFilters ?? 'unnamed'}; the container runtime's filter)`;
+  const uncountable = browserProcess?.seccomp === SECCOMP_FILTER && (entry.seccompFilters === null || browserProcess.seccompFilters === null);
+  if (!uncountable) return described;
+  return `${described}: this kernel names no Seccomp_filters (gVisor never does), so Chrome's filter cannot be told apart from the one the runtime loaded into the container; under gVisor load no seccomp profile inside the sandbox (runsc --oci-seccomp=false, or the pod's seccompProfile Unconfined under the gVisor RuntimeClass)`;
 };
 
 /**

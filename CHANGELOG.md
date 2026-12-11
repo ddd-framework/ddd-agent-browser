@@ -8,6 +8,17 @@ its own switches but launched without `chromiumSandbox: true`, so Playwright add
 process, the zygote and the utility children ran with `--no-sandbox` and `Seccomp: 0`, while the log, `/healthz`
 `chromeSandbox` and `renderer_chrome_sandbox` said on (they reported the setting). The wire stays compatible.
 
+**Host step before the upgrade, for every host that sets `RENDER_CHROME_SANDBOX=1` (or the older
+`RENDER_CHROME_NO_SANDBOX=0`):** with 1.0.3 the setting changed nothing; with 1.0.4 it is enforced, and a pod whose
+Chrome cannot run sandboxed now ends its start (exit 1) and crash-loops. Hosts on the default `0` change nothing.
+Before rolling 1.0.4 out with `1`, run it on a dev deployment and check `/healthz` `chromeSandboxState` is `on`; if not,
+set `RENDER_CHROME_SANDBOX=0` until the runtime allows the sandbox. Under gVisor no seccomp profile may be loaded inside
+the sandbox: current runsc releases load the pod's profile there (`--oci-seccomp`, on by default), Kubernetes'
+RuntimeDefault refuses the user namespaces Chrome's sandbox needs, and gVisor names no `Seccomp_filters`, so Chrome's
+own filter cannot be told apart from the profile's (state `mismatch`, the reason names this). Run runsc with
+`--oci-seccomp=false` or give the gVisor pod `seccompProfile: Unconfined` (gVisor's own host-side filter stays;
+renderer/README.md › "Security fences", `deploy/k8s/sessions/deployment.yaml`).
+
 - **Launch:** the one Chrome launch (`launchChrome()`, shared by the stateless and the session roles) passes
   `chromiumSandbox` from the setting (`chromeLaunchOptions()`), no `ignoreDefaultArgs`; the local test harness too.
 - **The state is read from the processes** after every launch (`lib/chrome-sandbox-state.mjs`): the browser process and

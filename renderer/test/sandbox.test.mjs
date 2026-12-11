@@ -182,6 +182,11 @@ test('sandbox state under a container seccomp profile: Seccomp 2 alone is the ru
     { name: 'no --no-sandbox, renderer only under the runtime\'s filter', tree: containerFilteredTree({ noSandbox: false, rendererFilters: 1 }), state: 'mismatch', reason: /no filter of its own/ },
     { name: 'no --no-sandbox, Chrome\'s filter on top of the runtime\'s', tree: containerFilteredTree({ noSandbox: false, rendererFilters: 2 }), state: 'on', reason: null },
     { name: 'a kernel without Seccomp_filters under a runtime filter: cannot be told apart, never on', tree: containerFilteredTree({ noSandbox: false, rendererFilters: 2, withFilterCounts: false }), state: 'mismatch', reason: /Seccomp_filters unnamed/ },
+    // gVisor names no Seccomp_filters, and current runsc loads the pod's seccomp profile inside the sandbox
+    // (--oci-seccomp on): the reason names the host step instead of leaving a crash loop unexplained
+    { name: 'gVisor with the pod\'s seccomp profile loaded inside: the reason names the host step', tree: containerFilteredTree({ noSandbox: false, rendererFilters: 2, withFilterCounts: false }), state: 'mismatch', reason: /cannot be told apart.*runsc --oci-seccomp=false.*seccompProfile Unconfined/ },
+    // gVisor without a profile inside (the browser process outside any filter): Chrome's filter is the only one
+    { name: 'gVisor without a profile inside: the renderer\'s Seccomp 2 is Chrome\'s own', tree: chromeTree({ noSandbox: false, rendererSeccomp: 2 }).map(entry => ({ ...entry, filters: null })), state: 'on', reason: null },
   ];
   for (const { name, tree, state, reason } of cases) {
     const procRoot = writeFakeProc(tree);

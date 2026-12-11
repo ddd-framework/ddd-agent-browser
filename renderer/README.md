@@ -58,7 +58,11 @@ sessions or the pod.
 - **Chrome sandbox** (`RENDER_CHROME_SANDBOX`, `0` by default): without the sandbox one renderer exploit reaches every
   session in the pod and the tokens in the renderer's environment (caller, peer and metrics tokens). Most clusters cannot run it (runc with the RuntimeDefault seccomp profile, AppArmor restricting
   unprivileged user namespaces). The way to switch it on: a gVisor RuntimeClass for the pod plus
-  `RENDER_CHROME_SANDBOX=1`, tried on a dev deployment first. With `1` Chrome is launched with `chromiumSandbox: true`
+  `RENDER_CHROME_SANDBOX=1`, tried on a dev deployment first. Under gVisor no seccomp profile may be loaded inside the
+  sandbox: current runsc releases load the pod's profile there (`--oci-seccomp`, on by default), RuntimeDefault refuses
+  the user namespaces Chrome's sandbox needs, and gVisor names no `Seccomp_filters`, so Chrome's own filter could not be
+  told apart from the profile's either (state `mismatch`, exit 1). Run runsc with `--oci-seccomp=false` or give the pod
+  `seccompProfile: Unconfined` under the gVisor RuntimeClass (gVisor's own host-side filter stays). With `1` Chrome is launched with `chromiumSandbox: true`
   and without `--no-sandbox` in its own switches (Playwright adds `--no-sandbox` to its default switches by itself
   unless `chromiumSandbox` is `true`; no `ignoreDefaultArgs` is passed); when it cannot start sandboxed the start fails
   with the cause (exit 1), never a silent `--no-sandbox`. Up to 1.0.3 the option was missing: with `1` every Chrome
@@ -87,8 +91,9 @@ sessions or the pod.
   any Chrome process, a renderer without its own filter in two reads in a row (a renderer just forked takes a moment
   until its filter is on) or a `/proc` no longer readable turns the state to `mismatch` (health and metric at once),
   logs `chrome runs a process without its sandbox` with the reasons and, with `RENDER_CHROME_SANDBOX=1`, ends the
-  process (exit 1; the orchestrator restarts it, open sessions answer `SESSION_GONE`). Not judged: the zygotes (they
-  run no page) and the GPU process, which Chrome starts from the unsandboxed zygote and which ran with `Seccomp: 0` in
+  process (exit 1; the orchestrator restarts it, open sessions answer `SESSION_GONE`). Utility processes are judged by
+  `--no-sandbox` only: their seccomp policy depends on the sandbox type Chrome gives each service
+  (`--service-sandbox-type`, `none` for some), and they run no page content. Not judged at all: the zygotes (they run no page) and the GPU process, which Chrome starts from the unsandboxed zygote and which ran with `Seccomp: 0` in
   the measurements (software rendering under Xvfb; Chrome goes on when the GPU sandbox cannot start).
   With `RENDER_CHROME_SANDBOX=1` any state other than `on` ends the start like a launch failure (exit 1, `Chrome
   started without its sandbox although RENDER_CHROME_SANDBOX=1 (state read from its processes: …)`, Chrome closed

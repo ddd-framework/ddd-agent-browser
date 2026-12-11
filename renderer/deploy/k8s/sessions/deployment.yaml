@@ -36,7 +36,11 @@ spec:
       # RENDER_DRAIN_TIMEOUT_SECONDS (600) + 30 s for closing the sessions and Chrome + 5 s preStop (the grace period
       # starts with the preStop hook)
       terminationGracePeriodSeconds: 635
-      # under gVisor (and only there) Chrome's sandbox can run: set the RuntimeClass and RENDER_CHROME_SANDBOX=1
+      # under gVisor (and only there) Chrome's sandbox can run: set the RuntimeClass and RENDER_CHROME_SANDBOX=1, and
+      # load no seccomp profile inside the sandbox: current runsc loads the pod's profile there (--oci-seccomp, on by
+      # default), RuntimeDefault refuses Chrome's user namespaces and gVisor names no Seccomp_filters, so the renderer
+      # ends its start (state mismatch). Either runsc --oci-seccomp=false, or seccompProfile Unconfined below for the
+      # gVisor pod (gVisor's own host-side filter stays)
       # runtimeClassName: gvisor
       securityContext:
         runAsNonRoot: true
