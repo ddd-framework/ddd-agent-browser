@@ -7,6 +7,7 @@
     "consistencyExceptions": [
         {"pattern": "DelayStamp", "reason": "a Symfony Messenger stamp (symfony/messenger), not a class of the DDD packages"},
         {"pattern": "AdminUiProvider", "reason": "the provider component of the peer package @mgamadeus/ddd-admin-ui, which the screens need above them"},
+        {"pattern": "SharedWorker", "reason": "the browser's Web API that the renderer switches off in Chrome (--disable-shared-workers), not a class of this package"},
         {"pattern": "AgentEvalHarnessPackagesProvider", "reason": "the evaluation harness port of ddd-agents, newer than this package's ddd-agents floor: the module registers its provider only beside it (AgentBrowserModule::EVAL_HARNESS_PACKAGES_PROVIDER_CLASS)"}
     ]
 }
