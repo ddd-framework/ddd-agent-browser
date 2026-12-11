@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.1
 
 - **fix(renderer): a renderer that exits while its OOM score is set is no error.** Under runc a non-root renderer got
   `EACCES` on the `oom_score_adj` of a renderer that was exiting (its `/proc` files show as owned by root), typically
