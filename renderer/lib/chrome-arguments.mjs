@@ -46,6 +46,10 @@ export const chromeArguments = ({ sandbox }) => {
     '--webrtc-ip-handling-policy=disable_non_proxied_udp',
     '--disable-quic',
     '--disable-site-isolation-trials',
+    // no SharedWorker: a shared worker is its own target, so neither the tab's CDP Fetch layer nor the context route
+    // sees its requests — a fetch() from one reached loopback on any port (measured, Chrome 158). Pages see
+    // `typeof SharedWorker === 'undefined'`, as on older mobile Chrome; a site that needs one falls back or fails.
+    '--disable-shared-workers',
     // one --disable-features only (a second one replaces the first). BackForwardCache: without site isolation every
     // navigation of a tab stays in one renderer process, and the cache kept the pages left behind alive in it — the
     // page process grew by about 110 MB per navigation (398 → 751 MB after 5, ~1.2 GB after 20; measured 2026-11-29,

@@ -25,7 +25,11 @@ sessions or the pod.
   the NetworkPolicy lets out) and every loopback, link-local and private address in any spelling (`127.1`,
   `2130706433`, `[::ffff:127.0.0.1]`, `[::127.0.0.1]`, `localhost`), on the tab's CDP layer (every request and redirect
   hop, before it is sent) and in the context route layer. A NetworkPolicy never applies to loopback inside the pod;
-  with the port rule a host rebound to loopback or to a peer pod reaches no renderer port (8080, 8081).
+  with the port rule a host rebound to loopback or to a peer pod reaches no renderer port (8080, 8081). The IPv6
+  prefixes that embed an IPv4 address of any range are refused too (NAT64 `64:ff9b::/96` and `64:ff9b:1::/48`, 6to4
+  `2002::/16`). A cluster whose pod or service range lies outside RFC 1918 (some managed clusters use public-looking
+  ranges for services) names it in `RENDER_BLOCKED_ADDRESSES` and in the NetworkPolicy's `except` list: the guard and
+  the policy only know the private ranges.
 - **DNS rebinding.** Chrome resolves a host again after the guard did. The verdict on a host holds 30 s
   (`VERDICT_TTL_MS`), then the host is resolved again; and the address each answer came from (`remoteIPAddress`,
   `remotePort` of the response) is checked again (`AddressGuard#checkConnectedEndpoint()`): a non-public one blocks the
@@ -36,6 +40,13 @@ sessions or the pod.
   socket of a page without calling its handler (Patchright 1.64.3, Chrome 158: checked), so it is not used. The
   NetworkPolicy (80 / 443, public ranges) fences them; on loopback nothing in the pod accepts a WebSocket upgrade (both
   ports cut every upgrade).
+- **Workers and preloading.** A dedicated worker's requests pass both layers; service workers are blocked
+  (`serviceWorkers: 'block'` on every context). Two request sources pass no layer at all, so they are switched off:
+  shared workers (`--disable-shared-workers`: a shared worker is its own target; pages see no `SharedWorker`) and
+  speculation-rules preloading (prefetch and prerender run in the browser process; the image installs the managed
+  Chrome policy `lib/chrome-policy.json`, `NetworkPredictionOptions: 2`, at `/etc/opt/chrome/policies/managed/`). A
+  renderer started outside the image (a local run) has no such policy. WebRTC sends no UDP outside a proxy
+  (`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`).
 - **Stateless screenshots** take only `http` and `https` addresses (anything else: 400 at intake). A render has the
   tab's CDP layer, a context route layer (a request of any other page is refused, the first URL of every request
   checked again) and a popup guard (any other page of the context is closed at once).
@@ -45,19 +56,22 @@ sessions or the pod.
   checks every first URL (ports, loopback), refuses other pages' requests, and fails a render whose page or redirect
   went to a private address.
 - **Chrome sandbox** (`RENDER_CHROME_SANDBOX`, `0` by default): without the sandbox one renderer exploit reaches every
-  session in the pod. Most clusters cannot run it (runc with the RuntimeDefault seccomp profile, AppArmor restricting
+  session in the pod and the tokens in the renderer's environment (caller, peer and metrics tokens). Most clusters cannot run it (runc with the RuntimeDefault seccomp profile, AppArmor restricting
   unprivileged user namespaces). The way to switch it on: a gVisor RuntimeClass for the pod plus
   `RENDER_CHROME_SANDBOX=1`, tried on a dev deployment first. With `1` Chrome starts without `--no-sandbox`; when it
   cannot start sandboxed the start fails with the cause (exit 1), never a silent `--no-sandbox`. Site isolation stays
   off with either value: the guard's CDP layer sees a cross-site frame only in the page's own process (with isolation a
   cross-site frame's early redirect hop left before a per-frame interceptor could attach); the sessions and renders are
-  separate browser contexts, which never share a renderer process. The state is logged at the start (`chrome ready`
+  separate browser contexts, which never share a renderer process. What stays: inside one session or render the
+  frames of all sites share one process, so a compromised or Spectre-type page reads the other frames of that same
+  session (only what that session itself holds). The state is logged at the start (`chrome ready`
   `sandbox`, plus a warning while it is off), named in `/healthz` (`chromeSandbox`, authenticated callers) and in
   `/metrics` (`renderer_chrome_sandbox`). Camoufox keeps Firefox's own content sandbox; the setting does not change it.
 - **Click downloads** are bound to their own download: the file Chrome writes under the download's GUID and that GUID's
   progress events, never a guess by time or address ("Click downloads").
 - **`/metrics`** needs `Authorization: Bearer <RENDER_METRICS_TOKEN>`; without the token set only a request from
-  inside the pod (loopback) reads it. **`/healthz`** names no caller class to a caller without a valid
+  inside the pod (loopback: a remote address in `127.0.0.0/8` or `::1`) reads it. Behind a service-mesh sidecar that
+  delivers inbound traffic over loopback every caller looks local: set the token there. **`/healthz`** names no caller class to a caller without a valid
   `X-Render-Token` (`sessions`, `caps` and `chromeSandbox` only with one).
 - **Resources:** the example Deployment sets CPU and memory limits and a `sizeLimit` on `/tmp` (`deploy/k8s/sessions/`),
   so one pod cannot take a node's memory or disk.

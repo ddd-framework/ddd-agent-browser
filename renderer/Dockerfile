@@ -33,6 +33,12 @@ RUN apt-get update \
     && apt-get purge -y gnupg && apt-get autoremove -y \
     && rm -rf /var/lib/apt/lists/*
 
+# Chrome's managed policy (lib/chrome-policy.json): NetworkPredictionOptions 2 switches off preloading. Speculation rules
+# (`<script type="speculationrules">`, the Speculation-Rules header) prefetch and prerender from the browser process:
+# neither the tab's CDP Fetch layer nor the context route sees those requests, so a page reached loopback on any port
+# through them (measured, Chrome 158). The policy covers every context of the browser.
+COPY lib/chrome-policy.json /etc/opt/chrome/policies/managed/ddd-browser-renderer.json
+
 WORKDIR /app
 # --ignore-scripts: no package needs its install script here (browsers are not downloaded by npm; the native
 # better-sqlite3 of camoufox-js is optional and would need a compiler)

@@ -4,6 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createIncarnation, createSessionKey, incarnationOf, parseSessionKey, SESSION_KEY_PATTERN } from '../lib/peer/session-key.mjs';
@@ -761,6 +762,33 @@ test('server, /metrics with RENDER_METRICS_TOKEN: only its Bearer, also from loo
     const listening = server.logs.map(line => { try { return JSON.parse(line); } catch { return null; } }).find(entry => entry?.message === 'listening');
     assert.equal(listening.chromeSandbox, false);
     assert.equal(listening.metricsToken, 'on');
+  } finally {
+    await stopServer(server);
+  }
+});
+
+/**
+ * Sends a WebSocket upgrade request and reads what comes back before the connection ends.
+ *
+ * @param {number} port
+ * @returns {Promise<string>} the bytes the server sent ('' when it cut the connection without an answer)
+ */
+const upgradeAnswer = port => new Promise((resolve, reject) => {
+  const socket = net.connect(port, '127.0.0.1');
+  let received = '';
+  socket.setTimeout(5000, () => { socket.destroy(); reject(new Error('the upgrade was neither answered nor cut')); });
+  socket.on('connect', () => socket.write('GET /metrics HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n'));
+  socket.on('data', chunk => { received += chunk; });
+  socket.on('error', () => {});
+  socket.on('close', () => resolve(received));
+});
+
+test('server, both ports cut a WebSocket upgrade (a page in the pod\'s Chrome reaches loopback over a WebSocket unguarded)', async () => {
+  const server = await startServer();
+  try {
+    assert.equal(await upgradeAnswer(server.port), '', 'the public port answers no upgrade');
+    assert.equal(await upgradeAnswer(server.peerPort), '', 'the peer port answers no upgrade, not even /metrics from loopback');
+    assert.equal((await fetch(`${server.peerUrl}/metrics`)).status, 200, 'a plain request from loopback still reads the metrics without a token');
   } finally {
     await stopServer(server);
   }

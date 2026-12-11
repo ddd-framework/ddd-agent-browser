@@ -9,6 +9,7 @@ import { launchChrome } from '../lib/chrome.mjs';
 import { createMetricsAccess, healthViewFor, isLoopbackAddress } from '../lib/endpoint-access.mjs';
 import { camoufoxEnabledFromEnv, PageRenderer } from '../lib/renderer.mjs';
 import { validateScreenshotJob } from '../lib/job.mjs';
+import fs from 'node:fs';
 
 const publicLookup = async () => [{ address: '93.184.215.14', family: 4 }];
 
@@ -37,6 +38,9 @@ test('guard: loopback and link-local in every spelling are refused at request ti
     assert.equal(await guard.classifyUrl(url), 'BLOCKED', url);
   }
   for (const address of ['::7f00:1', '::a00:1', '::']) assert.equal(isPublicAddress(address), false, address);
+  // NAT64 (well-known and local-use, RFC 8215) and 6to4 embed an IPv4 address of any range
+  for (const address of ['64:ff9b::7f00:1', '64:ff9b:1::a00:1', '2002:7f00:1::', '2002:a00:1::1']) assert.equal(isPublicAddress(address), false, address);
+  assert.equal(isPublicAddress('2606:4700::6810:84e5'), true, 'a public IPv6 address stays public');
   // a name that resolves to loopback or link-local
   const rebound = new AddressGuard(async host => [{ address: host === 'loop.example.org' ? '127.0.0.1' : '169.254.10.1', family: 4 }]);
   assert.equal(await rebound.classifyUrl('https://loop.example.org/'), 'BLOCKED');
@@ -86,6 +90,8 @@ test('chrome sandbox: off by default (--no-sandbox), on drops it; site isolation
   // the guard's CDP layer sees every frame only in one process per page (see chrome-arguments.mjs)
   for (const args of [off, on]) {
     assert.ok(args.includes('--disable-site-isolation-trials'));
+    // a shared worker's requests pass neither the tab's CDP layer nor the context route
+    assert.ok(args.includes('--disable-shared-workers'));
     assert.deepEqual(args.filter(arg => arg.startsWith('--disable-features=')), ['--disable-features=IsolateOrigins,site-per-process,BackForwardCache']);
   }
   assert.deepEqual(on, off.filter(arg => arg !== '--no-sandbox'), 'the sandbox is the only difference');
@@ -159,4 +165,14 @@ test('stateless intake: only http(s) addresses', () => {
   }
   assert.equal(validateScreenshotJob({ url: 'https://example.org' }).url, 'https://example.org/');
   assert.equal(validateScreenshotJob({ url: 'HTTP://Example.org/a' }).url, 'http://example.org/a');
+});
+
+test('chrome policy: preloading off (speculation-rules prefetch and prerender pass no guard layer); the image installs it as a managed policy', () => {
+  const policy = JSON.parse(fs.readFileSync(new URL('../lib/chrome-policy.json', import.meta.url), 'utf8'));
+  assert.equal(policy.NetworkPredictionOptions, 2);
+  // the Dockerfile is not part of the image (the image build runs these tests in /app): checked in the source tree only
+  const dockerfileUrl = new URL('../Dockerfile', import.meta.url);
+  if (fs.existsSync(dockerfileUrl)) {
+    assert.match(fs.readFileSync(dockerfileUrl, 'utf8'), /^COPY lib\/chrome-policy\.json \/etc\/opt\/chrome\/policies\/managed\/[\w.-]+\.json$/m);
+  }
 });

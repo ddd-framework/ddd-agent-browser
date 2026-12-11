@@ -24,7 +24,10 @@ for (const [network, prefix] of [
 }
 for (const [network, prefix] of [
   // ::/96 holds ::, ::1 and the deprecated IPv4-compatible addresses (::127.0.0.1)
+  // 64:ff9b:1::/48 is the local-use NAT64 prefix (RFC 8215: may translate to private IPv4), 2002::/16 6to4 (deprecated;
+  // embeds an IPv4 address of any range)
   ['::', 96], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8], ['2001:db8::', 32], ['100::', 64], ['64:ff9b::', 96],
+  ['64:ff9b:1::', 48], ['2002::', 16],
 ]) {
   blockedRanges.addSubnet(network, prefix, 'ipv6');
 }

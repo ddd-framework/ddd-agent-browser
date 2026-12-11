@@ -35,6 +35,12 @@ way round (renderer/README.md › "Security fences").
   separate browser contexts either way). The state is logged at the start (a warning while off), in `/healthz`
   `chromeSandbox` (authenticated) and in `renderer_chrome_sandbox`. The older `RENDER_CHROME_NO_SANDBOX=0` still means
   on. Camoufox keeps Firefox's own content sandbox.
+- **Shared workers and speculation-rules preloading off:** both send requests no guard layer sees (a shared worker is
+  its own target; prefetch and prerender run in the browser process) — measured: a page reached loopback on any port
+  through either. Chrome starts with `--disable-shared-workers` (pages see no `SharedWorker`), and the image installs
+  the managed Chrome policy `renderer/lib/chrome-policy.json` (`NetworkPredictionOptions: 2`) at
+  `/etc/opt/chrome/policies/managed/`. The guard also refuses the IPv6 prefixes that embed any IPv4 address
+  (`64:ff9b:1::/48`, `2002::/16`, besides `64:ff9b::/96`).
 - **Resources:** the example session Deployment sets requests 1 CPU / 4 GiB, limits 2 CPU / 6 GiB and a `/tmp`
   `sizeLimit` of 2 GiB; the README names about 3 CPU / 4.6 GiB for a stateless pod.
 
@@ -46,12 +52,19 @@ Deploy steps:
 2. Set `resources` and the `/tmp` `sizeLimit` (the example values, measured against the own load); `/dev/shm` counts
    against the memory limit.
 3. Camoufox: nothing to do to keep it off. A host that wants the bot-challenge fallback sets `RENDER_CAMOUFOX=1` on the
-   stateless deployment and accepts that its redirect hops are judged only after they were sent.
+   stateless deployment and accepts that its redirect hops are judged only after they were sent. A value other than
+   `1` / `0` (before: anything but `0` meant on, e.g. `true`) now stops the start: remove it or set `1`.
 4. Chrome sandbox: nothing to do to keep today's behaviour. To switch it on, run the pods under gVisor
    (`runtimeClassName`) with `RENDER_CHROME_SANDBOX=1`, on a dev deployment first; a pod that cannot start sandboxed
    crash-loops with the cause in its log.
 5. Pages on other ports than 80 / 443 now answer `BLOCKED` (the NetworkPolicy refused them already in the example
    deployment).
+6. A host that builds its own renderer image copies `renderer/lib/chrome-policy.json` to
+   `/etc/opt/chrome/policies/managed/` as the Dockerfile does; without it speculation rules reach loopback. A cluster
+   whose pod or service range lies outside RFC 1918 adds it to `RENDER_BLOCKED_ADDRESSES` and the NetworkPolicy's
+   `except` list.
+7. The example Deployment reads the Secret key `metrics` without `optional`: a host that applies it without adding the
+   key gets pods that do not start (`CreateContainerConfigError`).
 
 ## 1.0.2
 
