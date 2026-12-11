@@ -284,6 +284,37 @@ test('renderer OOM policy: EACCES with the status missing is a renderer that is 
   }
 });
 
+test('renderer OOM policy: EACCES on a live renderer, or with its status unreadable, is an error; its pid reused by a foreign process is gone', () => {
+  const procRoot = fakeRendererProc();
+  try {
+    const live = applyRendererOomScores({ rootPids: [100], procRoot, writeOomScoreAdj: refusingWrite('EACCES', new Set([105])) });
+    assert.deepEqual({ gone: live.gone, failed: live.failed, failedPids: live.failedPids }, { gone: 0, failed: 1, failedPids: [105] });
+    const unreadableStatus = (file, value) => {
+      if (file.includes(`${path.sep}105${path.sep}`)) {
+        fs.rmSync(path.join(procRoot, '105', 'status'));
+        fs.mkdirSync(path.join(procRoot, '105', 'status'));
+        throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+      }
+      fs.writeFileSync(file, value);
+    };
+    assert.deepEqual(applyRendererOomScores({ rootPids: [100], procRoot, writeOomScoreAdj: unreadableStatus }).failedPids, [105], 'a status that cannot be read is no proof of an exit');
+    fs.rmSync(path.join(procRoot, '105', 'status'), { recursive: true });
+    fs.writeFileSync(path.join(procRoot, '105', 'status'), 'State:\tS (sleeping)\nPPid:\t103\nSeccomp:\t0\n');
+    const reused = (file, value) => {
+      if (file.includes(`${path.sep}105${path.sep}`)) {
+        fs.writeFileSync(path.join(procRoot, '105', 'status'), 'State:\tS (sleeping)\nPPid:\t1\nSeccomp:\t0\n');
+        fs.writeFileSync(path.join(procRoot, '105', 'cmdline'), '/usr/bin/sleep\0infinity\0');
+        throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+      }
+      fs.writeFileSync(file, value);
+    };
+    const outcome = applyRendererOomScores({ rootPids: [100], procRoot, writeOomScoreAdj: reused });
+    assert.deepEqual({ gone: outcome.gone, failed: outcome.failed }, { gone: 1, failed: 0 });
+  } finally {
+    fs.rmSync(procRoot, { recursive: true, force: true });
+  }
+});
+
 test('renderer OOM watch: EACCES on a live renderer in one round keeps the state and reports the errors; in two rounds in a row it is failing, logged at warn', () => {
   const procRoot = fakeRendererProc();
   mock.timers.enable({ apis: ['setInterval'] });
