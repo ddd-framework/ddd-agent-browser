@@ -1,85 +1,101 @@
-# Knowledge check 1.0.4
+# Knowledge check 1.1.0
 
-Version: 1.0.4
-Since: v1.0.3
+Version: 1.1.0
+Since: v1.0.4
 
 ## Changelog entries
 
-- **Host step before the upgrade** (hosts with `RENDER_CHROME_SANDBOX=1` or the older `RENDER_CHROME_NO_SANDBOX=0`:
-  ignored by 1.0.3, enforced by 1.0.4, a runtime that cannot sandbox now crash-loops; under gVisor no seccomp profile
-  inside the sandbox). — Taught by: CHANGELOG `## Unreleased` (host step paragraph); `renderer/README.md` › "Security
-  fences" (Chrome sandbox, the gVisor `--oci-seccomp` requirement); `deploy/k8s/sessions/deployment.yaml` comment at
-  `runtimeClassName`; SKILL host checklist and troubleshooting row (`cannot be told apart`)
-- **Launch:** `launchChrome()` passes `chromiumSandbox` from the setting (`chromeLaunchOptions()`), no
-  `ignoreDefaultArgs`; with 1.0.3 Playwright added `--no-sandbox` itself while log, health and metric said on. — Taught
-  by: README › "Security fences" and › Environment (`RENDER_CHROME_SANDBOX`); `lib/chrome-arguments.mjs` and
-  `lib/chrome.mjs` headers; SKILL troubleshooting row "started without its sandbox although RENDER_CHROME_SANDBOX=1"
-- **The state is read from the processes** (`lib/chrome-sandbox-state.mjs`): `on` only without `--no-sandbox` and with
-  every renderer under a seccomp-bpf filter of its own, else `off`, `mismatch`, `unknown`; a required sandbox that is
-  not `on` ends the start (exit 1). — Taught by: README › "Security fences" (how the state is read, `Seccomp: 2` alone
-  proves nothing, no `Seccomp_filters` under gVisor); SKILL host checklist and troubleshooting row
-- **Processes started later** are read again every 30 s while `on`. — Taught by: README › "Security fences"
-  (Processes started later; utility processes judged by `--no-sandbox` only; zygotes and GPU process not judged);
-  SKILL troubleshooting row (`chrome runs a process without its sandbox`)
-- **Reported:** `/healthz` `chromeSandbox`, `chromeSandboxState`, `chromeSandboxRequired` (authenticated callers
-  only); `renderer_chrome_sandbox` 1 only for `on`; log fields. — Taught by: README › Contract table (`GET /healthz`),
-  › "Security fences", › metrics list; `lib/endpoint-access.mjs` (`PRIVATE_HEALTH_FIELDS`)
-- **Memory under gVisor** (about 920 MiB idle against 330 MiB under runc). — Taught by: README › "Image and runtime";
-  `deployment.yaml` resources comment; SKILL host checklist
+- **Host step: tokens as files** (`RENDER_TOKENS_<CLASS>_FILE`, `RENDER_PEER_TOKEN_FILE`, `RENDER_METRICS_TOKEN_FILE`;
+  variable and file both set stop the start; a variable logs a warning, with the proxy it stops the start; the base
+  deployment now mounts the Secret and sets the `_FILE` variables, an overlay that patches in the variables must drop
+  them). — Taught by: CHANGELOG host steps; `renderer/README.md` › Environment table and › "Security fences" (Chrome's
+  environment, tokens); `deploy/k8s/sessions/deployment.yaml` comments; `lib/secret-files.mjs` header; SKILL host
+  checklist and troubleshooting row (`set RENDER_TOKENS_PROD or RENDER_TOKENS_PROD_FILE, not both`)
+- **Host step: renderer caps** (`RENDER_RENDERER_HEAP_BYTES`, `RENDER_RENDERER_WASM_BYTES`). — Taught by: README ›
+  Environment table, › "Security fences" (Renderer caps); `deployment.yaml` comment; `lib/chrome-arguments.mjs`
+  (`rendererCapsFromEnv()`); SKILL host checklist
+- **Host step: X display cookie** (xauth, no `-ac`; own entrypoints need the same). — Taught by: README › "Security
+  fences" (X display); `docker-entrypoint.sh` comments; SKILL host checklist
+- **Host step: egress proxy (opt-in)** with its start aborts (Node ≥ 24.5.0, secrets as `_FILE`, fetch self-test,
+  `EGRESS_PROXY_MAX_CREDENTIAL_SECONDS` ≥ session maximum age + 300 s, cluster addresses outside the blocked ranges,
+  `publishNotReadyAddresses`). — Taught by: CHANGELOG; `egress-proxy/README.md` (credential, environment, self-test
+  host, control port, deploy); README › "Security fences" (Egress proxy) and Environment table;
+  `deploy/k8s/sessions/network-policy-egress-proxy.yaml` header; SKILL host checklist and troubleshooting rows
+  (self-test failed, `cluster addresses outside every blocked range`, `EGRESS_BYPASS`, refused `ws://`)
+- **New blocked ranges** (`168.63.129.16/32`, `fec0::/10`, `2001::/23`, `::ffff:0:0:0/96`, `.svc`, absolute names). —
+  Taught by: `egress-proxy/README.md` (built-in blocked set); README › "Security fences" (address guard); both
+  NetworkPolicies; SKILL troubleshooting row (refused by design)
+- **`RENDER_CHROME_SANDBOX=1` under gVisor: namespaces required.** — Taught by: README › "Security fences" (how the
+  state is read, gVisor counters compared for equality only); `docs/b0-spike-runbook.md`; SKILL host checklist and
+  troubleshooting row (namespace `unreadable` or shared → B0 spike, else `=0`)
+- **Memory under gVisor** (949–953 MiB idle). — Taught by: README › "Image and runtime"; `deployment.yaml` resources
+  comment; runbook › Known measurements; SKILL host checklist
+- **feat(security): sandbox check with namespaces and forbidden switches; violation kills offenders, closes sessions
+  (`sandboxLost`), not ready.** — Taught by: README › "Security fences"; `lib/chrome-sandbox-state.mjs`
+  (`FORBIDDEN_SANDBOX_SWITCHES`, `SANDBOX_NAMESPACES`); SKILL troubleshooting row
+- **fix(renderer): an unreadable process is no exit** (only ENOENT / ESRCH). — Taught by: README › "Security fences";
+  SKILL troubleshooting row (`could not be read (EACCES …): the check is incomplete`)
+- **fix(renderer): one normalised switch list** (`--no-sandbox=1`, `-no-sandbox`, GPU and utility switches). — Taught
+  by: README › "Security fences"; SKILL host checklist (switch list, "read as Chrome reads them")
+- **feat(egress): browser-egress-proxy.** — Taught by: `egress-proxy/README.md`; release workflow header (image)
+- **feat(egress): the renderer through the proxy.** — Taught by: README › "Security fences" (Egress proxy, `/healthz`
+  `egressProxy`); `lib/egress-proxy.mjs` header
+- **fix(egress)** (bypass check `EGRESS_BYPASS`, fetch self-test, agents replaced not destroyed, revocation retries,
+  IPv6 literal port, registry leak, cluster-address start check, key and control token read byte for byte as the proxy
+  reads them). — Taught by: README › "Security fences" and Environment table; `egress-proxy/README.md` (Environment,
+  Control port); SKILL troubleshooting rows
+- **feat(limits):** tab and context reservation, action timeouts closing tab / session, caps, `oom_score_adj` 1000,
+  downloads directory 0700. — Taught by: README › "Security fences" (Tabs and contexts, Action timeouts, OOM order,
+  Downloads directory) and the session action table; SKILL troubleshooting row (`TIMEOUT` with `tabClosed`)
+- **feat(security): Chrome's and Xvfb's environment, secrets from files, xauth.** — Taught by: README › "Security
+  fences" (Chrome's environment, X display); `lib/chrome.mjs` (`CHROME_ENVIRONMENT_VARIABLES`)
+- **Residual risks.** — Taught by: README › "Security fences" (Residual risk); `egress-proxy/README.md` › Control port;
+  SKILL host checklist
+- **test:** container suite, B0 spike, CI jobs. — Taught by: README › "Run and test locally" (`npm run test:container`, B0
+  spike); `docs/b0-spike-runbook.md`; `.github/workflows/ci.yml`
+- **docs:** the 1.0.4 gVisor text states the condition. — Taught by: CHANGELOG 1.0.4 (corrected), README, deployment
+  comment, SKILL host checklist
 
 ## New symbols
 
 None in PHP or the published npm package (`web/`). The renderer is the module's private npm package (`"private":
-true`); its new exports (`chromeLaunchOptions`, `chromeSandboxStateOf`, `watchChromeSandbox`, `inspectChromeSandbox`,
-`readSandboxViolations`, `judgeChromeSandbox`, `runsUnderOwnSeccompFilter`, `readChromeProcessTree`,
-`findChromeBrowserPids`) are named in `renderer/README.md` where the behaviour needs them or documented in their file
-headers.
+true`) and the egress proxy a Go program (`package main`): their new exports and functions (`egressProxySettingsFromEnv`,
+`EgressFetchAgents`, `runEgressSelfTest`, `runEgressFetchSelfTest`, `readSharedSecretFileBytes`, `secretFromEnvOrFile`,
+`findForbiddenSandboxSwitches`, `findSharedRendererNamespaces`, `applyRendererOomScores`, `rendererCapsFromEnv`, …)
+are named in `renderer/README.md` where the behaviour needs them or documented in their file headers.
 
-## Knowledge pass
+## Knowledge pass (a fresh session, not the one that built the change)
 
-- Status: done by a session that built neither part of the change (review of `v1.0.3..HEAD` plus one fix commit).
-- Skills new or updated: no new skill. `ddd-module-agent-browser-specialist`: host checklist (gVisor without a seccomp
-  profile inside, enforced since 1.0.4), troubleshooting row (`cannot be told apart`). `description` unchanged: the
-  security settings (`RENDER_*`) and renderer troubleshooting already route there.
-- References and READMEs updated: README › "Security fences" (gVisor `--oci-seccomp`, utility processes judged by
-  `--no-sandbox` only), `deploy/k8s/sessions/deployment.yaml`, CHANGELOG host step.
-- Stale knowledge removed: the builder's README and deployment comment said "a gVisor RuntimeClass plus `1`" as the
-  whole recipe; with the example's `seccompProfile: RuntimeDefault` and current runsc (`--oci-seccomp` on by default,
-  off up to release-20251020) that recipe crash-loops. Now named in every place that gives the recipe.
-- Standards: no own token, HMAC, secret or settings variant; the sandbox switch stays an env setting of the renderer
-  image (a process setting of the container, not a PHP config value).
-- Fail-open review (`lib/chrome-sandbox-state.mjs`):
-  - `/proc` parse errors: a missing `Seccomp` / `Seccomp_filters` / `PPid` parses to null and never counts as
-    sandboxed; a whole-check error is `unknown`. An unreadable zygote hides its renderers: at launch that is
-    `mismatch` (no renderer), in the 30 s re-read it is no violation (no renderer is no violation). Accepted: same uid,
-    `status` and `cmdline` stay world-readable for non-dumpable processes.
-  - PID reuse: root pids are fixed per launch, a lost browser process ends the server on disconnect. A suspect pid
-    reused by a new renderer within 30 s could give a false violation (fail-closed); needs a pid wrap within 30 s.
-  - Outside the tree: every Chrome process descends from the browser process by `PPid` (also in Chrome's PID
-    namespace: `PPid` is read in the reader's namespace, on Linux and gVisor). A descendant without `--type=` (the
-    crash handler) is left out but its children are still walked.
-  - GPU and utility processes: judged by `--no-sandbox` only. Justified: they run no page content and their seccomp
-    policy depends on the sandbox type Chrome assigns; a seccomp check would end every start.
-  - Two-reads rule: a renderer without its filter that lives under 30 s is never flagged. Accepted: the re-read finds
-    configuration drift, which repeats on every renderer, not single short-lived processes.
-  - Exit race: a process gone between `readdir` and the reads is left out; a zombie has an empty `cmdline` and drops
-    out as a non-Chrome descendant. Neither turns a state `on`.
-- gVisor (from code and gVisor source, not run): gVisor's `/proc/<pid>/status` prints `Seccomp:` and `PPid:` but no
-  `Seccomp_filters`. Without a profile inside the sandbox the browser process shows `Seccomp: 0` and a renderer's
-  `Seccomp: 2` counts (`on`, test added). With the pod's profile loaded inside (current runsc default) the browser
-  shows `Seccomp: 2`, the filters cannot be counted, the state is `mismatch` and a pod with `1` exits; RuntimeDefault
-  also refuses Chrome's user namespaces there. Fix: the reason names this and the host step; README, deployment,
-  SKILL and CHANGELOG name `--oci-seccomp=false` or `seccompProfile: Unconfined`. Sandboxed Chrome under runsc is still
-  unproven (the builder's local runsc run crashed Chrome even with `--no-sandbox`): dev cluster first.
-- Tests: renderer unit tests 168 pass (Node 24, `node:24` container), including two new cases (gVisor without a
-  profile inside → `on`; with one → `mismatch` naming the host step). No PHP changed.
-
-## Trigger questions
+- Status: done by a session that built neither the change nor its review fixes (review of `v1.0.4..HEAD` against the
+  two external reviews and the gVisor field facts, plus one fix commit: the shared key and control token are read as
+  raw bytes like the proxy, the overlay host step for the token files).
+- Skills new or updated, their `description` triggers: no new skill. `ddd-module-agent-browser-specialist`:
+  `description` now names "egress proxy" under Covers (1010 characters; `image,` and `a limit changes` dropped, both
+  already covered by "renderer image mismatch" and "limits"); host checklist (tokens as files, caps, X cookie, egress
+  proxy and its start aborts, residual risks, B0 spike); troubleshooting rows (proxy self-test, cluster addresses,
+  `EGRESS_BYPASS`, refused requests, `TIMEOUT` with `tabClosed`, tokens set twice after the upgrade, unreadable
+  processes, namespaces); metadata version.
+- References and READMEs updated: `renderer/README.md` › "Security fences", Environment table, tests; `README.md`
+  (pointer to the security settings and the runbook); `egress-proxy/README.md` (new); `docs/b0-spike-runbook.md` (new);
+  `deploy/k8s/sessions/deployment.yaml` and both NetworkPolicies; CHANGELOG host steps.
+- Stale knowledge removed: the 1.0.4 claim that `--oci-seccomp` is on by default in current runsc (field facts: off on
+  the dev cluster, state `on` under RuntimeDefault) — corrected in CHANGELOG 1.0.4, README, deployment comment, SKILL.
+  The deployment's `secretKeyRef` token variables are gone; the README and SKILL name the `_FILE` variables. No
+  renamed or removed public symbol; no package links into these sections.
+- Standards (`ddd-standards`): the proxy credential is an HMAC of the renderer and the Go proxy, not a PHP signed
+  link: `JWTPayload` is not available to either (Node and Go, no PHP, no shared JWT library), the key is derived per
+  purpose (`ddd-egress-proxy:context-credential`) like Core's purpose tokens, and one base key serves the one purpose.
+  Accepted as the transport credential of a non-PHP service, not an own variant of the signed-link standard. Secrets
+  come as mounted files (secret manager → Secret), settings as the renderer's and proxy's own process environment
+  (container settings, no PHP config). No foreign input reaches an interpreter: the proxy parses only HTTP.
+- Trigger questions (a fresh session picks the skill):
 
 | Question | Skill picked |
 |---|---|
-| "After updating the browser renderer to 1.0.4 our gVisor session pods crash-loop with `state read from its processes: mismatch` — what do we change?" | `ddd-module-agent-browser-specialist` (troubleshooting row → README › "Security fences") |
-| "We set `RENDER_CHROME_SANDBOX=1` before; is there anything to do before rolling out 1.0.4?" | `ddd-module-agent-browser-specialist` (host checklist → CHANGELOG host step) |
-| "Our renderer reports `chromeSandboxState: mismatch` although `RENDER_CHROME_SANDBOX=1` — why?" | `ddd-module-agent-browser-specialist` (troubleshooting row) |
-| "The renderer pod exited with `chrome runs a process without its sandbox` after running for a while." | `ddd-module-agent-browser-specialist` (troubleshooting row) |
-| "How much memory does a session pod need under gVisor?" | `ddd-module-agent-browser-specialist` (host checklist) |
+| "After updating the browser renderer to 1.1.0 the session pods crash-loop with `set RENDER_TOKENS_PROD or RENDER_TOKENS_PROD_FILE, not both` — what changed?" | `ddd-module-agent-browser-specialist` (troubleshooting row → CHANGELOG host steps) |
+| "How do I put the browser renderer behind the egress proxy, and which start errors can I expect?" | `ddd-module-agent-browser-specialist` (description "egress proxy" → host checklist → `egress-proxy/README.md`) |
+| "The browser-egress-proxy pod exits with `cluster addresses outside every blocked range`." | `ddd-module-agent-browser-specialist` (troubleshooting row) |
+| "We run the renderer with `RENDER_CHROME_SANDBOX=1` under gVisor — is 1.1.0 safe to roll out?" | `ddd-module-agent-browser-specialist` (host checklist → B0 runbook) |
+| "Sandbox state `unknown` with `could not be read (EACCES)`: what does it mean?" | `ddd-module-agent-browser-specialist` (troubleshooting row) |
+| "An agent action answers `TIMEOUT` with `tabClosed`." | `ddd-module-agent-browser-specialist` (troubleshooting row) |
+| "A page in a browser session cannot open a `ws://` socket." | `ddd-module-agent-browser-specialist` (troubleshooting row: refused by design) |
