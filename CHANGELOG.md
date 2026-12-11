@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.4
 
 **fix(security): the Chrome sandbox is really on with `RENDER_CHROME_SANDBOX=1`, and health and metric report the
 processes.** With 1.0.3, `RENDER_CHROME_SANDBOX=1` did not sandbox Chrome: the renderer left `--no-sandbox` out of
