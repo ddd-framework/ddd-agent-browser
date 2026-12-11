@@ -8,6 +8,8 @@ name: Release
 #    version written into renderer/package.json first, so GET /healthz reports contractVersion = X.Y.Z. The image build
 #    runs the renderer's unit tests. The package is private (it redistributes Chrome); its visibility is set once in
 #    the organisation's package settings.
+#  - the egress proxy image ghcr.io/ddd-framework/ddd-agent-browser-egress-proxy:X.Y.Z, built from egress-proxy/ (the build
+#    runs go vet and the proxy's tests); it carries no third-party software and may be public.
 # While renderer/ has no Dockerfile the image job is skipped.
 
 on:
@@ -25,6 +27,7 @@ concurrency:
 
 env:
   IMAGE: ghcr.io/ddd-framework/ddd-agent-browser-renderer
+  EGRESS_PROXY_IMAGE: ghcr.io/ddd-framework/ddd-agent-browser-egress-proxy
 
 jobs:
   verify:
@@ -154,6 +157,28 @@ jobs:
           secrets: |
             github_token=${{ secrets.GITHUB_TOKEN }}
           tags: ${{ env.IMAGE }}:${{ needs.verify.outputs.version }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.verify.outputs.version }}
+
+  egress-proxy-image:
+    needs: [verify, php]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: egress-proxy
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ env.EGRESS_PROXY_IMAGE }}:${{ needs.verify.outputs.version }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.version=${{ needs.verify.outputs.version }}

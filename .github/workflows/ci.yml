@@ -41,6 +41,38 @@ jobs:
       - run: pnpm i18n:check
       - run: pnpm build
 
+  # The renderer's unit tests (no browser; the image build runs them too) on the Node of the image
+  renderer:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: renderer
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+
+  # The egress proxy (egress-proxy/, Go standard library only)
+  egress-proxy:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: egress-proxy
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: egress-proxy/go.mod
+      - name: Format
+        run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
+
   # The knowledge gate: new public symbols are named by the skills / READMEs, every named symbol and link exists
   # (bin/ddd-knowledge-check of mgamadeus/ddd; README "Knowledge check of packages" there). Red means no tag.
   knowledge:
