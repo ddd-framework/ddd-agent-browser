@@ -1,13 +1,13 @@
-// Unit tests of the click download size watch: it fails closed. The file being written is found by the path
-// Playwright keeps or, without that private field, in the downloads directory; over the cap the download is cancelled
-// while it arrives; without either mechanism it is refused before a byte is kept. `npm test`.
+// Unit tests of the click download size watch: it is bound to its own download (the GUID Chrome names its file and its
+// progress by) and fails closed; over the cap the download is cancelled while it arrives; without the path Playwright
+// keeps, or without a downloads directory, it is refused before a byte is kept. `npm test`.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { CaptureStore } from '../lib/session/capture-store.mjs';
-import { DownloadProgressBook, announcedSizeOf, clickDownloadLogFields, clickDownloadWaitMs, describeUnansweredClickNavigation, downloadCapOf, fileNameOfResponse, hasPendingMainFrameNavigation, isAttachmentResponse, isDownloadResponse, isFileResponse, judgeDownloadResponse, looksLikeFileUrl, navigatedFileFetchTimeoutMs, prepareDownloadsDirectory, refuseDownloadBeforeBody, takeDownload, takeNavigatedFile } from '../lib/session/downloads.mjs';
+import { DownloadProgressBook, announcedSizeOf, clickDownloadLogFields, clickDownloadWaitMs, describeUnansweredClickNavigation, downloadCapOf, fileNameOfResponse, guidOfDownload, hasPendingMainFrameNavigation, isAttachmentResponse, isDownloadResponse, isFileResponse, judgeDownloadResponse, looksLikeFileUrl, navigatedFileFetchTimeoutMs, prepareDownloadsDirectory, refuseDownloadBeforeBody, takeDownload, takeNavigatedFile } from '../lib/session/downloads.mjs';
 import { validateSessionRequest } from '../lib/session/requests.mjs';
 import { refererFor, refererHeader } from '../lib/referer.mjs';
 
@@ -47,44 +47,47 @@ const baseInput = store => ({
 
 const temporaryDirectory = () => fs.mkdtempSync(path.join(os.tmpdir(), 'downloads-test-'));
 
-test('size watch without the private field: the file in the downloads directory is watched and cancelled over the cap', async () => {
+test('size watch without the private field: refused SIZE_UNWATCHABLE, never a guess by time in the downloads directory', async () => {
   const directory = temporaryDirectory();
-  fs.writeFileSync(path.join(directory, 'older-file'), Buffer.alloc(10_000));
-  fs.utimesSync(path.join(directory, 'older-file'), new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
   try {
+    // a fresh file of another download sits in the directory: the old fallback would have claimed it
+    fs.writeFileSync(path.join(directory, 'foreign-guid.crdownload'), Buffer.alloc(100));
     const download = fakeDownload();
-    const started = Date.now();
-    const taking = takeDownload({ download, ...baseInput(new CaptureStore()), downloadsDirectory: directory });
-    // Chrome writes the file in steps; it never finishes on its own (the cap must stop it)
-    const partial = path.join(directory, '0f1e2d3c-guid.crdownload');
-    for (let step = 0; step < 10 && !download.cancelled; step++) {
-      fs.appendFileSync(partial, Buffer.alloc(1000));
-      await sleep(30);
-    }
-    const result = await taking;
+    let classified = false;
+    const result = await takeDownload({ download, ...baseInput(new CaptureStore()), classifyUrl: async () => { classified = true; return 'PUBLIC'; }, downloadsDirectory: directory });
     assert.equal(result.state, 'refused');
-    assert.equal(result.reason, 'TOO_LARGE');
-    assert.equal(download.cancelled, true, 'cancelled while it arrived');
-    assert.ok(Date.now() - started < 3000, 'long before the wait ended');
-    assert.ok(fs.statSync(partial).size <= 6000, 'stopped close to the cap');
+    assert.equal(result.reason, 'SIZE_UNWATCHABLE');
+    assert.equal(download.cancelled, true);
+    assert.equal(classified, false, 'refused before anything else');
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
 
-test('size watch without the private field: a file within the cap is stored', async () => {
+test('size watch is bound to its own download: a foreign file and a foreign progress of the same address never cancel it', async () => {
   const directory = temporaryDirectory();
   try {
-    const download = fakeDownload();
+    const book = new DownloadProgressBook();
+    const ownPath = path.join(directory, 'own-guid');
+    const download = fakeDownload({ temporaryPath: ownPath });
+    assert.equal(guidOfDownload(download), 'own-guid');
+    // another session's (or tab's) download of the same address, begun later, grows over the cap
+    book.begin({ guid: 'own-guid', url: download.url() });
+    book.begin({ guid: 'foreign-guid', url: download.url() });
     const store = new CaptureStore();
-    const taking = takeDownload({ download, ...baseInput(store), downloadsDirectory: directory });
-    const filePath = path.join(directory, '1a2b-guid');
-    fs.writeFileSync(filePath, Buffer.alloc(3000, 1));
+    const taking = takeDownload({ download, ...baseInput(store), downloadsDirectory: directory, progress: book.watch(guidOfDownload(download)) });
+    fs.writeFileSync(path.join(directory, 'foreign-guid.crdownload'), Buffer.alloc(9000));
+    book.update({ guid: 'foreign-guid', totalBytes: 104_857_600, receivedBytes: 9000, state: 'inProgress' });
+    fs.writeFileSync(ownPath, Buffer.alloc(3000, 1));
+    book.update({ guid: 'own-guid', totalBytes: 3000, receivedBytes: 3000, state: 'completed' });
     await sleep(60);
-    download.finish(filePath);
+    assert.equal(download.cancelled, false, 'the foreign download never cancels this one');
+    download.finish(ownPath);
     const result = await taking;
     assert.equal(result.state, 'stored', JSON.stringify(result));
     assert.equal(result.size, 3000);
+    assert.deepEqual(result.transfer, { totalBytes: 3000, receivedBytes: 3000 });
+    assert.equal(book.entries.has('foreign-guid'), true, 'the foreign entry is left to its own watch');
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
@@ -95,7 +98,7 @@ test('size watch with the private field: the named file is watched', async () =>
   try {
     const temporaryPath = path.join(directory, 'named-guid');
     const download = fakeDownload({ temporaryPath });
-    const taking = takeDownload({ download, ...baseInput(new CaptureStore()), downloadsDirectory: null });
+    const taking = takeDownload({ download, ...baseInput(new CaptureStore()), downloadsDirectory: directory });
     fs.writeFileSync(temporaryPath, Buffer.alloc(9000));
     const result = await taking;
     assert.equal(result.reason, 'TOO_LARGE');
@@ -105,8 +108,8 @@ test('size watch with the private field: the named file is watched', async () =>
   }
 });
 
-test('fail closed: neither the private field nor a downloads directory refuses the download before anything is kept', async () => {
-  const download = fakeDownload();
+test('fail closed: without a downloads directory a download is refused before anything is kept, even with the private field', async () => {
+  const download = fakeDownload({ temporaryPath: path.join(os.tmpdir(), 'nowhere-guid') });
   let classified = false;
   const result = await takeDownload({ download, ...baseInput(new CaptureStore()), classifyUrl: async () => { classified = true; return 'PUBLIC'; }, downloadsDirectory: null });
   assert.equal(result.state, 'refused');
@@ -279,9 +282,9 @@ test('size watch: a size Chrome announces over the cap cancels the download at o
   try {
     const book = new DownloadProgressBook();
     const download = fakeDownload({ temporaryPath: path.join(directory, 'announced-guid') });
-    const taking = takeDownload({ download, ...baseInput(new CaptureStore()), pollMs: 10_000, progress: book.watch(download.url()) });
-    book.begin({ guid: 'g1', url: download.url() });
-    book.update({ guid: 'g1', totalBytes: 104_857_600, receivedBytes: 0, state: 'inProgress' });
+    const taking = takeDownload({ download, ...baseInput(new CaptureStore()), downloadsDirectory: directory, pollMs: 10_000, progress: book.watch(guidOfDownload(download)) });
+    book.begin({ guid: 'announced-guid', url: download.url() });
+    book.update({ guid: 'announced-guid', totalBytes: 104_857_600, receivedBytes: 0, state: 'inProgress' });
     const result = await taking;
     assert.equal(result.reason, 'TOO_LARGE');
     assert.equal(result.size, 104_857_600);
@@ -296,11 +299,11 @@ test('size watch: a size Chrome announces over the cap cancels the download at o
 test('size watch: a progress event over the cap cancels without waiting for the next look at the disk', async () => {
   const book = new DownloadProgressBook();
   const download = fakeDownload({ temporaryPath: path.join(os.tmpdir(), 'never-written-guid') });
-  book.begin({ guid: 'g2', url: download.url() });
-  const taking = takeDownload({ download, ...baseInput(new CaptureStore()), pollMs: 10_000, progress: book.watch(download.url()) });
+  book.begin({ guid: 'never-written-guid', url: download.url() });
+  const taking = takeDownload({ download, ...baseInput(new CaptureStore()), downloadsDirectory: os.tmpdir(), pollMs: 10_000, progress: book.watch(guidOfDownload(download)) });
   await sleep(20);
   assert.equal(download.cancelled, false, 'no size yet');
-  book.update({ guid: 'g2', totalBytes: 0, receivedBytes: 5000, state: 'inProgress' });
+  book.update({ guid: 'never-written-guid', totalBytes: 0, receivedBytes: 5000, state: 'inProgress' });
   const result = await taking;
   assert.equal(result.reason, 'TOO_LARGE');
   assert.deepEqual(result.transfer, { totalBytes: null, receivedBytes: 5000 });

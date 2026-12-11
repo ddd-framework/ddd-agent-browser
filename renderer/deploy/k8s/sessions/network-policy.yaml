@@ -1,9 +1,12 @@
 # Network policy of the session pods (deny everything else in and out):
 #   in:  TCP 8080 from the callers (placeholder: namespace `app`, pods `app.kubernetes.io/name: app`)
 #        TCP 8081 from the other session pods (forwarding, placement, /peer/state)
-#        TCP 8081 from the metrics scraper (placeholder: namespace `monitoring`; GET /metrics needs no peer token)
+#        TCP 8081 from the metrics scraper (placeholder: namespace `monitoring`; GET /metrics needs no peer token,
+#        but `Authorization: Bearer <RENDER_METRICS_TOKEN>`)
 #   out: TCP 8081 to the other session pods; DNS; the public web on 80/443 (private ranges excluded; the renderer's
-#        address guard refuses them too)
+#        address guard refuses them too, and refuses every port other than 80/443 — the rule below — for page
+#        requests). A NetworkPolicy never applies to loopback inside the pod: the guard's loopback and port rules are
+#        the fence there.
 # Without the peer rule every forwarded request answers SESSION_GONE (podGone) and the log shows "peer unreachable".
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

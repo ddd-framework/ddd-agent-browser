@@ -109,7 +109,7 @@ test('streaming fetch: the whole file, the rest from an offset (Range or skipped
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const port = server.address().port;
   // the guard judges files.example public; the connect of the test goes to the local server
-  const guard = new AddressGuard(async host => [{ address: host === 'files.example' ? '93.184.215.14' : '169.254.169.254', family: 4 }]);
+  const guard = new AddressGuard(async host => [{ address: host === 'files.example' ? '93.184.215.14' : '169.254.169.254', family: 4 }], { allowedPorts: null });
   const lookup = (hostname, options, callback) => (options.all ? callback(null, [{ address: '127.0.0.1', family: 4 }]) : callback(null, '127.0.0.1', 4));
   const read = async answer => {
     const chunks = [];
@@ -157,7 +157,7 @@ test('plain fetch (assets, logo): every redirect hop passes the guard; a hop int
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const port = server.address().port;
   // files.example and cdn.example are public; metadata.internal.example answers a private address
-  const guard = new AddressGuard(async host => [{ address: host === 'metadata.internal.example' ? '10.0.0.7' : '93.184.215.14', family: 4 }]);
+  const guard = new AddressGuard(async host => [{ address: host === 'metadata.internal.example' ? '10.0.0.7' : '93.184.215.14', family: 4 }], { allowedPorts: null });
   const lookup = (hostname, options, callback) => (options.all ? callback(null, [{ address: '127.0.0.1', family: 4 }]) : callback(null, '127.0.0.1', 4));
   try {
     const moved = await guardedFetch(`http://files.example:${port}/logo-moved`, { guard, lookup });
@@ -189,7 +189,7 @@ test('a fetch with a Referer computes it again on every redirect hop as Chrome d
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const port = server.address().port;
-  const guard = new AddressGuard(async () => [{ address: '93.184.215.14', family: 4 }]);
+  const guard = new AddressGuard(async () => [{ address: '93.184.215.14', family: 4 }], { allowedPorts: null });
   const lookup = (hostname, options, callback) => (options.all ? callback(null, [{ address: '127.0.0.1', family: 4 }]) : callback(null, '127.0.0.1', 4));
   const page = `http://files.example:${port}/downloads/list?year=2026`;
   try {

@@ -13,7 +13,8 @@ import { validateSessionRequest } from '../../lib/session/requests.mjs';
  * @returns {Promise<{session: BrowserSession, close: () => Promise<void>}>}
  */
 export const openLocalSession = async ({ fixturePort = null, viewportWidth = 1280, viewportHeight = 800 } = {}) => {
-  const args = chromeArguments({ noSandbox: false });
+  // the production flags (no site isolation, see chrome-arguments.mjs) with the local Chrome's own sandbox
+  const args = chromeArguments({ sandbox: false }).filter(arg => arg !== '--no-sandbox');
   if (fixturePort) args.push('--host-resolver-rules=MAP fixtures.test 127.0.0.1,MAP other.test 127.0.0.1');
   const browser = await chromium.launch({ channel: 'chrome', headless: true, args });
   const options = validateSessionRequest('open', { viewportWidth, viewportHeight });

@@ -1,7 +1,16 @@
-// Address guard of the renderer: every request a page makes (and every redirect hop) must go to the PUBLIC internet.
-// Defense in depth next to the NetworkPolicy (which has a startup window while a pod starts) and the URL guard of the
-// calling application. Note: Chrome resolves the host again itself, so a DNS answer that changes
-// between this check and Chrome's connect (rebinding) is stopped by the NetworkPolicy, not here.
+// Address guard of the renderer: every request a page makes (and every redirect hop) must go to the PUBLIC internet,
+// on the ports the NetworkPolicy lets out (80 and 443). Defense in depth next to the NetworkPolicy (which has a startup
+// window while a pod starts, and which never applies to loopback inside the pod) and the URL guard of the calling
+// application.
+//
+// Chrome resolves a host again itself, so a DNS answer that changes between this check and Chrome's connect
+// (rebinding) is not stopped by the name check alone. Three layers close that:
+//   1. the port rule: only 80 and 443 (the default ports of http, https, ws, wss) — nothing in the pod listens there,
+//      so a host rebound to loopback or to a peer pod reaches no renderer port (8080, 8081);
+//   2. the verdict of a host is kept for VERDICT_TTL_MS only, then resolved again;
+//   3. the address Chrome actually connected to (`remoteIPAddress` of the response, `serverAddr()` in Firefox) is checked
+//      again when the answer arrives (checkConnectedEndpoint()): a non-public one blocks the host for the rest of the
+//      render or session, and the caller throws the document away (main frame: BLOCKED, a frame: about:blank).
 import net from 'node:net';
 import dns from 'node:dns/promises';
 
@@ -14,7 +23,8 @@ for (const [network, prefix] of [
   blockedRanges.addSubnet(network, prefix, 'ipv4');
 }
 for (const [network, prefix] of [
-  ['::', 128], ['::1', 128], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8], ['2001:db8::', 32], ['100::', 64], ['64:ff9b::', 96],
+  // ::/96 holds ::, ::1 and the deprecated IPv4-compatible addresses (::127.0.0.1)
+  ['::', 96], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8], ['2001:db8::', 32], ['100::', 64], ['64:ff9b::', 96],
 ]) {
   blockedRanges.addSubnet(network, prefix, 'ipv6');
 }
@@ -39,6 +49,21 @@ export const FIXTURE_HOSTS = new Set((process.env.RENDER_TEST_FIXTURE_HOSTS ?? '
 const LOCAL_SCHEMES = new Set(['data:', 'blob:', 'about:']);
 
 /**
+ * The ports a page may reach: the ones the NetworkPolicy lets out. `URL` drops a scheme's default port, so `''` is
+ * 80 for http / ws and 443 for https / wss; 80 and 443 are allowed under either scheme.
+ */
+export const ALLOWED_PORTS = new Set(['', '80', '443']);
+
+/** How long the verdict on a host holds before the host is resolved again (a session lives for minutes). */
+export const VERDICT_TTL_MS = 30_000;
+
+/**
+ * @param {string} port The port of a URL (`URL#port`: '' for the scheme's default) or of a connection
+ * @returns {boolean} Whether a page may reach it
+ */
+export const isAllowedPort = port => ALLOWED_PORTS.has(String(port ?? ''));
+
+/**
  * @param {string} address An IPv4 or IPv6 address
  * @returns {boolean} Whether the address is routable on the public internet
  */
@@ -56,13 +81,27 @@ export const isPublicAddress = address => {
   return !blockedRanges.check(address, 'ipv4');
 };
 
+/** The host of a parsed URL without IPv6 brackets and without a trailing dot. */
+const hostOfUrl = parsedUrl => parsedUrl.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '');
+
 /**
- * One guard per render: DNS answers are cached for the render (a page asks for the same hosts again and again).
+ * One guard per render or session: the verdict of a host is kept for VERDICT_TTL_MS (a page asks for the same hosts
+ * again and again), then the host is resolved again.
  */
 export class AddressGuard {
-  constructor(lookup = dns.lookup) {
+  /**
+   * @param {Function} lookup the resolver (tests stub it)
+   * @param {{verdictTtlMs?: number, now?: () => number, allowedPorts?: Set<string>|null}} options allowedPorts: null
+   *   allows every port (only the unit tests, whose servers listen on a free port)
+   */
+  constructor(lookup = dns.lookup, { verdictTtlMs = VERDICT_TTL_MS, now = Date.now, allowedPorts = ALLOWED_PORTS } = {}) {
     this.lookup = lookup;
+    this.allowedPorts = allowedPorts;
+    this.verdictTtlMs = verdictTtlMs;
+    this.now = now;
     this.verdictsByHost = new Map();
+    // hosts whose connection went to a non-public address: blocked for the life of this guard (one render or session)
+    this.reboundHosts = new Set();
   }
 
   /**
@@ -78,12 +117,70 @@ export class AddressGuard {
     }
     if (LOCAL_SCHEMES.has(parsedUrl.protocol)) return 'LOCAL';
     if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') return 'BLOCKED';
-    const host = parsedUrl.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '');
+    const host = hostOfUrl(parsedUrl);
     if (host === '') return 'BLOCKED';
-    if (!this.verdictsByHost.has(host)) {
-      this.verdictsByHost.set(host, this.classifyHost(host));
+    const isFixtureHost = FIXTURE_HOSTS.has(host.toLowerCase());
+    if (!isFixtureHost && !this.isPortAllowed(parsedUrl.port)) return 'BLOCKED';
+    if (this.reboundHosts.has(host.toLowerCase())) return 'BLOCKED';
+    const cached = this.verdictsByHost.get(host);
+    if (cached && this.now() - cached.at < this.verdictTtlMs) return cached.verdict;
+    const verdict = this.classifyHost(host);
+    this.verdictsByHost.set(host, { verdict, at: this.now() });
+    if (this.verdictsByHost.size > 500) this.verdictsByHost.delete(this.verdictsByHost.keys().next().value);
+    return verdict;
+  }
+
+  /** @param {string|number} port */
+  isPortAllowed(port) {
+    return this.allowedPorts === null || this.allowedPorts.has(String(port ?? ''));
+  }
+
+  /**
+   * A WebSocket address: ws / wss are judged like http / https (same hosts, same ports).
+   *
+   * @param {string} url
+   * @returns {Promise<'PUBLIC'|'BLOCKED'|'UNRESOLVABLE'>}
+   */
+  async classifyWebSocketUrl(url) {
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(url);
+    } catch {
+      return 'BLOCKED';
     }
-    return this.verdictsByHost.get(host);
+    if (parsedUrl.protocol !== 'ws:' && parsedUrl.protocol !== 'wss:') return 'BLOCKED';
+    // the default port moves with the scheme (ws 80 → http 80, wss 443 → https 443)
+    const httpUrl = `${parsedUrl.protocol === 'wss:' ? 'https:' : 'http:'}//${parsedUrl.host}${parsedUrl.pathname}`;
+    const verdict = await this.classifyUrl(httpUrl);
+    return verdict === 'LOCAL' ? 'BLOCKED' : verdict;
+  }
+
+  /**
+   * The address a connection actually went to (the response's remote address and port), checked again: the request
+   * check resolved the name on its own, Chrome resolved it once more. A non-public address or a port other than 80 /
+   * 443 blocks the host for the rest of this guard's life. An answer without an address (cache, service worker, data)
+   * is not judged.
+   *
+   * @param {{url: string, address?: string|null, port?: number|string|null}} endpoint
+   * @returns {'PUBLIC'|'BLOCKED'|'UNKNOWN'}
+   */
+  checkConnectedEndpoint({ url, address, port }) {
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(url);
+    } catch {
+      return 'UNKNOWN';
+    }
+    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') return 'UNKNOWN';
+    const host = hostOfUrl(parsedUrl);
+    if (FIXTURE_HOSTS.has(host.toLowerCase())) return 'PUBLIC';
+    const bareAddress = String(address ?? '').replace(/^\[|\]$/g, '');
+    if (bareAddress === '' || net.isIP(bareAddress) === 0) return 'UNKNOWN';
+    const portText = port === null || port === undefined || port === '' ? '' : String(port);
+    if (isPublicAddress(bareAddress) && (portText === '' || this.isPortAllowed(portText))) return 'PUBLIC';
+    this.reboundHosts.add(host.toLowerCase());
+    this.verdictsByHost.delete(host);
+    return 'BLOCKED';
   }
 
   /**

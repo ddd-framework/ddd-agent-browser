@@ -9,11 +9,12 @@
 //   all                   both (local runs and tests)
 // Both roles: POST /browser/fetch   one public URL as a byte stream (downloads), continued at an offset
 // GET /healthz                 {status, contractVersion, chromeVersion, role, features, …}: 200 once Chrome runs (and,
-//                              with peers, the first peer round ended), else 503 (no auth)
+//                              with peers, the first peer round ended), else 503 (no auth; the per-class fields and
+//                              the sandbox state only with a valid X-Render-Token: lib/endpoint-access.mjs)
 // Every page outcome is HTTP 200 {status: 200, data: {reason, …}}; a renderer fault is {status: <code>, error}.
 //
 // Session roles also open the internal peer port (RENDER_PEER_PORT): the session routes answered only here, never
-// forwarded, GET /peer/state and GET /metrics. With RENDER_PEER_SERVICE set, sessions spread over every pod behind that
+// forwarded, GET /peer/state and GET /metrics (RENDER_METRICS_TOKEN as a Bearer token; unset: loopback only). With RENDER_PEER_SERVICE set, sessions spread over every pod behind that
 // headless service: a session key names the pod that holds it (lib/peer/session-key.mjs), the public port forwards a
 // request there (lib/peer/forward.mjs) and places a create on a pod with room when this one is full or draining.
 //
@@ -25,13 +26,14 @@ import http from 'node:http';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { validateScreenshotJob } from './lib/job.mjs';
-import { PageRenderer } from './lib/renderer.mjs';
+import { camoufoxEnabledFromEnv, PageRenderer } from './lib/renderer.mjs';
 import { HostPacer } from './lib/pacer.mjs';
 import { refererHeader } from './lib/referer.mjs';
 import { getCookieFiltersEngine } from './lib/consent.mjs';
 import { CallerRegistry } from './lib/callers.mjs';
 import { FIXTURE_HOSTS } from './lib/guard.mjs';
-import { launchChrome } from './lib/chrome.mjs';
+import { chromeSandboxFromEnv, launchChrome } from './lib/chrome.mjs';
+import { createMetricsAccess, healthViewFor } from './lib/endpoint-access.mjs';
 import { SessionManager, sessionLimitsFromEnv } from './lib/session/manager.mjs';
 import { SESSION_ACTIONS, validateSessionRequest } from './lib/session/requests.mjs';
 import { formatCause, guardedStream } from './lib/fetch.mjs';
@@ -99,6 +101,14 @@ const SERVES_SCREENSHOTS = ROLE === 'stateless' || ROLE === 'all';
 const SERVES_SESSIONS = ROLE === 'session' || ROLE === 'all';
 
 const PORT = configured(() => portFromEnv('PORT', 8080));
+/** Chrome's sandbox (lib/chrome-arguments.mjs): off by default; on only where the runtime allows it (gVisor) */
+const CHROME_SANDBOX = configured(() => chromeSandboxFromEnv(process.env));
+/**
+ * The Camoufox fallback after a bot challenge (stateless role): off unless RENDER_CAMOUFOX=1. Firefox has no CDP, so
+ * its redirect hops are judged only after they were sent; the Chrome path checks every hop before.
+ */
+const CAMOUFOX_ENABLED = SERVES_SCREENSHOTS && configured(() => camoufoxEnabledFromEnv(process.env));
+const metricsAccessAllowed = createMetricsAccess({ token: (process.env.RENDER_METRICS_TOKEN ?? '').trim() });
 const MAX_BODY_BYTES = 64 * 1024;
 const REQUEST_TIMEOUT_MS = integerFromEnv('RENDER_REQUEST_TIMEOUT_MS', 60_000);
 const FALLBACK_EXTRA_MS = integerFromEnv('RENDER_FALLBACK_EXTRA_MS', 30_000);
@@ -165,8 +175,8 @@ const releaseSlot = lane => {
 const pacer = new HostPacer({ minimumGapMs: integerFromEnv('RENDER_HOST_GAP_MS', 5000) });
 const renderer = new PageRenderer({
   log,
-  noSandbox: process.env.RENDER_CHROME_NO_SANDBOX !== '0',
-  camoufoxEnabled: SERVES_SCREENSHOTS && process.env.RENDER_CAMOUFOX !== '0',
+  sandbox: CHROME_SANDBOX,
+  camoufoxEnabled: CAMOUFOX_ENABLED,
 });
 /** The stand-in "Chrome" of the tests is ready once its start ended (test/fixtures/fake-sessions.mjs). */
 let fakeChromeReady = false;
@@ -211,6 +221,7 @@ if (SERVES_SESSIONS) {
   metrics.gauge('renderer_peers_seen', () => peers?.stats().seen ?? 0);
   metrics.gauge('renderer_peers_reachable', () => peers?.stats().reachable ?? 0);
   metrics.gauge('renderer_draining', () => (isDraining() ? 1 : 0));
+  metrics.gauge('renderer_chrome_sandbox', () => (CHROME_SANDBOX ? 1 : 0));
 }
 
 // ---- HTTP
@@ -689,6 +700,7 @@ const health = () => ({
   features: [...(SERVES_SESSIONS ? SESSION_FEATURES.filter(feature => !(feature in UNAVAILABLE_SESSION_FEATURES)) : []), 'fileFetch'],
   ...(SERVES_SESSIONS && Object.keys(UNAVAILABLE_SESSION_FEATURES).length ? { unavailableFeatures: UNAVAILABLE_SESSION_FEATURES } : {}),
   limits: { ...settingsView(), captureStoreBytes: CAPTURE_STORE_BYTES },
+  chromeSandbox: CHROME_SANDBOX,
   ...(sessions ? {
     sessions: sessions.openByClass(),
     pod: { incarnation: INCARNATION },
@@ -710,7 +722,7 @@ const guarded = (handle, request, response, ...args) =>
 const server = http.createServer((request, response) => {
   const url = new URL(request.url ?? '/', 'http://renderer');
   if (request.method === 'GET' && url.pathname === '/healthz') {
-    return sendJson(response, isReady() ? 200 : 503, health());
+    return sendJson(response, isReady() ? 200 : 503, healthViewFor(health(), callers.resolve(request) !== null));
   }
   if (SERVES_SCREENSHOTS && request.method === 'POST' && (url.pathname === SCREENSHOT_ROUTE || url.pathname === '/api/batch' + SCREENSHOT_ROUTE)) {
     return guarded(handleScreenshot, request, response);
@@ -729,12 +741,15 @@ const server = http.createServer((request, response) => {
   sendError(response, 404, `not found (this process serves the role ${ROLE})`);
 });
 server.requestTimeout = REQUEST_TIMEOUT_MS + FALLBACK_EXTRA_MS + 10_000;
+// no route takes a WebSocket: an upgrade (a page in the pod's own Chrome reaching loopback) is cut at once
+server.on('upgrade', (request, socket) => socket.destroy());
 
 const peerServer = SERVES_SESSIONS
   ? http.createServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://renderer');
     response.setHeader('X-Render-Incarnation', INCARNATION);
     if (request.method === 'GET' && url.pathname === '/metrics') {
+      if (!metricsAccessAllowed(request)) return sendError(response, 401, 'metrics need the metrics token (Authorization: Bearer), or a request from inside the pod while RENDER_METRICS_TOKEN is unset');
       const page = metrics.render();
       response.writeHead(200, { 'Content-Type': METRICS_CONTENT_TYPE, 'Content-Length': Buffer.byteLength(page) });
       return void response.end(page);
@@ -755,7 +770,10 @@ const peerServer = SERVES_SESSIONS
     sendError(response, 404, 'not found on the peer port');
   })
   : null;
-if (peerServer) peerServer.requestTimeout = server.requestTimeout;
+if (peerServer) {
+  peerServer.requestTimeout = server.requestTimeout;
+  peerServer.on('upgrade', (request, socket) => socket.destroy());
+}
 
 const listen = (target, port) => new Promise((resolve, reject) => {
   target.once('error', reject);
@@ -790,6 +808,9 @@ const listen = (target, port) => new Promise((resolve, reject) => {
     sessionMaxSeconds: SESSION_LIMITS ? SESSION_LIMITS.maxAgeMs / 1000 : undefined,
     drainTimeoutSeconds: DRAIN_TIMEOUT_MS !== null ? DRAIN_TIMEOUT_MS / 1000 : undefined,
     queueMax: QUEUE_MAX,
+    chromeSandbox: CHROME_SANDBOX,
+    camoufox: SERVES_SCREENSHOTS ? CAMOUFOX_ENABLED : undefined,
+    metricsToken: SERVES_SESSIONS ? ((process.env.RENDER_METRICS_TOKEN ?? '').trim() ? 'on' : 'off (loopback only)') : undefined,
   });
   if (FIXTURE_HOSTS.size > 0) log('warn', 'test fixture hosts pass the address guard', { hosts: [...FIXTURE_HOSTS] });
   const peersStarted = peers ? peers.start().then(() => { if (!closing) log('info', 'first peer round', peers.stats()); }) : Promise.resolve();
@@ -800,7 +821,8 @@ const listen = (target, port) => new Promise((resolve, reject) => {
     log('warn', 'test sessions without Chrome (RENDER_TEST_FAKE_SESSIONS)');
   } else {
     // a shutdown during the launch exits without waiting for it: Patchright kills the Chrome it is starting on exit
-    const launched = await launchChrome({ noSandbox: process.env.RENDER_CHROME_NO_SANDBOX !== '0' });
+    // with the sandbox on, a Chrome that cannot start sandboxed ends the start (exit 1): never a silent --no-sandbox
+    const launched = await launchChrome({ sandbox: CHROME_SANDBOX });
     if (closing) return;
     const chrome = await renderer.start(launched);
     chrome.on('disconnected', () => {
@@ -809,7 +831,8 @@ const listen = (target, port) => new Promise((resolve, reject) => {
       log('error', 'chrome disconnected — exiting so the orchestrator restarts the service');
       process.exit(1);
     });
-    log('info', 'chrome ready', { version: chrome.version(), cookieList: getCookieFiltersEngine() !== null });
+    log('info', 'chrome ready', { version: chrome.version(), sandbox: CHROME_SANDBOX, cookieList: getCookieFiltersEngine() !== null });
+    if (!CHROME_SANDBOX) log('warn', 'chrome runs without its sandbox: one renderer exploit reaches every session of this pod (RENDER_CHROME_SANDBOX=1 under gVisor)');
   }
   await peersStarted;
 })().catch(error => {

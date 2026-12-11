@@ -1,5 +1,58 @@
 # Changelog
 
+## Unreleased
+
+**Security fix of the renderer** (one renderer serves every account of a host, so each item crossed accounts). The
+wire stays compatible: the PHP client is unchanged, a renderer of this release serves the PHP of 1.0.x and the other
+way round (renderer/README.md › "Security fences").
+
+- **Ports and loopback:** the address guard refuses every port other than 80 and 443 (what the NetworkPolicy lets
+  out) for navigations, subresources and redirect hops, on the tab's CDP layer and in the context route layer, and
+  every loopback, link-local and private address in any spelling (`127.1`, `2130706433`, `[::127.0.0.1]` newly
+  covered by `::/96`). A NetworkPolicy never applies to loopback inside the pod, and it let 8081 reach the peer pods.
+- **DNS rebinding:** the verdict on a host holds 30 s, then it is resolved again; the address each answer came from
+  is checked again (`AddressGuard#checkConnectedEndpoint()`): from a non-public address the host is blocked for the
+  session or render, a document from it is replaced by `about:blank`, a navigation answers `BLOCKED`, a screenshot
+  fails `BLOCKED`. WebSockets pass no interceptor (CDP Fetch does not pause them; Patchright's `routeWebSocket` stalls
+  every socket without calling its handler, so it is not used): the NetworkPolicy fences them, and both renderer ports
+  now cut every WebSocket upgrade.
+- **`/metrics`** (peer port) needs `Authorization: Bearer <RENDER_METRICS_TOKEN>`; without the variable only a request
+  from inside the pod (loopback) reads it. **`/healthz`** leaves out `sessions` and `caps` (caller class names) for a
+  caller without a valid `X-Render-Token`; the deploy check reads none of them.
+- **Camoufox fallback off by default** (`RENDER_CAMOUFOX=1` switches it on; any value other than `1` / `0` stops the
+  start): Firefox has no CDP, so its redirect hops and answer addresses are judged only after the request was sent —
+  the checks could not move before the request. Bot-challenged screenshots now answer `BOT_CHALLENGE` without a second
+  try unless the host opts in. Its route layer now refuses other pages' requests and checks the server address too.
+- **Click downloads:** the size watch is bound to its own download (the GUID Chrome names the file and its progress
+  by); the fallback that claimed the first new file of the downloads directory by time is gone. Without the path the
+  browser library keeps, a download is refused `SIZE_UNWATCHABLE`.
+- **Stateless screenshots:** `url` must be `http` or `https` (else 400); a render gets a context route layer (requests
+  of any other page refused, every first URL checked again) and a popup guard (other pages closed at once).
+- **Chrome sandbox as a setting:** `RENDER_CHROME_SANDBOX` `0` (default, today's behaviour) or `1`. Without the sandbox
+  one renderer exploit reaches every session in the pod; with `1` Chrome starts without `--no-sandbox`, and a Chrome
+  that cannot start sandboxed ends the start with the cause — never a silent fallback. Site isolation stays off with
+  either value (the guard's per-page CDP layer would miss a cross-site frame's early redirect hops; sessions are
+  separate browser contexts either way). The state is logged at the start (a warning while off), in `/healthz`
+  `chromeSandbox` (authenticated) and in `renderer_chrome_sandbox`. The older `RENDER_CHROME_NO_SANDBOX=0` still means
+  on. Camoufox keeps Firefox's own content sandbox.
+- **Resources:** the example session Deployment sets requests 1 CPU / 4 GiB, limits 2 CPU / 6 GiB and a `/tmp`
+  `sizeLimit` of 2 GiB; the README names about 3 CPU / 4.6 GiB for a stateless pod.
+
+Deploy steps:
+
+1. Add the key `metrics` to the Secret `browser-renderer-tokens` (a random token) — the example Deployment reads it as
+   `RENDER_METRICS_TOKEN` — and give the scrape job `authorization: {type: Bearer, credentials: …}`; without the token
+   the scrape answers `401`. `/healthz` probes need nothing.
+2. Set `resources` and the `/tmp` `sizeLimit` (the example values, measured against the own load); `/dev/shm` counts
+   against the memory limit.
+3. Camoufox: nothing to do to keep it off. A host that wants the bot-challenge fallback sets `RENDER_CAMOUFOX=1` on the
+   stateless deployment and accepts that its redirect hops are judged only after they were sent.
+4. Chrome sandbox: nothing to do to keep today's behaviour. To switch it on, run the pods under gVisor
+   (`runtimeClassName`) with `RENDER_CHROME_SANDBOX=1`, on a dev deployment first; a pod that cannot start sandboxed
+   crash-loops with the cause in its log.
+5. Pages on other ports than 80 / 443 now answer `BLOCKED` (the NetworkPolicy refused them already in the example
+   deployment).
+
 ## 1.0.2
 
 - `browserListPictures`: a line named by hover text (`via hidden`) now shows the picture's alt as well (before, only

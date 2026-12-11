@@ -1,7 +1,16 @@
 // Renders one public web page to an image (the stateless screenshot job).
 // Primary engine: real Google Chrome (channel "chrome"), headed in Xvfb, driven by Patchright (the Playwright API
-// without its CDP leaks). Fallback: Camoufox (Firefox with a consistent fingerprint), tried ONCE after a bot challenge.
-// One browser per engine and process, a fresh context per render (no cookies or storage between renders).
+// without its CDP leaks). Fallback (off unless RENDER_CAMOUFOX=1): Camoufox (Firefox with a consistent fingerprint),
+// tried ONCE after a bot challenge. One browser per engine and process, a fresh context per render (no cookies or
+// storage between renders).
+//
+// Guards of a render: Chrome's CDP layer on the page (every request and redirect hop, before it is sent), a context
+// route layer (refuses every request of another page — a popup — and checks the first URL of every request once more),
+// a popup guard (any other page of the context is closed), and the check of the address each answer came from (a page
+// rebound to a private address fails BLOCKED). WebSockets pass no interceptor (CDP Fetch does not pause them, and
+// Patchright's routeWebSocket stalls every socket without calling its handler): the port rule cannot reach them, the
+// NetworkPolicy does (80 / 443, public ranges), and nothing in the pod accepts a WebSocket upgrade on loopback. Camoufox has no CDP: its redirect
+// hops are judged only after they were sent, which is why it is off by default.
 import { launchChrome, LOCALE, TIMEZONE } from './chrome.mjs';
 import { AddressGuard } from './guard.mjs';
 import { detectBotChallenge } from './challenge.mjs';
@@ -70,13 +79,29 @@ export const buildMobileUserAgent = chromeVersion => {
   };
 };
 
+/**
+ * Whether the Camoufox fallback after a bot challenge runs (stateless role): `RENDER_CAMOUFOX=1` on; `0` or unset off
+ * (the default). Camoufox (Firefox) has no CDP: a redirect hop and the address
+ * an answer came from are judged only after the request was sent, so it does not meet the Chrome path's bar of
+ * checking every hop before it leaves. Any other value stops the start.
+ *
+ * @param {Record<string, string|undefined>} env
+ * @returns {boolean}
+ */
+export const camoufoxEnabledFromEnv = (env = process.env) => {
+  const raw = String(env.RENDER_CAMOUFOX ?? '').trim();
+  if (raw === '' || raw === '0') return false;
+  if (raw === '1') return true;
+  throw new Error(`RENDER_CAMOUFOX must be 1 or 0, not ${JSON.stringify(raw)}`);
+};
+
 export class PageRenderer {
   /**
-   * @param {{log: Function, noSandbox: boolean, camoufoxEnabled: boolean}} options
+   * @param {{log: Function, sandbox: boolean, camoufoxEnabled: boolean}} options
    */
-  constructor({ log, noSandbox, camoufoxEnabled }) {
+  constructor({ log, sandbox, camoufoxEnabled }) {
     this.log = log;
-    this.noSandbox = noSandbox;
+    this.sandbox = sandbox;
     this.camoufoxEnabled = camoufoxEnabled;
     this.chrome = null;
     this.camoufox = null;
@@ -87,7 +112,7 @@ export class PageRenderer {
    * @param {import('playwright-core').Browser|null} chrome A running Chrome to share (session role), or null to launch one
    */
   async start(chrome = null) {
-    this.chrome = chrome ?? await launchChrome({ noSandbox: this.noSandbox });
+    this.chrome = chrome ?? await launchChrome({ sandbox: this.sandbox });
     return this.chrome;
   }
 
@@ -95,6 +120,11 @@ export class PageRenderer {
     return this.chrome?.isConnected() === true;
   }
 
+  /**
+   * Camoufox runs Firefox with Firefox's own content sandbox (camoufox-js passes no sandbox switch, and
+   * RENDER_CHROME_SANDBOX does not change it): under gVisor or with user namespaces it is complete, on plain runc it
+   * degrades as Firefox decides.
+   */
   async getCamoufox() {
     if (!this.camoufoxEnabled) return null;
     if (this.camoufox?.isConnected()) return this.camoufox;
@@ -163,6 +193,7 @@ export class PageRenderer {
     try {
       const page = await context.newPage();
       const guard = new AddressGuard();
+      this.installPopupGuard(context, page, state);
       if (engine === 'chrome') {
         await this.installChromeGuards(context, page, job, guard, state, isMobile);
       } else {
@@ -269,6 +300,18 @@ export class PageRenderer {
   }
 
   /**
+   * The popup guard of both engines: a render shows one page, so any other page of the context (window.open, a
+   * target=_blank link) is closed at once; its requests are refused by the route layer meanwhile.
+   */
+  installPopupGuard(context, page, state) {
+    context.on('page', other => {
+      if (other === page) return;
+      state.popupsClosed = (state.popupsClosed ?? 0) + 1;
+      other.close().catch(() => {});
+    });
+  }
+
+  /**
    * Chrome: CDP Fetch interception sees EVERY request including each redirect hop (a Playwright route only sees the
    * first URL of a redirect chain), so a hop into a private address is failed before it is sent.
    */
@@ -287,8 +330,16 @@ export class PageRenderer {
     });
     const mainFrameId = (await cdpSession.send('Page.getFrameTree')).frameTree.frame.id;
     const originalUrl = new URL(job.url).href;
-    await cdpSession.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
-    cdpSession.on('Fetch.requestPaused', event => {
+    // the address each answer came from: Chrome resolved the host itself, so a rebound host shows here
+    const checkAnswer = event => {
+      const { url, remoteIPAddress, remotePort } = event.response ?? {};
+      if (guard.checkConnectedEndpoint({ url, address: remoteIPAddress, port: remotePort }) !== 'BLOCKED') return;
+      // the page, a frame or a resource from a private address: the render fails as BLOCKED rather than show it
+      state.blocked = true;
+      page.evaluate(() => window.stop()).catch(() => {});
+    };
+    cdpSession.on('Network.responseReceived', checkAnswer);
+    const onPaused = (cdp, event) => {
       void (async () => {
         const verdict = await guard.classifyUrl(event.request.url);
         const isMainDocument = event.resourceType === 'Document' && event.frameId === mainFrameId;
@@ -310,20 +361,45 @@ export class PageRenderer {
           }
         }
         if (refusal) {
-          await cdpSession.send('Fetch.failRequest', { requestId: event.requestId, errorReason: refusal }).catch(() => {});
+          await cdp.send('Fetch.failRequest', { requestId: event.requestId, errorReason: refusal }).catch(() => {});
           return;
         }
-        await cdpSession.send('Fetch.continueRequest', { requestId: event.requestId }).catch(() => {});
-      })();
+        await cdp.send('Fetch.continueRequest', { requestId: event.requestId }).catch(() => {});
+      })().catch(() => cdp.send('Fetch.failRequest', { requestId: event.requestId, errorReason: 'BlockedByClient' }).catch(() => {}));
+    };
+    await cdpSession.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
+    cdpSession.on('Fetch.requestPaused', event => onPaused(cdpSession, event));
+    // the context layer: a request of another page (a popup) is refused, every first URL is checked once more
+    await context.route('**/*', async route => {
+      const request = route.request();
+      let requestPage = null;
+      try {
+        requestPage = request.frame().page();
+      } catch {
+        // a worker's request has no frame: the address check below still applies
+      }
+      if (requestPage && requestPage !== page) return route.abort('blockedbyclient').catch(() => {});
+      const verdict = await guard.classifyUrl(request.url());
+      if (verdict === 'BLOCKED' || verdict === 'UNRESOLVABLE') return route.abort('blockedbyclient').catch(() => {});
+      return route.continue().catch(() => {});
     });
   }
 
   /**
    * Camoufox (Firefox, no CDP): a route sees the first URL of each request; redirect hops are checked afterwards on
-   * the request events, and the NetworkPolicy blocks private targets at the network level.
+   * the request events (they were sent already), each answer's server address afterwards too, and the NetworkPolicy
+   * blocks private targets at the network level. That is not the bar of the Chrome path: Camoufox is off unless the
+   * host sets RENDER_CAMOUFOX=1.
    */
   async installRouteGuard(context, page, job, guard, state) {
     await context.route('**/*', async route => {
+      let requestPage = null;
+      try {
+        requestPage = route.request().frame().page();
+      } catch {
+        // a worker's request
+      }
+      if (requestPage && requestPage !== page) return route.abort('blockedbyclient');
       const verdict = await guard.classifyUrl(route.request().url());
       if (verdict === 'BLOCKED' || verdict === 'UNRESOLVABLE') {
         if (route.request().isNavigationRequest() && route.request().frame() === page.mainFrame()) {
@@ -342,6 +418,12 @@ export class PageRenderer {
       void guard.classifyUrl(request.url()).then(verdict => {
         if (verdict === 'BLOCKED') state.blocked = true;
       });
+    });
+    page.on('response', response => {
+      void response.serverAddr().then(serverAddress => {
+        if (!serverAddress) return;
+        if (guard.checkConnectedEndpoint({ url: response.url(), address: serverAddress.ipAddress, port: serverAddress.port }) === 'BLOCKED') state.blocked = true;
+      }).catch(() => {});
     });
   }
 

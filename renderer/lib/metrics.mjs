@@ -14,6 +14,7 @@ export const METRIC_HELP = {
   renderer_peers_seen: 'Peer addresses the last round asked (until the next round it may count a pod that has just ended)',
   renderer_peers_reachable: 'Of those, the peers that answered /peer/state validly in the last round',
   renderer_draining: '1 while this pod drains after SIGTERM, else 0',
+  renderer_chrome_sandbox: '1 when Chrome runs with its sandbox (RENDER_CHROME_SANDBOX=1), else 0',
 };
 
 const METRIC_NAME = /^[a-zA-Z_:][a-zA-Z0-9_:]*$/;

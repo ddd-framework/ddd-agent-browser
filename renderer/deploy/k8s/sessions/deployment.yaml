@@ -36,6 +36,8 @@ spec:
       # RENDER_DRAIN_TIMEOUT_SECONDS (600) + 30 s for closing the sessions and Chrome + 5 s preStop (the grace period
       # starts with the preStop hook)
       terminationGracePeriodSeconds: 635
+      # under gVisor (and only there) Chrome's sandbox can run: set the RuntimeClass and RENDER_CHROME_SANDBOX=1
+      # runtimeClassName: gvisor
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -78,13 +80,33 @@ spec:
                 secretKeyRef:
                   name: browser-renderer-tokens
                   key: peer
-          # resources: an example; one session is one Chrome context (about 150–400 MiB with a heavy page)
-          # resources:
-          #   requests:
-          #     cpu: 500m
-          #     memory: 1Gi
-          #   limits:
-          #     memory: 3Gi
+            # GET /metrics on 8081 needs `Authorization: Bearer <this>` (the scrape job's credentials); without it only
+            # a request from inside the pod (loopback) reads the metrics
+            - name: RENDER_METRICS_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: browser-renderer-tokens
+                  key: metrics
+            # Chrome's sandbox: 0 (the default) under runc with the RuntimeDefault seccomp profile, where it cannot start.
+            # Without it one renderer exploit reaches every session of the pod. 1 only under a runtime that allows it
+            # (gVisor: runtimeClassName below), tried on a dev deployment first; a Chrome that cannot start sandboxed
+            # ends the start, it never falls back to --no-sandbox
+            - name: RENDER_CHROME_SANDBOX
+              value: "0"
+          # One session is one Chrome context: about 150–400 MiB with a heavy page, more while it captures or downloads.
+          # With RENDER_MAX_SESSIONS_<CLASS> = 4 (and a second class beside it) a pod holds up to 8 contexts plus Chrome's
+          # own processes, Xvfb and node. The limits keep one pod from taking a node: over the memory limit the
+          # container is ended (OOMKilled) and its sessions answer podGone; the memory-backed /dev/shm below counts
+          # against the memory limit too. Measure with the host's own load and adjust.
+          resources:
+            requests:
+              cpu: "1"
+              memory: 4Gi
+              ephemeral-storage: 1Gi
+            limits:
+              cpu: "2"
+              memory: 6Gi
+              ephemeral-storage: 3Gi
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -113,8 +135,11 @@ spec:
             - name: shm
               mountPath: /dev/shm
       volumes:
+        # /tmp holds the downloads directory (click downloads, at most RENDER_DOWNLOAD_SESSION_BYTES per session) and
+        # Chrome's temporary files: over sizeLimit the pod is evicted, so a page cannot fill the node's disk
         - name: tmp
-          emptyDir: {}
+          emptyDir:
+            sizeLimit: 2Gi
         - name: shm
           emptyDir:
             medium: Memory

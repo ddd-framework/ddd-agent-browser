@@ -35,8 +35,16 @@ const choiceField = (body, field, fallback, choices) => {
 export const validateScreenshotJob = body => {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw badRequest('send a JSON object');
   if (typeof body.url !== 'string' || body.url === '' || body.url.length > 2048) throw badRequest('url is required (at most 2048 characters)');
+  // only http(s) at intake: no file:, data:, javascript:, chrome:, ws: or view-source: page is ever opened
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(body.url);
+  } catch {
+    throw badRequest('url is not a URL');
+  }
+  if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') throw badRequest('url must be http or https');
   const job = {
-    url: body.url,
+    url: parsedUrl.href,
     device: choiceField(body, 'device', 'desktop', ['desktop', 'mobile']),
     viewportWidth: integerInRange(body, 'viewportWidth', 1024, 320, SETTINGS.pageViewportMaxWidth),
     viewportHeight: integerInRange(body, 'viewportHeight', 768, 320, SETTINGS.pageViewportMaxHeight),

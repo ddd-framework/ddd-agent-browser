@@ -735,6 +735,42 @@ test('server, peer port: answers only its own sessions (never forwards), refuses
   }
 });
 
+test('server, /metrics with RENDER_METRICS_TOKEN: only its Bearer, also from loopback; /healthz names no caller class without a token', async () => {
+  const server = await startServer({ RENDER_TOKENS_ACME_PROD: 'caller-token', RENDER_METRICS_TOKEN: 'scrape-secret' });
+  try {
+    assert.equal((await fetch(`${server.peerUrl}/metrics`)).status, 401, 'no token, even from inside the pod');
+    assert.equal((await fetch(`${server.peerUrl}/metrics`, { headers: { Authorization: 'Bearer wrong' } })).status, 401);
+    assert.equal((await fetch(`${server.peerUrl}/metrics`, { headers: { 'X-Render-Token': 'caller-token' } })).status, 401, 'a caller token is no metrics token');
+    const scraped = await fetch(`${server.peerUrl}/metrics`, { headers: { Authorization: 'Bearer scrape-secret' } });
+    assert.equal(scraped.status, 200);
+    const page = await scraped.text();
+    assert.match(page, /^renderer_sessions_cap\{class="acme-prod"\} 3$/m);
+    assert.match(page, /^renderer_chrome_sandbox 0$/m);
+
+    const anonymous = await getJson(`${server.url}/healthz`);
+    assert.equal(anonymous.status, 200);
+    assert.ok(!JSON.stringify(anonymous.json).includes('acme-prod'), JSON.stringify(anonymous.json));
+    assert.equal('sessions' in anonymous.json || 'caps' in anonymous.json || 'chromeSandbox' in anonymous.json, false);
+    assert.ok(Array.isArray(anonymous.json.features) && anonymous.json.contractVersion, 'what the deploy check reads stays public');
+    const wrongToken = await getJson(`${server.url}/healthz`, { 'X-Render-Token': 'wrong' });
+    assert.ok(!JSON.stringify(wrongToken.json).includes('acme-prod'));
+    const authenticated = await getJson(`${server.url}/healthz`, { 'X-Render-Token': 'caller-token' });
+    assert.deepEqual(authenticated.json.caps, { 'acme-prod': 3 });
+    assert.equal(authenticated.json.chromeSandbox, false);
+
+    const listening = server.logs.map(line => { try { return JSON.parse(line); } catch { return null; } }).find(entry => entry?.message === 'listening');
+    assert.equal(listening.chromeSandbox, false);
+    assert.equal(listening.metricsToken, 'on');
+  } finally {
+    await stopServer(server);
+  }
+});
+
+test('server, a bad sandbox or Camoufox switch stops the start with its message', async () => {
+  await assert.rejects(startServer({ RENDER_CHROME_SANDBOX: 'true' }), /RENDER_CHROME_SANDBOX must be 1 or 0/);
+  await assert.rejects(startServer({ RENDER_ROLE: 'all', RENDER_CAMOUFOX: 'yes' }), /RENDER_CAMOUFOX must be 1 or 0/);
+});
+
 test('server, a bad session time stops the start with its message', async () => {
   await assert.rejects(startServer({ RENDER_SESSION_IDLE_SECONDS: '10' }), /RENDER_SESSION_IDLE_SECONDS must be at least 30/);
   await assert.rejects(startServer({ RENDER_PEER_SERVICE: 'localhost', RENDER_PEER_TOKEN: 'peer-secret', RENDER_DRAIN_TIMEOUT_SECONDS: 'soon' }), /RENDER_DRAIN_TIMEOUT_SECONDS must be a whole number/);

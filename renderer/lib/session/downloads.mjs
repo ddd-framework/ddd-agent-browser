@@ -12,10 +12,13 @@
 // announces (`Page.downloadProgress` `totalBytes`) is cancelled at that event. A size known only while the body arrives
 // is watched on disk every DOWNLOAD_SIZE_POLL_MS and at every progress event, and cancelled once it is over the cap.
 //
-// The size watch fails closed: the file being written is found by the path Playwright keeps (a private field) or,
-// without it, in the downloads directory Chrome writes to (a file that appeared after the download began and that no
-// other download claimed). Without either a download is refused (SIZE_UNWATCHABLE) before a byte is kept, and
-// /healthz leaves `clickDownloads` out of its features when the directory is missing. Never an unbounded write.
+// The size watch is bound to its own download and fails closed: Chrome names a download's file in the downloads
+// directory by the download's GUID (Playwright's `allowAndName`), Playwright keeps that path (a private field), and the
+// GUID is the one Chrome's progress events carry. The watch reads exactly that file and exactly that GUID's progress —
+// never a file or an event of another download of the same session or of another session (a guess by time or by
+// address could measure a foreign file and cancel or pass the wrong download). Without the path, or without a
+// downloads directory, a download is refused (SIZE_UNWATCHABLE) before a byte is kept, and /healthz leaves
+// `clickDownloads` out of its features when the directory is missing. Never an unbounded write.
 //
 // Every click download leaves one line in the renderer log (`click download`, clickDownloadLogFields()): the host of
 // its address (no path, no query), the announced size, the bytes received, the outcome and the duration.
@@ -341,8 +344,8 @@ export const refuseDownloadBeforeBody = ({ url, reason, totalBytes, disposition 
 
 /**
  * The progress Chrome reports for the downloads of one tab (`Page.downloadWillBegin`, `Page.downloadProgress`: guid,
- * address, announced total, bytes received). A download's size watch claims the newest unclaimed entry of its address
- * (lazily: the browser's event and Playwright's may come in either order) and hears every update.
+ * address, announced total, bytes received). A download's size watch reads the entry of its own GUID only (lazily: the
+ * browser's event and Playwright's may come in either order) and hears every update.
  */
 export class DownloadProgressBook {
   constructor() {
@@ -352,7 +355,7 @@ export class DownloadProgressBook {
 
   /** @param {{guid: string, url: string}} event Page.downloadWillBegin */
   begin({ guid, url }) {
-    this.entries.set(guid, { guid, url, totalBytes: null, receivedBytes: 0, state: 'inProgress', claimed: false });
+    this.entries.set(guid, { guid, url, totalBytes: null, receivedBytes: 0, state: 'inProgress' });
     if (this.entries.size > 200) this.entries.delete(this.entries.keys().next().value);
     this.notify();
   }
@@ -373,24 +376,17 @@ export class DownloadProgressBook {
   }
 
   /**
-   * The progress of one download by its address.
+   * The progress of one download by its GUID (guidOfDownload()); null GUID: never any progress.
    *
-   * @param {string} url
+   * @param {string|null} guid
    * @returns {{current: () => {totalBytes: number|null, receivedBytes: number}|null, onUpdate: (listener: () => void) => void, release: () => void}}
    */
-  watch(url) {
-    let entry = null;
+  watch(guid) {
     const ownListeners = [];
-    const bind = () => {
-      if (entry) return entry;
-      entry = [...this.entries.values()].reverse().find(candidate => candidate.url === url && !candidate.claimed) ?? null;
-      if (entry) entry.claimed = true;
-      return entry;
-    };
     return {
       current: () => {
-        const bound = bind();
-        return bound ? { totalBytes: bound.totalBytes, receivedBytes: bound.receivedBytes } : null;
+        const entry = guid ? this.entries.get(guid) : null;
+        return entry ? { totalBytes: entry.totalBytes, receivedBytes: entry.receivedBytes } : null;
       },
       onUpdate: listener => {
         ownListeners.push(listener);
@@ -398,7 +394,7 @@ export class DownloadProgressBook {
       },
       release: () => {
         for (const listener of ownListeners) this.listeners.delete(listener);
-        if (entry) this.entries.delete(entry.guid);
+        if (guid) this.entries.delete(guid);
       },
     };
   }
@@ -482,88 +478,29 @@ export const sizeOnDisk = filePath => {
   return largest;
 };
 
-/** The files of the downloads directory a running download has claimed (one each). */
-const claimedPaths = new Set();
-
 /**
- * The file of one download in the downloads directory when Playwright does not name it: the files that appeared after
- * the download began and that no other download claimed. One such file is claimed; while several are unclaimed, the
- * largest counts (a concurrent download can only cause a refusal, never let a file through unwatched).
+ * The GUID of a download: Chrome names the file by it (Playwright's `allowAndName`), and its progress events carry it.
  *
- * @param {{directory: string, startedAtMs: number, preexisting: Set<string>}} watch
- * @returns {{claimed: string|null, unclaimedLargestBytes: number}}
+ * @param {import('playwright-core').Download} download
+ * @returns {string|null}
  */
-export const findDownloadFileInDirectory = ({ directory, startedAtMs, preexisting }) => {
-  let names;
-  try {
-    names = fs.readdirSync(directory);
-  } catch {
-    return { claimed: null, unclaimedLargestBytes: 0 };
-  }
-  const candidates = [];
-  for (const name of new Set(names.map(entry => entry.replace(/\.crdownload$/, '')))) {
-    const filePath = path.join(directory, name);
-    if (preexisting.has(name) || claimedPaths.has(filePath)) continue;
-    let modifiedMs = 0;
-    for (const variant of [filePath, `${filePath}.crdownload`]) {
-      try {
-        const stat = fs.statSync(variant);
-        modifiedMs = Math.max(modifiedMs, stat.birthtimeMs || stat.mtimeMs, stat.mtimeMs);
-      } catch {
-        // one of the two names only
-      }
-    }
-    if (modifiedMs >= startedAtMs - 1000) candidates.push(filePath);
-  }
-  if (candidates.length === 1) {
-    claimedPaths.add(candidates[0]);
-    return { claimed: candidates[0], unclaimedLargestBytes: 0 };
-  }
-  return { claimed: null, unclaimedLargestBytes: Math.max(0, ...candidates.map(sizeOnDisk)) };
+export const guidOfDownload = download => {
+  const temporaryPath = temporaryPathOf(download);
+  return temporaryPath ? path.basename(temporaryPath) : null;
 };
 
 /**
- * The size watch of one download: the path Playwright names, else a file of the downloads directory. null when
- * neither is available (the download is then refused).
+ * The size watch of one download: the file Playwright names for it (its GUID in the downloads directory), nothing
+ * else. null when the path is unknown or there is no downloads directory: the download is then refused
+ * (SIZE_UNWATCHABLE) — there is no fallback that guesses the file by time.
  *
  * @param {{download: import('playwright-core').Download, directory: string|null}} input
- * @returns {{currentBytes: () => number, release: () => void, mechanism: string}|null}
+ * @returns {{currentBytes: () => number, release: () => void, mechanism: string, guid: string}|null}
  */
 export const createDownloadSizeWatch = ({ download, directory }) => {
   const temporaryPath = temporaryPathOf(download);
-  if (temporaryPath) return { currentBytes: () => sizeOnDisk(temporaryPath), release: () => {}, mechanism: 'temporaryPath' };
-  if (!directory) return null;
-  let preexistingNames;
-  try {
-    preexistingNames = fs.readdirSync(directory).map(entry => entry.replace(/\.crdownload$/, ''));
-  } catch {
-    return null;
-  }
-  // a file Chrome already began before the event fired is no "preexisting" one: only names older than a second stay out
-  const startedAtMs = Date.now();
-  const preexisting = new Set(preexistingNames.filter(name => {
-    try {
-      const stat = fs.statSync(path.join(directory, name));
-      return stat.mtimeMs < startedAtMs - 1000;
-    } catch {
-      return false;
-    }
-  }));
-  let claimed = null;
-  return {
-    mechanism: 'directory',
-    currentBytes: () => {
-      if (!claimed) {
-        const found = findDownloadFileInDirectory({ directory, startedAtMs, preexisting });
-        if (!found.claimed) return found.unclaimedLargestBytes;
-        claimed = found.claimed;
-      }
-      return sizeOnDisk(claimed);
-    },
-    release: () => {
-      if (claimed) claimedPaths.delete(claimed);
-    },
-  };
+  if (!temporaryPath || !directory) return null;
+  return { currentBytes: () => sizeOnDisk(temporaryPath), release: () => {}, mechanism: 'temporaryPath', guid: path.basename(temporaryPath) };
 };
 
 /**
@@ -575,8 +512,8 @@ export const createDownloadSizeWatch = ({ download, directory }) => {
  *   sessionMaxBytes: number, sessionUsedBytes: () => number, classifyUrl: (url: string) => Promise<string>,
  *   store: import('./capture-store.mjs').CaptureStore, waitMs?: number, downloadsDirectory?: string|null, pollMs?: number,
  *   progress?: {current: () => {totalBytes: number|null, receivedBytes: number}|null, onUpdate: (listener: () => void) => void, release: () => void}|null}} input
- *   downloadsDirectory: where Chrome writes downloads (the size watch's fallback; tests pass their own); progress: the
- *   browser's progress of this download (DownloadProgressBook.watch())
+ *   downloadsDirectory: where Chrome writes downloads (none: refused SIZE_UNWATCHABLE; tests pass their own); progress:
+ *   the browser's progress of this download (DownloadProgressBook.watch(guidOfDownload(download)))
  * @returns {Promise<object>} `{state: "stored", captureId, fileId, name, size, sha256, url, suggestedFilename}` or
  *   `{state: "refused", reason, message, url, suggestedFilename, size?}`; both with `transfer` ({totalBytes,
  *   receivedBytes}) for the log, which the answer leaves out

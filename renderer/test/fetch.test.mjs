@@ -17,7 +17,8 @@ const CHROME_USER_AGENT = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (K
 const UNREACHABLE_CODES = ['ECONNREFUSED', 'EADDRNOTAVAIL', 'ENETUNREACH', 'EHOSTUNREACH', 'EAFNOSUPPORT'];
 
 /** The guard judges every fixture host public; the connect of the test goes where `addresses` say */
-const publicGuard = () => new AddressGuard(async () => [{ address: '93.184.215.14', family: 4 }]);
+// the test servers listen on a free port: the port rule (80 / 443) is the guard's own test (units.test.mjs)
+const publicGuard = () => new AddressGuard(async () => [{ address: '93.184.215.14', family: 4 }], { allowedPorts: null });
 const lookupOf = addresses => (hostname, options, callback) => (options.all ? callback(null, addresses) : callback(null, addresses[0].address, addresses[0].family));
 /** A host name per test: the kept-alive connections of the global agent never mix two tests */
 let hostCounter = 0;

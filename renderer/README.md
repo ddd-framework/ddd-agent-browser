@@ -5,14 +5,62 @@ drives by refs. The PHP module calls it over HTTP. The image is built from this 
 (`ghcr.io/ddd-framework/ddd-agent-browser-renderer:<version>`), and its contract version is the package version.
 
 - **Engine:** real Google Chrome stable, headed in Xvfb, driven by Patchright (the Playwright API without its CDP
-  leaks). Camoufox (Firefox) can be tried once after a bot challenge on a screenshot. A challenge is never solved.
+  leaks). Camoufox (Firefox) can be tried once after a bot challenge on a screenshot when the host switches it on
+  (`RENDER_CAMOUFOX=1`; off by default, "Security fences"). A challenge is never solved.
 - **Consent banners:** rejected with `@duckduckgo/autoconsent` (opt-out) plus own site rules, then hidden with the
   cosmetic CSS of Fanboy's Cookie List. Nothing ever clicks "accept".
-- **Network:** only public addresses. Every request of every tab, frame, worker and redirect hop is checked against
-  the address guard inside the browser (CDP Fetch per page; site isolation is off so cross-site frames are covered),
-  next to the NetworkPolicy of the deployment and the URL check of the caller.
+- **Network:** only public addresses on ports 80 and 443. Every request of every tab, frame, worker and redirect hop
+  is checked against the address guard inside the browser (CDP Fetch per page; site isolation is off so cross-site
+  frames are covered), the address each answer came from is checked again (DNS rebinding), next to the NetworkPolicy
+  of the deployment and the URL check of the caller ("Security fences").
 - **No data in the browser:** no profile, no logins, no credentials, no uploads, no permissions. A session's cookies
   live until it ends.
+
+## Security fences
+
+One renderer serves every account of a host, so each fence below keeps one caller's page from reaching another's
+sessions or the pod.
+
+- **Ports and loopback.** The guard refuses every port other than 80 and 443 (`ALLOWED_PORTS` in `lib/guard.mjs`: what
+  the NetworkPolicy lets out) and every loopback, link-local and private address in any spelling (`127.1`,
+  `2130706433`, `[::ffff:127.0.0.1]`, `[::127.0.0.1]`, `localhost`), on the tab's CDP layer (every request and redirect
+  hop, before it is sent) and in the context route layer. A NetworkPolicy never applies to loopback inside the pod;
+  with the port rule a host rebound to loopback or to a peer pod reaches no renderer port (8080, 8081).
+- **DNS rebinding.** Chrome resolves a host again after the guard did. The verdict on a host holds 30 s
+  (`VERDICT_TTL_MS`), then the host is resolved again; and the address each answer came from (`remoteIPAddress`,
+  `remotePort` of the response) is checked again (`AddressGuard#checkConnectedEndpoint()`): a non-public one blocks the
+  host for the rest of the session or render, a document from it is replaced by `about:blank` (a session's
+  navigation answers `BLOCKED`, a screenshot fails `BLOCKED`), and the session log shows `blocked` with `layer:
+  "answer"`. The request itself has left by then; the port rule and the NetworkPolicy are what keep it from a service.
+- **WebSockets** pass no interceptor: CDP Fetch does not pause them, and Patchright's `routeWebSocket` stalls every
+  socket of a page without calling its handler (Patchright 1.64.3, Chrome 158: checked), so it is not used. The
+  NetworkPolicy (80 / 443, public ranges) fences them; on loopback nothing in the pod accepts a WebSocket upgrade (both
+  ports cut every upgrade).
+- **Stateless screenshots** take only `http` and `https` addresses (anything else: 400 at intake). A render has the
+  tab's CDP layer, a context route layer (a request of any other page is refused, the first URL of every request
+  checked again) and a popup guard (any other page of the context is closed at once).
+- **Camoufox** (`RENDER_CAMOUFOX`, off by default): Firefox has no CDP, so a redirect hop and the address of an answer
+  are judged only after the request was sent; the Chrome path checks every hop before. A host that wants the
+  bot-challenge fallback sets `RENDER_CAMOUFOX=1` and relies on the NetworkPolicy for those hops; its route layer still
+  checks every first URL (ports, loopback), refuses other pages' requests, and fails a render whose page or redirect
+  went to a private address.
+- **Chrome sandbox** (`RENDER_CHROME_SANDBOX`, `0` by default): without the sandbox one renderer exploit reaches every
+  session in the pod. Most clusters cannot run it (runc with the RuntimeDefault seccomp profile, AppArmor restricting
+  unprivileged user namespaces). The way to switch it on: a gVisor RuntimeClass for the pod plus
+  `RENDER_CHROME_SANDBOX=1`, tried on a dev deployment first. With `1` Chrome starts without `--no-sandbox`; when it
+  cannot start sandboxed the start fails with the cause (exit 1), never a silent `--no-sandbox`. Site isolation stays
+  off with either value: the guard's CDP layer sees a cross-site frame only in the page's own process (with isolation a
+  cross-site frame's early redirect hop left before a per-frame interceptor could attach); the sessions and renders are
+  separate browser contexts, which never share a renderer process. The state is logged at the start (`chrome ready`
+  `sandbox`, plus a warning while it is off), named in `/healthz` (`chromeSandbox`, authenticated callers) and in
+  `/metrics` (`renderer_chrome_sandbox`). Camoufox keeps Firefox's own content sandbox; the setting does not change it.
+- **Click downloads** are bound to their own download: the file Chrome writes under the download's GUID and that GUID's
+  progress events, never a guess by time or address ("Click downloads").
+- **`/metrics`** needs `Authorization: Bearer <RENDER_METRICS_TOKEN>`; without the token set only a request from
+  inside the pod (loopback) reads it. **`/healthz`** names no caller class to a caller without a valid
+  `X-Render-Token` (`sessions`, `caps` and `chromeSandbox` only with one).
+- **Resources:** the example Deployment sets CPU and memory limits and a `sizeLimit` on `/tmp` (`deploy/k8s/sessions/`),
+  so one pod cannot take a node's memory or disk.
 
 ## Roles
 
@@ -32,7 +80,7 @@ A route of the other role answers `404`. The roles `session` and `all` also open
 | | |
 |---|---|
 | Port | `PORT` (8080) |
-| `GET /healthz` | `200 {"status":"ok","contractVersion":"0.1.0","chromeVersion":"…","role":"session","features":["pageCapture","pageSnapshot","assetList","clickDownloads","logoCandidates","requestCaps","fileFetch"],"limits":{"assetMaxFileBytes":25000000,"captureStoreBytes":96000000,"maxTypedChars":200,"downloadMaxBytes":52428800,"downloadSessionBytes":150000000,"fetchMaxBytes":52428800},"sessions":{"prod":1},"pod":{"incarnation":"0f1e2d3c4b5a6978"},"caps":{"prod":4},"draining":false,"peerService":null}` once Chrome runs, `503 {"status":"starting",…}` before; no auth. `pod`, `caps`, `draining`, `peerService` only in the session roles; with peers also `"peers":{"seen":2,"reachable":2,"checkedAt":"…","drainingPeers":[],"unreachablePeers":[]}` ("Several session pods" › Peer table) and 200 only once the first peer round has ended (whatever it found). It never asks DNS or a peer itself, a lost peer never changes it, and it stays 200 while draining |
+| `GET /healthz` | `200 {"status":"ok","contractVersion":"0.1.0","chromeVersion":"…","role":"session","features":["pageCapture","pageSnapshot","assetList","clickDownloads","logoCandidates","requestCaps","fileFetch"],"limits":{"assetMaxFileBytes":25000000,"captureStoreBytes":96000000,"maxTypedChars":200,"downloadMaxBytes":52428800,"downloadSessionBytes":150000000,"fetchMaxBytes":52428800},"chromeSandbox":false,"sessions":{"prod":1},"pod":{"incarnation":"0f1e2d3c4b5a6978"},"caps":{"prod":4},"draining":false,"peerService":null}` once Chrome runs, `503 {"status":"starting",…}` before; no auth. `sessions`, `caps` (they name caller classes) and `chromeSandbox` only for a caller with a valid `X-Render-Token`; without one they are left out (with no `RENDER_TOKENS_*` at all every caller counts as `dev` and sees them). `pod`, `caps`, `draining`, `peerService` only in the session roles; with peers also `"peers":{"seen":2,"reachable":2,"checkedAt":"…","drainingPeers":[],"unreachablePeers":[]}` ("Several session pods" › Peer table) and 200 only once the first peer round has ended (whatever it found). It never asks DNS or a peer itself, a lost peer never changes it, and it stays 200 while draining |
 | Contract version | the `version` of `package.json`, which the release workflow sets to the release tag. Within one major the contract only grows |
 | Features | `features` in `/healthz`: `pageCapture` (the `capture` analysis and the `files` action, role `session` or `all`), `pageSnapshot` (the `pageSnapshot` action), `assetList` (`assets`, `saveAssets`, asset ids in text snapshots), `clickDownloads` (`acceptClickDownloads` of `open`, `downloads[]` of `act` and `navigate`), `logoCandidates` (the `logo` action and the rebuilt logo ranking), `requestCaps` (the per-request caps `maxFileBytes`, `maxBytes`, `maxDownloadBytes` and the session's `limits`), `fileFetch` (`POST /browser/fetch`, every role). A caller offers a tool only when the renderer names its feature. A session feature this pod cannot serve is left out and named with its reason in `unavailableFeatures` (`{"clickDownloads": "no downloads directory: …"}`) |
 | Limits | `limits` in `/healthz` (session roles too): the caps of the deployment (`assetMaxFileBytes`, `captureStoreBytes`, `maxTypedChars`, `downloadMaxBytes`, `downloadSessionBytes`, `uploadMaxBytes`, `uploadSessionBytes`, `uploadMaxFilesPerClick`, `maxTabs`, `maxNavigations`, `maxTransferBytes`, `snapshotMaxChars`, `screenshotMaxBytes`, `screenshotFormats`, `filesPacketBytes`; "Environment"). A request may ask for less (never more). Features `fileUploads` and `configurableLimits` name this release |
@@ -70,7 +118,8 @@ A route of the other role answers `404`. The roles `session` and `all` also open
 | `BOT_CHALLENGE` | `challengeVendor`: cloudflare, datadome, akamai, perimeterx, imperva, kasada or site |
 
 Pace: one render per host at a time, at least `RENDER_HOST_GAP_MS` (5000) between two renders of a host; 60 s per
-request (90 s with the Camoufox fallback); `RENDER_QUEUE_MAX` (10) waiting per class.
+request (90 s with the Camoufox fallback, `RENDER_CAMOUFOX=1`); `RENDER_QUEUE_MAX` (10) waiting per class. `url` must be
+`http` or `https` (else 400).
 
 ## Sessions (role `session`)
 
@@ -407,9 +456,11 @@ A size known only while the body arrives (chunked, no `Content-Length`) is watch
 at every progress event of Chrome (its bytes received); over the cap it is cancelled. On disk it can outgrow the cap by
 what arrives between two looks and the cancel, tens of milliseconds of the link's rate: the integration suite measures
 a chunked stream at 50 MB/s against a 5 MiB cap and requires a peak within 2 MiB over it (measured: about 1.2 MB); at
-loopback speed (GB/s) the same cancel let 5 to 20 MB more through. The watch finds the file by the path the browser library keeps or, without it, as the file that appeared in the downloads
-directory after the download began (while two downloads of the pod are not yet told apart, the larger counts). It
-fails closed: without either a download is refused (`SIZE_UNWATCHABLE`) before a byte is kept, and a renderer without
+loopback speed (GB/s) the same cancel let 5 to 20 MB more through. The watch is bound to its own download: Chrome
+names the file by the download's GUID in the downloads directory, the browser library keeps that path, and the watch
+reads exactly that file and that GUID's progress events — never a file or an event of another download, also not of
+another session in the pod. It fails closed: without that path, or without a downloads directory, a download is
+refused (`SIZE_UNWATCHABLE`) before a byte is kept (there is no fallback that guesses the file by time), and a renderer without
 a usable downloads directory leaves `clickDownloads` out of `features` in `/healthz` and names why in
 `unavailableFeatures.clickDownloads`. Every hop of a download passes the address guard as every request does: a
 navigation (a button, a link with `download`) through the tab's guard, a new window's first request is refused at the
@@ -591,8 +642,9 @@ text of the site.
 | `RENDER_MAX_PAGES_<CLASS>` / `RENDER_MAX_SESSIONS_<CLASS>` | 2 / 3 (`…prod`), 1 / 1 | per class |
 | `RENDER_QUEUE_MAX` | 10 | waiting screenshots per class |
 | `RENDER_HOST_GAP_MS` | 5000 | gap between two screenshots of one host |
-| `RENDER_CHROME_NO_SANDBOX` | on | `0` keeps Chrome's sandbox (only under gVisor or with user namespaces) |
-| `RENDER_CAMOUFOX` | on | `0` disables the screenshot fallback |
+| `RENDER_CHROME_SANDBOX` | `0` | `1` runs Chrome with its sandbox (only under gVisor or with user namespaces; a Chrome that cannot start sandboxed ends the start, never a fallback); `0` adds `--no-sandbox`. Any other value stops the start. The older `RENDER_CHROME_NO_SANDBOX=0` still means `1` while `RENDER_CHROME_SANDBOX` is unset ("Security fences") |
+| `RENDER_CAMOUFOX` | `0` | `1` switches the Camoufox fallback after a bot challenge on (stateless role; its redirect hops are judged only after they were sent, "Security fences"). Any other value stops the start |
+| `RENDER_METRICS_TOKEN` | — | the token `GET /metrics` needs as `Authorization: Bearer …`; unset: only a request from inside the pod (loopback) |
 | `RENDER_BLOCKED_ADDRESSES` | — | further IPs/CIDRs the guard refuses (the cluster's own public addresses) |
 | `RENDER_MAX_FETCHES_<CLASS>` | 4 (`…prod`), 2 | parallel transfers of `/browser/fetch` per class |
 | `RENDER_CAPTURE_STORE_BYTES` | 96,000,000 | bytes a session's captures hold together for `files` (page capture, snapshot, saves, downloads); `pageSnapshot` `maxBytes` may ask for less |
@@ -681,7 +733,8 @@ the acceptance run).
   `GET /metrics`. The owner checks `X-Render-Token` on the internal port too (class separation stays), so every pod
   needs the same caller tokens (a pod with other tokens answers a forwarded request with 401, which the forwarding pod
   answers as `502`). In peer mode `RENDER_PEER_TOKEN` is required: the session routes and `/peer/state` on the internal
-  port need `X-Render-Peer-Token` (`/metrics` does not; it carries no secret). Every answer of the internal port
+  port need `X-Render-Peer-Token` (`/metrics` does not; it needs `RENDER_METRICS_TOKEN` as a Bearer token, or a request
+  from inside the pod while that is unset). Every answer of the internal port
   carries the header `X-Render-Incarnation` (the answering pod).
 - **Peer table:** incarnation → address, filled only from an address that names exactly that incarnation under
   `/peer/state`, or from the socket address of an incoming peer query (`X-Render-Peer: <incarnation>`). A live entry is
@@ -737,10 +790,13 @@ the acceptance run).
 - **`GET /peer/state`** (internal): `{"incarnation","ready","draining","closing","open":{"<class>":2},"cap":{"<class>":4},
   "peers":[{"incarnation","address"}]}`; `closing` (since 0.9.5) is true only in the shutdown phase, which also sets `draining`.
   A peer of an older image sends no `closing`: it counts as not closing.
-- **`GET /metrics`** (internal, Prometheus text, no session key as a label): `renderer_sessions_open{class}`,
+- **`GET /metrics`** (internal, Prometheus text, no session key as a label; `Authorization: Bearer
+  <RENDER_METRICS_TOKEN>`, without the token set only from loopback, else `401`): `renderer_sessions_open{class}`,
   `renderer_sessions_cap{class}`, `renderer_session_forwards_total{result}`, `renderer_session_placements_total{result}`,
-  `renderer_session_refusals_total{code}`, `renderer_peers_seen`, `renderer_peers_reachable`, `renderer_draining`
-  (`lib/metrics.mjs`, `createMetrics()`). Results of the forwards: `ok`, `podGone`, `timeout`, `broken`, `brokenBody`, `aborted`,
+  `renderer_session_refusals_total{code}`, `renderer_peers_seen`, `renderer_peers_reachable`, `renderer_draining`,
+  `renderer_chrome_sandbox` (`lib/metrics.mjs`, `createMetrics()`, access `lib/endpoint-access.mjs`). Prometheus: the
+  scrape job sets `authorization: {type: Bearer, credentials_file: …}` (a ServiceMonitor: `authorization.credentials`
+  from the Secret key `metrics`); the labels name caller classes and the session load, nothing else. Results of the forwards: `ok`, `podGone`, `timeout`, `broken`, `brokenBody`, `aborted`,
   `peerTokenRefused`; of the placements: `placed`, `full`, `timeout`, `aborted`. The counters with a fixed set of labels
   show 0 from the start (`count(name, labels, 0)` declares them), so alerts and `rate()` work on a fresh pod.
 - **Logs:** the line `session action` names `forwardedTo` or `placedOn` (an incarnation); `peer unreachable` with the
@@ -752,7 +808,8 @@ the acceptance run).
   NetworkPolicy); never route the peer port from outside. A new peer token is a replacement of all pods, never a rolling
   update: old and new pods refuse each other (`502`, `podGone`).
 - Every pod has the same caller tokens (`RENDER_TOKENS_*`); otherwise a forwarded request answers `502`.
-- `/healthz` needs no token and, in peer mode, lists peer addresses and incarnations (`peers.drainingPeers`,
+- `RENDER_METRICS_TOKEN` is set (Secret key `metrics`) and the scrape job sends it.
+- `/healthz` needs no token (it leaves out the caller classes without one) and, in peer mode, lists peer addresses and incarnations (`peers.drainingPeers`,
   `peers.unreachablePeers`): keep it inside the cluster (probes, the deploy check from inside) or behind the gateway's
   auth; never expose it publicly.
 - `RENDER_PEER_SERVICE` names the headless Service; more than one pod without it is a misconfiguration (a request on the
@@ -775,7 +832,11 @@ the acceptance run).
   CJK; Camoufox fetched at build into `/opt/camoufox`; Fanboy's Cookie List of the build day.
 - No downloads at runtime. The image build runs the unit tests.
 - uid/gid 1000, read-only root filesystem (everything writes to `/tmp` and `/dev/shm`), `TZ=Europe/Berlin`, locale
-  `de_DE.UTF-8`, Chrome with `--no-sandbox` under runc.
+  `de_DE.UTF-8`, Chrome with `--no-sandbox` under runc (`RENDER_CHROME_SANDBOX=1` under gVisor: "Security fences").
+- Resources (examples; measure with the own load): a session pod requests 1 CPU / 4 GiB and is limited to 2 CPU /
+  6 GiB (`deploy/k8s/sessions/deployment.yaml`, `/tmp` `sizeLimit` 2 GiB, `/dev/shm` 1 GiB, which counts against the
+  memory limit); a stateless pod about 3 CPU / 4.6 GiB as its limit (requests 1.5 CPU / 3 GiB), `/tmp` `sizeLimit`
+  1 GiB, `/dev/shm` 1 GiB.
 - A Chrome crash ends the process (exit 1); the orchestrator restarts it. Open sessions are lost and answer
   `SESSION_GONE` (a new process has a new incarnation: through another pod `podGone`).
 - Signals: `docker-entrypoint.sh` is PID 1 until it `exec`s node; a SIGTERM / SIGINT while it waits for the display

@@ -6,8 +6,9 @@ replicas), Service `browser-renderer-sessions` (ClusterIP, 8080: the PHP module'
 `renderer/README.md` › "Several session pods".
 
 The overlay sets the namespace, `images[].newTag`, the Secret `browser-renderer-tokens` (keys `prod`: the caller token,
-`peer`: the required peer token; never rendered here), `RENDER_MAX_SESSIONS_<CLASS>`, the callers' namespace and labels in `network-policy.yaml`, the
-metrics scraper's namespace and the resources.
+`peer`: the required peer token, `metrics`: the token of the scrape job; never rendered here), `RENDER_MAX_SESSIONS_<CLASS>`, the callers' namespace and labels in `network-policy.yaml`, the
+metrics scraper's namespace and the resources (the example: requests 1 CPU / 4 GiB, limits 2 CPU / 6 GiB, `/tmp`
+`sizeLimit` 2 GiB; measure with the host's own load).
 
 ## Rules
 
@@ -19,7 +20,9 @@ metrics scraper's namespace and the resources.
   ClusterIP a pod could reach itself with a rewritten source address.
 - **Peer token, then NetworkPolicy:** `RENDER_PEER_TOKEN` (Secret key `peer`) is required in peer mode — a pod without
   it does not start. In addition only the session pods reach port 8081 (the NetworkPolicy), plus the metrics scraper for
-  `GET /metrics` (no token needed there). Never route 8081 from outside. A new peer token is a **replacement** of all
+  `GET /metrics` (no peer token there, but `Authorization: Bearer <RENDER_METRICS_TOKEN>`; Prometheus:
+  `authorization: {credentials_file: …}` in the scrape job; without the token only a request from inside the pod reads
+  them). Never route 8081 from outside. A new peer token is a **replacement** of all
   pods (scale to 0, then up, or delete and apply), never a rolling update: old and new pods refuse each other (`502`,
   `podGone`). Every pod needs the same caller tokens as well.
 - **More than 65 pods:** a peer table holds 64 entries; sessions of pods that found no place answer `podGone`.

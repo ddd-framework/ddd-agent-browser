@@ -1,11 +1,13 @@
 // One browser session: a fresh browser context (no profile, no logins, cookies only until the session ends), up to
 // RENDER_SESSION_MAX_TABS tabs (6), driven by refs from accessibility snapshots. Every request of every tab, frame, worker and redirect hop passes
-// the address guard and the submission rule (CDP Fetch per tab; site isolation is off, see chrome.mjs). A Playwright
-// route on the context is the second layer: it holds back every request of a page the CDP guard has not adopted yet
-// (a popup), and checks the first URL of every request once more.
+// the address guard and the submission rule (CDP Fetch per tab; site isolation is off, see chrome-arguments.mjs).
+// A Playwright route on the context is the second layer: it holds back every request of a page the CDP guard has not
+// adopted yet (a popup), and checks the first URL of every request once more. The third: the address each answer came
+// from is checked again (a host rebound to a private address after the request check: its document is thrown away,
+// the host blocked for the session). The guard refuses every port other than 80 / 443.
 import crypto from 'node:crypto';
 import { AddressGuard } from '../guard.mjs';
-import { LOCALE, TIMEZONE } from '../chrome.mjs';
+import { LOCALE, TIMEZONE } from '../chrome-arguments.mjs';
 import { ConsentHandler } from '../consent.mjs';
 import { detectBotChallenge } from '../challenge.mjs';
 import { buildMobileUserAgent, reasonForNavigationError } from '../renderer.mjs';
@@ -16,7 +18,7 @@ import { inspectElement } from '../analysis/inspect.mjs';
 import { exportAssets } from '../analysis/assets.mjs';
 import { capturePage, loadLazyContent } from '../analysis/capture.mjs';
 import { CaptureStore, CAPTURE_STORE_BYTES } from './capture-store.mjs';
-import { CLICK_DOWNLOAD_POLL_MS, CLICK_DOWNLOAD_WAIT_MS, DownloadProgressBook, clickDownloadLogFields, clickDownloadWaitMs, describeUnansweredClickNavigation, downloadCapOf, hasPendingMainFrameNavigation, isAttachmentResponse, isFileResponse, judgeDownloadResponse, looksLikeFileUrl, navigatedFileFetchTimeoutMs, refuseDownloadBeforeBody, takeDownload, takeNavigatedFile } from './downloads.mjs';
+import { CLICK_DOWNLOAD_POLL_MS, CLICK_DOWNLOAD_WAIT_MS, DownloadProgressBook, clickDownloadLogFields, clickDownloadWaitMs, describeUnansweredClickNavigation, downloadCapOf, guidOfDownload, hasPendingMainFrameNavigation, isAttachmentResponse, isFileResponse, judgeDownloadResponse, looksLikeFileUrl, navigatedFileFetchTimeoutMs, refuseDownloadBeforeBody, takeDownload, takeNavigatedFile } from './downloads.mjs';
 import { refererHeader } from '../referer.mjs';
 import { findNewOverlay, readCoveringLayer } from './overlay.mjs';
 import { snapshotPage } from '../analysis/page-snapshot.mjs';
@@ -61,6 +63,14 @@ const clip = (value, limit = 300) => {
   return text.length > limit ? text.slice(0, limit) + '…' : text;
 };
 const randomKey = () => crypto.randomBytes(16).toString('hex');
+/** The host of an address for the log (no path, no query) */
+const hostOfUrl = url => {
+  try {
+    return new URL(String(url)).hostname || null;
+  } catch {
+    return null;
+  }
+};
 
 /**
  * Chrome (Patchright): evaluation in the page's main world, where the consent scripts live. A session injects the
@@ -282,6 +292,7 @@ export class BrowserSession {
       const entry = tab.responseByRequestId.get(event.requestId);
       if (entry) entry.size = (entry.size ?? 0) + (event.dataLength ?? 0);
     });
+    cdp.on('Network.responseReceived', event => { this.checkAnswerAddress(tab, tab.cdp, event); });
     cdp.on('Network.responseReceived', event => {
       const entry = { requestId: event.requestId, mimeType: event.response.mimeType, type: event.type, status: event.response.status, size: null };
       tab.responses.set(event.response.url, entry);
@@ -341,7 +352,7 @@ export class BrowserSession {
     const taking = takeDownload({
       download, accept: Boolean(this.options.acceptClickDownloads), maxDownloadBytes: this.maxDownloadBytes,
       sessionMaxBytes: SETTINGS.downloadSessionBytes, sessionUsedBytes: () => this.downloadBytes,
-      classifyUrl: url => this.guard.classifyUrl(url), store: this.captureStore, progress: tab.downloadProgress.watch(download.url()),
+      classifyUrl: url => this.guard.classifyUrl(url), store: this.captureStore, progress: tab.downloadProgress.watch(guidOfDownload(download)),
     });
     (this.downloadsDuringAction ?? this.downloadsOutsideAction).push(this.recordDownload(tab, taking, download.url(), startedAt));
   }
@@ -560,30 +571,46 @@ export class BrowserSession {
   }
 
   /**
+   * The address an answer came from, checked again (Chrome resolved the host itself after the request check). From a
+   * private address or another port than 80 / 443: the host is blocked for the session, a document (the tab's page or
+   * a frame) is replaced by about:blank so nothing of it reaches a snapshot, and the tab's navigation answers BLOCKED.
+   */
+  checkAnswerAddress(tab, cdp, event) {
+    const { url, remoteIPAddress, remotePort } = event.response ?? {};
+    if (this.guard.checkConnectedEndpoint({ url, address: remoteIPAddress, port: remotePort }) !== 'BLOCKED') return;
+    const isDocument = event.type === 'Document';
+    const isMainDocument = isDocument && event.frameId === tab.mainFrameId;
+    if (isMainDocument) tab.nav.blocked = true;
+    this.event('blocked', { tab: tab.id, url: clip(url), verdict: 'BLOCKED', layer: 'answer', resourceType: event.type ?? null, frame: isMainDocument ? 'main' : (isDocument ? 'sub' : 'resource') });
+    this.log('warn', 'answer from a non-public address', { callerClass: this.callerClass, host: hostOfUrl(url), resourceType: event.type ?? null });
+    if (isDocument && event.frameId) cdp.send('Page.navigate', { url: 'about:blank', frameId: event.frameId }).catch(() => {});
+  }
+
+  /**
    * Handles one paused request and never leaves it paused, never rejects (an unhandled rejection would end the process
    * with every session): when the handler throws, a request paused at its request stage is failed (the address guard
    * fails closed) and a document response paused at its headers goes on (the download's size watch still caps it).
    */
-  async settlePausedRequest(tab, event) {
+  async settlePausedRequest(tab, event, cdp = tab.cdp) {
     try {
-      await this.onRequestPaused(tab, event);
+      await this.onRequestPaused(tab, event, cdp);
     } catch (error) {
       const atResponse = event?.responseStatusCode !== undefined || event?.responseErrorReason !== undefined;
       this.log('warn', 'paused request not handled', { callerClass: this.callerClass, stage: atResponse ? 'response' : 'request', error: String(error?.message ?? error).split('\n')[0] });
       const settle = atResponse
-        ? tab.cdp.send('Fetch.continueRequest', { requestId: event?.requestId })
-        : tab.cdp.send('Fetch.failRequest', { requestId: event?.requestId, errorReason: 'BlockedByClient' });
+        ? cdp.send('Fetch.continueRequest', { requestId: event?.requestId })
+        : cdp.send('Fetch.failRequest', { requestId: event?.requestId, errorReason: 'BlockedByClient' });
       await Promise.resolve(settle).catch(() => {});
     }
   }
 
   /** The tab's CDP layer: address guard on every request and hop, redirect limit, submission rule. */
-  async onRequestPaused(tab, event) {
-    // a document response paused at its headers (the request stage below ran for it before)
+  async onRequestPaused(tab, event, cdp = tab.cdp) {
+    // a document response paused at its headers (the request stage below ran for it before; only the tab's own session)
     if (event.responseStatusCode !== undefined || event.responseErrorReason !== undefined) return this.onResponsePaused(tab, event);
     const { request, resourceType, frameId, requestId } = event;
-    const proceed = () => tab.cdp.send('Fetch.continueRequest', { requestId }).catch(() => {});
-    const refuse = () => tab.cdp.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }).catch(() => {});
+    const proceed = () => cdp.send('Fetch.continueRequest', { requestId }).catch(() => {});
+    const refuse = () => cdp.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }).catch(() => {});
     const isMainDocument = resourceType === 'Document' && frameId === tab.mainFrameId;
     const verdict = await this.guard.classifyUrl(request.url);
     if (verdict === 'BLOCKED' || verdict === 'UNRESOLVABLE') {
@@ -608,7 +635,7 @@ export class BrowserSession {
     }
     if (body === null && request.hasPostData) {
       try {
-        body = (await tab.cdp.send('Network.getRequestPostData', { requestId: event.networkId })).postData ?? null;
+        body = (await cdp.send('Network.getRequestPostData', { requestId: event.networkId })).postData ?? null;
       } catch {
         bodyUnreadable = true;
       }
@@ -647,7 +674,7 @@ export class BrowserSession {
     }
     // Aborted, not BlockedByClient: a blocked navigation would commit Chrome's error page and lose the form; an aborted
     // one leaves the page as it was, so the same action can be repeated with the release
-    return tab.cdp.send('Fetch.failRequest', { requestId, errorReason: 'Aborted' }).catch(() => {});
+    return cdp.send('Fetch.failRequest', { requestId, errorReason: 'Aborted' }).catch(() => {});
   }
 
   issueRelease(signature) {

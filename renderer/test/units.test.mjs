@@ -153,10 +153,10 @@ test('consent: a reported opt-out without a reload is rejected', async () => {
 });
 
 test('chrome flags: one --disable-features (a second would replace it), site isolation and the back-forward cache off', () => {
-  const args = chromeArguments({ noSandbox: false });
+  const args = chromeArguments({ sandbox: false });
   const disabledFeatureFlags = args.filter(arg => arg.startsWith('--disable-features='));
   assert.equal(disabledFeatureFlags.length, 1);
   const disabledFeatures = disabledFeatureFlags[0].slice('--disable-features='.length).split(',');
   for (const feature of ['IsolateOrigins', 'site-per-process', 'BackForwardCache']) assert.ok(disabledFeatures.includes(feature), feature);
-  assert.ok(chromeArguments({ noSandbox: true }).includes('--no-sandbox'));
+  assert.ok(args.includes('--no-sandbox'));
 });
