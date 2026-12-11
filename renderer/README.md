@@ -74,7 +74,7 @@ sessions or the pod.
   blank page makes a renderer process to judge, then it is closed. `on`: no Chrome process carries `--no-sandbox` in
   `/proc/<pid>/cmdline` (`--no-zygote-sandbox` does not count) and every renderer (the zygote's children) runs under a
   seccomp-bpf filter of its own: `Seccomp: 2` with more `Seccomp_filters` than the browser process. `Seccomp: 2` alone
-  proves nothing: a container runtime's profile (Docker's default, Kubernetes' `RuntimeDefault`) puts every process
+  proves nothing: a container runtime's profile (Docker's default, Kubernetes' RuntimeDefault) puts every process
   of the container under its filter (measured: `--no-sandbox` Chrome under Docker's default profile, every process
   `Seccomp: 2`, `Seccomp_filters: 1`). Without `Seccomp_filters` (kernels before 5.9) a renderer counts only when the
   browser process runs outside any filter (`Seccomp: 0`, as under gVisor, whose host-side filter the container never
