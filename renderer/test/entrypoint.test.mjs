@@ -11,8 +11,11 @@ import { fileURLToPath } from 'node:url';
 
 const entrypointPath = fileURLToPath(new URL('../docker-entrypoint.sh', import.meta.url));
 
+/** An xauth stand-in: `xauth -q -f <file> add <display> <protocol> <cookie>` writes the line into the file. */
+const XAUTH_STAND_IN = '#!/bin/sh\necho "$5 $6 $7" >> "$3"\n';
+
 /**
- * Runs the entrypoint with stand-ins for Xvfb and node on the PATH.
+ * Runs the entrypoint with stand-ins for Xvfb, xauth and node on the PATH.
  *
  * @param {string} xvfbScript body of the Xvfb stand-in (sh); $TMP_DIR is the renderer tmp dir
  * @param {(tmpDirectory: string) => void} prepare
@@ -24,7 +27,8 @@ const runEntrypoint = (xvfbScript, prepare = () => {}) => {
   fs.mkdirSync(tmpDirectory);
   fs.mkdirSync(binDirectory);
   fs.writeFileSync(path.join(binDirectory, 'Xvfb'), `#!/bin/sh\nTMP_DIR='${tmpDirectory}'\n${xvfbScript}\n`, { mode: 0o755 });
-  fs.writeFileSync(path.join(binDirectory, 'node'), `#!/bin/sh\necho "node started $*"\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(binDirectory, 'node'), `#!/bin/sh\necho "node started $*"\necho "XAUTHORITY=$XAUTHORITY"\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(binDirectory, 'xauth'), XAUTH_STAND_IN, { mode: 0o755 });
   prepare(tmpDirectory);
   const result = spawnSync('sh', [entrypointPath], {
     env: { PATH: `${binDirectory}:/usr/bin:/bin`, RENDERER_TMP_DIR: tmpDirectory, DISPLAY: ':99' },
@@ -41,6 +45,22 @@ echo $$ > "$TMP_DIR/.X99-lock"
 : > "$TMP_DIR/.X11-unix/X99"
 sleep 30
 `;
+
+test('Xvfb runs with an access cookie (-auth, never -ac) in a file only the renderer uid reads; node gets XAUTHORITY', () => {
+  const run = runEntrypoint(`echo "$@" > "$TMP_DIR/xvfb-args"\n${REAL_LIKE_XVFB}`);
+  try {
+    assert.equal(run.status, 0, run.stderr);
+    const xvfbArgs = fs.readFileSync(path.join(run.tmpDirectory, 'xvfb-args'), 'utf8');
+    const authFile = path.join(run.tmpDirectory, '.Xauthority');
+    assert.match(xvfbArgs, new RegExp(`-auth ${authFile}`));
+    assert.doesNotMatch(xvfbArgs, /(^|\s)-ac(\s|$)/);
+    assert.equal(fs.statSync(authFile).mode & 0o777, 0o600);
+    assert.match(fs.readFileSync(authFile, 'utf8'), /^:99 MIT-MAGIC-COOKIE-1 [0-9a-f]{32}$/m);
+    assert.match(run.stdout, new RegExp(`XAUTHORITY=${authFile}`));
+  } finally {
+    run.cleanUp();
+  }
+});
 
 test('a stale lock and socket from a crashed Xvfb are removed, and node starts on the new display', () => {
   const run = runEntrypoint(REAL_LIKE_XVFB, tmpDirectory => {
@@ -71,6 +91,7 @@ for (const signal of ['SIGTERM', 'SIGINT']) {
     // an Xvfb that never serves the display: the entrypoint stays in its wait loop (at most 10 s)
     fs.writeFileSync(path.join(binDirectory, 'Xvfb'), `#!/bin/sh\necho $$ > '${xvfbPidFile}'\nexec sleep 30\n`, { mode: 0o755 });
     fs.writeFileSync(path.join(binDirectory, 'node'), `#!/bin/sh\n: > '${nodeMarker}'\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(binDirectory, 'xauth'), XAUTH_STAND_IN, { mode: 0o755 });
     const child = spawn('sh', [entrypointPath], {
       env: { PATH: `${binDirectory}:/usr/bin:/bin`, RENDERER_TMP_DIR: tmpDirectory, DISPLAY: ':99' },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -80,7 +101,9 @@ for (const signal of ['SIGTERM', 'SIGINT']) {
     const exited = new Promise(resolve => child.once('exit', (code, signalCode) => resolve({ code, signalCode })));
     let xvfbPid = null;
     try {
-      await new Promise(resolve => setTimeout(resolve, 200));
+      // the cookie is written before Xvfb starts: wait until the Xvfb stand-in runs
+      for (let waited = 0; waited < 5000 && !fs.existsSync(xvfbPidFile); waited += 50) await new Promise(resolve => setTimeout(resolve, 50));
+      await new Promise(resolve => setTimeout(resolve, 100));
       xvfbPid = Number.parseInt(fs.readFileSync(xvfbPidFile, 'utf8'), 10);
       const signalledAt = Date.now();
       child.kill(signal);

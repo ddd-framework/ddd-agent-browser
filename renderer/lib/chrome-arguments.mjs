@@ -21,6 +21,48 @@ export const chromeSandboxFromEnv = (env = process.env) => {
   return String(env.RENDER_CHROME_NO_SANDBOX ?? '').trim() === '0';
 };
 
+const MIB = 1024 * 1024;
+/** A WebAssembly memory page (`--wasm-max-mem-pages` counts them). */
+export const WASM_PAGE_BYTES = 64 * 1024;
+export const DEFAULT_RENDERER_HEAP_BYTES = 2048 * MIB;
+export const DEFAULT_RENDERER_WASM_BYTES = 1024 * MIB;
+const MINIMUM_RENDERER_HEAP_BYTES = 256 * MIB;
+const MINIMUM_RENDERER_WASM_BYTES = 16 * MIB;
+
+const bytesFromEnv = (env, name, fallback, minimum) => {
+  const raw = String(env[name] ?? '').trim();
+  if (raw === '') return fallback;
+  if (!/^\d+$/.test(raw)) throw new Error(`${name} must be a number of bytes, not ${JSON.stringify(raw)}`);
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < minimum) throw new Error(`${name} must be at least ${minimum} bytes, not ${raw}`);
+  return value;
+};
+
+/**
+ * The pod-wide caps of every renderer (one value for every page, session and caller): the V8 old-space heap of one
+ * isolate (`RENDER_RENDERER_HEAP_BYTES`, default 2 GiB, at least 256 MiB) and the size of one WebAssembly memory
+ * (`RENDER_RENDERER_WASM_BYTES`, default 1 GiB, at least 16 MiB). A page above the heap cap crashes its own renderer
+ * (out of memory), a Wasm memory above its cap fails to grow. They bound one isolate, not a renderer's native memory
+ * (canvas, ArrayBuffer backing stores, Blink) nor the sum over a page's workers (each worker is an isolate of its own).
+ * An invalid value stops the start.
+ *
+ * @param {Record<string, string|undefined>} env
+ * @returns {{heapBytes: number, wasmBytes: number}}
+ */
+export const rendererCapsFromEnv = (env = process.env) => ({
+  heapBytes: bytesFromEnv(env, 'RENDER_RENDERER_HEAP_BYTES', DEFAULT_RENDERER_HEAP_BYTES, MINIMUM_RENDERER_HEAP_BYTES),
+  wasmBytes: bytesFromEnv(env, 'RENDER_RENDERER_WASM_BYTES', DEFAULT_RENDERER_WASM_BYTES, MINIMUM_RENDERER_WASM_BYTES),
+});
+
+/**
+ * The one `--js-flags` switch of the renderer caps (a second `--js-flags` would replace the first).
+ *
+ * @param {{heapBytes: number, wasmBytes: number}} caps
+ * @returns {string}
+ */
+export const rendererCapsJsFlags = ({ heapBytes, wasmBytes }) =>
+  `--js-flags=--max-old-space-size=${Math.floor(heapBytes / MIB)} --wasm-max-mem-pages=${Math.floor(wasmBytes / WASM_PAGE_BYTES)}`;
+
 /**
  * Chrome's flags.
  *
@@ -37,10 +79,12 @@ export const chromeSandboxFromEnv = (env = process.env) => {
  * `--no-sandbox` to its own default switches unless the launch passes `chromiumSandbox: true` (chromeLaunchOptions()
  * in chrome.mjs), and the state reported is read from the processes (chrome-sandbox-state.mjs).
  *
- * @param {{sandbox: boolean}} options
+ * The renderer caps (rendererCapsFromEnv()) are one `--js-flags`.
+ *
+ * @param {{sandbox: boolean, rendererCaps?: {heapBytes: number, wasmBytes: number}|null}} options
  * @returns {string[]}
  */
-export const chromeArguments = ({ sandbox }) => {
+export const chromeArguments = ({ sandbox, rendererCaps = null }) => {
   const args = [
     `--lang=${LOCALE}`,
     '--window-size=1920,1080',
@@ -58,6 +102,7 @@ export const chromeArguments = ({ sandbox }) => {
     // 60 captures of one site in one tab). Nothing goes back in history, so the cache only costs memory.
     '--disable-features=IsolateOrigins,site-per-process,BackForwardCache',
   ];
+  if (rendererCaps) args.push(rendererCapsJsFlags(rendererCaps));
   if (!sandbox) args.push('--no-sandbox');
   return args;
 };

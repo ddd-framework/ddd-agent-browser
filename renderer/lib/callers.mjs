@@ -1,6 +1,7 @@
 // Caller classes: a token says who calls (prod, dev, or a named caller such as acme-prod). Every class has its own
 // limits, so one caller never takes another's capacity, and sessions are filed under the class that opened them.
 import crypto from 'node:crypto';
+import { readSecretFile, SECRET_FILE_SUFFIX } from './secret-files.mjs';
 
 const TOKEN_PREFIX = 'RENDER_TOKENS_';
 
@@ -35,14 +36,26 @@ export class CallerRegistry {
   /**
    * @param {Record<string, string|undefined>} env
    */
+  /**
+   * The tokens of `RENDER_TOKENS_<CLASS>` (comma-separated) or of the file `RENDER_TOKENS_<CLASS>_FILE` (comma- or
+   * line-separated); both for one class stops the start.
+   *
+   * @throws {Error} both set for a class, or a file unreadable or empty
+   */
   constructor(env = process.env) {
     this.env = env;
     this.tokens = [];
+    const sourcesByClass = new Map();
     for (const [name, value] of Object.entries(env)) {
       if (!name.startsWith(TOKEN_PREFIX) || !value) continue;
-      const callerClass = callerClassFromEnvSuffix(name.slice(TOKEN_PREFIX.length));
+      const fromFile = name.endsWith(SECRET_FILE_SUFFIX);
+      const suffix = name.slice(TOKEN_PREFIX.length, fromFile ? -SECRET_FILE_SUFFIX.length : undefined);
+      const callerClass = callerClassFromEnvSuffix(suffix);
       if (callerClass === '') continue;
-      for (const token of value.split(',').map(entry => entry.trim()).filter(Boolean)) {
+      if (sourcesByClass.has(callerClass)) throw new Error(`set ${TOKEN_PREFIX}${suffix} or ${TOKEN_PREFIX}${suffix}${SECRET_FILE_SUFFIX}, not both`);
+      sourcesByClass.set(callerClass, name);
+      const raw = fromFile ? readSecretFile(value.trim(), name) : value;
+      for (const token of raw.split(/[,\r\n]/).map(entry => entry.trim()).filter(Boolean)) {
         this.tokens.push({ digest: tokenDigest(token), callerClass });
       }
     }

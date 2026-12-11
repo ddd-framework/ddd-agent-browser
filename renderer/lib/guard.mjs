@@ -48,6 +48,21 @@ for (const entry of (process.env.RENDER_BLOCKED_ADDRESSES ?? '').split(',').map(
 export const FIXTURE_HOSTS = new Set((process.env.RENDER_TEST_FIXTURE_HOSTS ?? '')
   .split(',').map(value => value.trim().toLowerCase()).filter(value => /^[a-z0-9.-]+\.test$/.test(value)));
 
+/**
+ * The egress proxy's endpoint (setProxyEndpoint(), from the server's start when the proxy is configured): through the
+ * proxy every answer comes from the proxy's own address and port, and the proxy checked and pinned the real one. Any
+ * other remote address then means a request went around the proxy, and is blocked.
+ */
+const proxyEndpoint = { addresses: null, port: null };
+
+/**
+ * @param {{addresses: Set<string>, port: number}|null} endpoint null: no proxy
+ */
+export const setProxyEndpoint = endpoint => {
+  proxyEndpoint.addresses = endpoint ? new Set([...endpoint.addresses].map(address => address.toLowerCase())) : null;
+  proxyEndpoint.port = endpoint ? String(endpoint.port) : null;
+};
+
 /** The schemes a page may load besides http(s) (they never reach the network). */
 const LOCAL_SCHEMES = new Set(['data:', 'blob:', 'about:']);
 
@@ -180,6 +195,13 @@ export class AddressGuard {
     const bareAddress = String(address ?? '').replace(/^\[|\]$/g, '');
     if (bareAddress === '' || net.isIP(bareAddress) === 0) return 'UNKNOWN';
     const portText = port === null || port === undefined || port === '' ? '' : String(port);
+    if (proxyEndpoint.addresses !== null) {
+      // through the egress proxy: only the proxy's own endpoint is expected, the proxy judged the real address
+      if (proxyEndpoint.addresses.has(bareAddress.toLowerCase()) && portText === proxyEndpoint.port) return 'PUBLIC';
+      this.reboundHosts.add(host.toLowerCase());
+      this.verdictsByHost.delete(host);
+      return 'BLOCKED';
+    }
     if (isPublicAddress(bareAddress) && (portText === '' || this.isPortAllowed(portText))) return 'PUBLIC';
     this.reboundHosts.add(host.toLowerCase());
     this.verdictsByHost.delete(host);

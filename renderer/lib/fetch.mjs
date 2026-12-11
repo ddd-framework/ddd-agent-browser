@@ -9,6 +9,7 @@ import https from 'node:https';
 import net from 'node:net';
 import { Transform } from 'node:stream';
 import { AddressGuard, publicOnlyLookup } from './guard.mjs';
+import { currentEgressTenant } from './egress-proxy.mjs';
 import { refererFor } from './referer.mjs';
 import { SETTINGS } from './settings.mjs';
 
@@ -155,8 +156,36 @@ const askHop = async (ask, hopHeaders) => {
 /** One file of the plain fetch: RENDER_ASSET_MAX_FILE_BYTES (25,000,000); a request may ask for less. */
 export const MAX_FETCH_BYTES = SETTINGS.assetMaxFileBytes;
 
-/** The request options every hop shares: the guarded lookup, every checked address tried (IPv4 first), the server certificate verified */
-const hopRequestOptions = lookup => ({ lookup, autoSelectFamily: true, rejectUnauthorized: true });
+/** The agents of the egress proxy (setEgressFetchAgents(); null: no proxy, the fetch connects itself). */
+let egressFetchAgents = null;
+
+/**
+ * With the egress proxy every fetch goes through it, with the credential of the caller class whose work runs
+ * (currentEgressTenant()); a fetch outside any caller's work is refused, never sent around the proxy.
+ *
+ * @param {import('./egress-proxy.mjs').EgressFetchAgents|null} agents
+ */
+export const setEgressFetchAgents = agents => {
+  egressFetchAgents = agents;
+};
+
+/**
+ * The request options every hop shares: the guarded lookup, every checked address tried (IPv4 first), the server
+ * certificate verified. Through the egress proxy: the caller's proxy agent instead of the lookup (the connection goes to
+ * the proxy's Service; the proxy resolves, checks and pins the host).
+ *
+ * @param {Function} lookup
+ * @param {string} protocol
+ * @returns {object}
+ * @throws {Error} with the proxy, outside a caller's work (code EGRESS_TENANT)
+ */
+const hopRequestOptions = (lookup, protocol) => {
+  if (egressFetchAgents === null) return { lookup, autoSelectFamily: true, rejectUnauthorized: true };
+  const tenant = currentEgressTenant();
+  if (tenant === null) throw Object.assign(new Error('a fetch outside a caller\'s work cannot go through the egress proxy'), { code: 'EGRESS_TENANT' });
+  const agents = egressFetchAgents.agentsFor(tenant);
+  return { agent: protocol === 'https:' ? agents.https : agents.http, rejectUnauthorized: true };
+};
 
 /** The reason of a request error that is no plain failure */
 const reasonOfRequestError = error => {
@@ -218,10 +247,17 @@ const requestOnce = (url, { maxBytes, headers, remainingMs, lookup }) => new Pro
   }
   const parsed = new URL(url);
   const client = parsed.protocol === 'https:' ? https : http;
+  let connectOptions;
+  try {
+    connectOptions = hopRequestOptions(lookup, parsed.protocol);
+  } catch (error) {
+    resolve({ reason: 'FETCH_FAILED', cause: { phase: 'connect', code: String(error.code ?? 'EGRESS'), family: null, address: null } });
+    return;
+  }
   const request = client.request(parsed, {
     method: 'GET',
     headers: { 'Accept': '*/*', 'Accept-Language': 'de-DE,de;q=0.9,en;q=0.8', ...headers },
-    ...hopRequestOptions(lookup),
+    ...connectOptions,
     timeout: remainingMs,
   }, response => {
     const statusCode = response.statusCode ?? 0;
@@ -382,10 +418,17 @@ const skipBytes = count => {
 const openStream = (url, { offset, headers, idleTimeoutMs, lookup }) => new Promise(resolve => {
   const parsed = new URL(url);
   const client = parsed.protocol === 'https:' ? https : http;
+  let connectOptions;
+  try {
+    connectOptions = hopRequestOptions(lookup, parsed.protocol);
+  } catch (error) {
+    resolve({ reason: 'FETCH_FAILED', cause: { phase: 'connect', code: String(error.code ?? 'EGRESS'), family: null, address: null } });
+    return;
+  }
   const request = client.request(parsed, {
     method: 'GET',
     headers: { 'Accept': '*/*', 'Accept-Language': 'de-DE,de;q=0.9,en;q=0.8', ...(offset > 0 ? { 'Range': `bytes=${offset}-` } : {}), ...headers },
-    ...hopRequestOptions(lookup),
+    ...connectOptions,
     timeout: idleTimeoutMs,
   }, response => {
     const statusCode = response.statusCode ?? 0;

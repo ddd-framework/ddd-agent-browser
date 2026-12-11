@@ -1,0 +1,71 @@
+# Network policy of the session pods WITH the egress proxy (RENDER_EGRESS_PROXY_URL; egress-proxy/ of this package).
+# Use it INSTEAD of network-policy.yaml (same name, same ingress):
+#   in:  as network-policy.yaml (callers on 8080, the other session pods and the metrics scraper on 8081)
+#   out: TCP 8081 to the other session pods; DNS (the proxy's Service name, and the renderer's own address checks);
+#        the proxy on 3128 (requests) and 3129 (revocations, to every replica through its headless Service). Nothing
+#        else: Chrome, the renderer's own fetches and every WebSocket leave only through the proxy, which refuses
+#        loopback, private, link-local and cluster addresses and every port other than 80 (http) and 443 (CONNECT).
+# The proxy's own policy (egress-proxy/deploy/k8s/network-policy.yaml) lets in only these pods.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: browser-renderer-sessions
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: browser-renderer-sessions
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: app
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: app
+      ports:
+        - protocol: TCP
+          port: 8080
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: browser-renderer-sessions
+      ports:
+        - protocol: TCP
+          port: 8081
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - protocol: TCP
+          port: 8081
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: browser-renderer-sessions
+      ports:
+        - protocol: TCP
+          port: 8081
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: browser-egress-proxy
+      ports:
+        - protocol: TCP
+          port: 3128
+        - protocol: TCP
+          port: 3129

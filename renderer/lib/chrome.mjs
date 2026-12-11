@@ -1,12 +1,28 @@
 // One Google Chrome per process (channel "chrome", headed in Xvfb, driven by Patchright), shared by the stateless
 // renders and the sessions of the same process. Contexts isolate the jobs from each other.
+import fs from 'node:fs';
+import path from 'node:path';
 import { chromium } from 'patchright';
 
-import { chromeArguments, chromeSandboxFromEnv, LOCALE, TIMEZONE } from './chrome-arguments.mjs';
-import { inspectChromeSandbox, readSandboxViolations, SANDBOX_MISMATCH, SANDBOX_ON, SANDBOX_RECHECK_INTERVAL_MS, SANDBOX_UNKNOWN } from './chrome-sandbox-state.mjs';
+import { chromeArguments, chromeSandboxFromEnv, LOCALE, rendererCapsFromEnv, TIMEZONE } from './chrome-arguments.mjs';
+import { PROXY_BYPASS } from './egress-proxy.mjs';
+import { inspectChromeSandbox, readChromeProcessTree, readSandboxViolations, SANDBOX_MISMATCH, SANDBOX_ON, SANDBOX_RECHECK_INTERVAL_MS, SANDBOX_UNKNOWN } from './chrome-sandbox-state.mjs';
 import { DOWNLOADS } from './session/downloads.mjs';
 
-export { chromeArguments, chromeSandboxFromEnv, LOCALE, TIMEZONE };
+export { chromeArguments, chromeSandboxFromEnv, LOCALE, rendererCapsFromEnv, TIMEZONE };
+
+/** The only variables Chrome's processes get (B-B6): no token, key or setting of the renderer reaches them. */
+export const CHROME_ENVIRONMENT_VARIABLES = ['PATH', 'HOME', 'DISPLAY', 'XAUTHORITY', 'LANG', 'TZ'];
+
+/**
+ * Chrome's own environment: the variables of CHROME_ENVIRONMENT_VARIABLES that are set, nothing else (Playwright
+ * otherwise hands Chrome the whole environment of the renderer).
+ *
+ * @param {Record<string, string|undefined>} env
+ * @returns {Record<string, string>}
+ */
+export const chromeEnvironment = (env = process.env) => Object.fromEntries(CHROME_ENVIRONMENT_VARIABLES
+  .filter(name => typeof env[name] === 'string' && env[name] !== '').map(name => [name, env[name]]));
 
 /** The sandbox state read from the processes of each launched Chrome (chromeSandboxStateOf()). */
 const sandboxStates = new WeakMap();
@@ -24,15 +40,21 @@ export const chromeSandboxStateOf = browser => (browser ? sandboxStates.get(brow
  * own default switches unless it is `true`, so leaving `--no-sandbox` out of `args` alone keeps no sandbox. No
  * `ignoreDefaultArgs`: the default switches stay as the library computes them from `chromiumSandbox`.
  *
- * @param {{sandbox: boolean, headless: boolean}} options
+ * `env`: Chrome's own minimal environment (chromeEnvironment()). `rendererCaps`: the pod-wide heap and Wasm caps of
+ * every renderer. `proxyServer`: with the egress proxy, the proxy of every request outside a context with a proxy of
+ * its own (no credential: the proxy answers 407, so such a request fails), loopback and link-local not bypassed.
+ *
+ * @param {{sandbox: boolean, headless: boolean, rendererCaps?: {heapBytes: number, wasmBytes: number}|null, proxyServer?: string|null, env?: Record<string, string>}} options
  * @returns {object}
  */
-export const chromeLaunchOptions = ({ sandbox, headless }) => ({
+export const chromeLaunchOptions = ({ sandbox, headless, rendererCaps = null, proxyServer = null, env = chromeEnvironment() }) => ({
   channel: 'chrome',
   headless,
   chromiumSandbox: sandbox,
+  env,
   ...(DOWNLOADS.directory ? { downloadsPath: DOWNLOADS.directory } : {}),
-  args: chromeArguments({ sandbox }),
+  ...(proxyServer ? { proxy: { server: proxyServer, bypass: PROXY_BYPASS } } : {}),
+  args: chromeArguments({ sandbox, rendererCaps }),
   handleSIGINT: false,
   handleSIGTERM: false,
   handleSIGHUP: false,
@@ -49,19 +71,22 @@ export const chromeLaunchOptions = ({ sandbox, headless }) => ({
  * and any other state than `on` the launch fails as well, and Chrome is closed: the renderer never runs a Chrome it
  * would report as sandboxed while it is not.
  *
- * @param {{sandbox: boolean, headless?: boolean, launch?: Function, inspectSandbox?: Function}} options headless only
- *   for local runs without a display; launch: the browser launch, inspectSandbox: the process check (tests stub both)
+ * @param {{sandbox: boolean, headless?: boolean, rendererCaps?: object|null, proxyServer?: string|null, launch?: Function, inspectSandbox?: Function}} options
+ *   headless only for local runs without a display; rendererCaps, proxyServer: chromeLaunchOptions(); launch: the
+ *   browser launch, inspectSandbox: the process check (tests stub both)
  * @returns {Promise<import('playwright-core').Browser>}
  */
 export const launchChrome = async ({
   sandbox,
   headless = process.env.RENDER_HEADLESS === '1',
+  rendererCaps = null,
+  proxyServer = null,
   launch = options => chromium.launch(options),
   inspectSandbox = browser => inspectChromeSandbox(browser),
 }) => {
   let browser;
   try {
-    browser = await launch(chromeLaunchOptions({ sandbox, headless }));
+    browser = await launch(chromeLaunchOptions({ sandbox, headless, rendererCaps, proxyServer }));
   } catch (error) {
     if (!sandbox) throw error;
     throw new Error(`Chrome did not start with its sandbox (RENDER_CHROME_SANDBOX=1); the renderer never falls back to --no-sandbox. Run the pod under a runtime that allows Chrome's sandbox (gVisor) or set RENDER_CHROME_SANDBOX=0. Cause: ${String(error?.message ?? error).split('\n')[0]}`);
@@ -84,11 +109,12 @@ export const launchChrome = async ({
 /**
  * Reads a Chrome judged `on` again on a timer (readSandboxViolations()): the processes it starts later (new renderers
  * for new pages, utility processes) are judged too, not only the probe page's renderer of the launch. On a violation
- * the state becomes `mismatch` with the reasons (health and metric report it at once) and `onViolation` is called once;
- * the server ends the process when the setting asks for the sandbox. Nothing is watched for a Chrome not judged `on`.
+ * the state becomes `mismatch` with the reasons (health and metric report it at once) and `onViolation(reasons,
+ * offenders)` is called once with the process ids that broke it; the server kills them, turns not ready and ends the
+ * process when the setting asks for the sandbox. Nothing is watched for a Chrome not judged `on`.
  *
  * @param {object} browser
- * @param {{onViolation: Function, intervalMs?: number, procRoot?: string}} options
+ * @param {{onViolation: (reasons: string[], offenders: number[]) => void, intervalMs?: number, procRoot?: string}} options
  * @returns {() => void} stops the watch
  */
 export const watchChromeSandbox = (browser, { onViolation, intervalMs = SANDBOX_RECHECK_INTERVAL_MS, procRoot = '/proc' }) => {
@@ -101,8 +127,66 @@ export const watchChromeSandbox = (browser, { onViolation, intervalMs = SANDBOX_
     if (read.violations.length === 0) return;
     clearInterval(timer);
     sandboxStates.set(browser, { state: SANDBOX_MISMATCH, reasons: read.violations, rootPids: sandboxState.rootPids });
-    onViolation(read.violations);
+    onViolation(read.violations, read.offenders ?? []);
   }, intervalMs);
   timer.unref?.();
   return () => clearInterval(timer);
+};
+
+/** What every renderer process gets as `oom_score_adj` (the browser process, node and Xvfb keep theirs). */
+export const RENDERER_OOM_SCORE_ADJ = 1000;
+/** How often new renderers get it (a renderer starts with Chrome's own value, 300 for a page in front). */
+export const RENDERER_OOM_INTERVAL_MS = 5000;
+
+/**
+ * Sets `oom_score_adj` of every renderer of the tree to RENDERER_OOM_SCORE_ADJ, so under memory pressure the kernel
+ * kills page processes before the browser process, node or Xvfb. Chrome may lower a renderer's value again when its
+ * page comes to the front; the next round raises it again.
+ *
+ * @param {{rootPids: number[], procRoot?: string}} options
+ * @returns {{renderers: number, applied: number, failed: number, errors: string[]}}
+ */
+export const applyRendererOomScores = ({ rootPids, procRoot = '/proc' }) => {
+  const processes = readChromeProcessTree({ rootPids, procRoot }) ?? [];
+  const renderers = processes.filter(entry => entry.type === 'renderer');
+  const errors = [];
+  let applied = 0;
+  for (const { pid } of renderers) {
+    const file = path.join(procRoot, String(pid), 'oom_score_adj');
+    try {
+      if (Number.parseInt(fs.readFileSync(file, 'utf8'), 10) !== RENDERER_OOM_SCORE_ADJ) fs.writeFileSync(file, String(RENDERER_OOM_SCORE_ADJ));
+      applied++;
+    } catch (error) {
+      if (error?.code !== 'ENOENT' && error?.code !== 'ESRCH') errors.push(`renderer ${pid}: ${error?.code ?? error?.message}`);
+    }
+  }
+  return { renderers: renderers.length, applied, failed: errors.length, errors };
+};
+
+/**
+ * Applies the renderer OOM policy now and every RENDERER_OOM_INTERVAL_MS. The state (`applied` while every renderer
+ * got it, `failing` with the errors, `unknown` without /proc) is reported by `/healthz` (`rendererOomScore`); a
+ * failure is logged once per change, never silent.
+ *
+ * @param {object} browser
+ * @param {{log: Function, intervalMs?: number, procRoot?: string}} options
+ * @returns {{state: () => object, stop: () => void}}
+ */
+export const watchRendererOomScores = (browser, { log, intervalMs = RENDERER_OOM_INTERVAL_MS, procRoot = '/proc' }) => {
+  const rootPids = sandboxStates.get(browser)?.rootPids ?? [];
+  let current = { policy: RENDERER_OOM_SCORE_ADJ, state: rootPids.length ? 'applied' : 'unknown', renderers: 0, errors: [] };
+  const round = () => {
+    if (!rootPids.length) return;
+    const outcome = applyRendererOomScores({ rootPids, procRoot });
+    const state = outcome.failed > 0 ? 'failing' : 'applied';
+    if (state !== current.state) {
+      if (state === 'failing') log('error', 'renderer OOM score not applied: under memory pressure the kernel may kill the browser process before the pages', { errors: outcome.errors.slice(0, 5) });
+      else log('info', 'renderer OOM score applied again', { renderers: outcome.renderers });
+    }
+    current = { policy: RENDERER_OOM_SCORE_ADJ, state, renderers: outcome.renderers, errors: outcome.errors.slice(0, 5) };
+  };
+  round();
+  const timer = setInterval(round, intervalMs);
+  timer.unref?.();
+  return { state: () => current, stop: () => clearInterval(timer) };
 };

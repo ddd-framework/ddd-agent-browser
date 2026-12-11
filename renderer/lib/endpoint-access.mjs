@@ -37,8 +37,8 @@ export const createMetricsAccess = ({ token }) => {
   };
 };
 
-/** The /healthz fields only an authenticated caller sees (they name caller classes or the sandbox state). */
-export const PRIVATE_HEALTH_FIELDS = ['sessions', 'caps', 'chromeSandbox', 'chromeSandboxState', 'chromeSandboxRequired'];
+/** The /healthz fields only an authenticated caller sees (they name caller classes, the sandbox, proxy and memory state). */
+export const PRIVATE_HEALTH_FIELDS = ['sessions', 'caps', 'chromeSandbox', 'chromeSandboxState', 'chromeSandboxRequired', 'egressProxy', 'rendererCaps', 'rendererOomScore'];
 
 /**
  * @param {object} health The full /healthz answer

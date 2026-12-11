@@ -32,11 +32,14 @@ import { refererHeader } from './lib/referer.mjs';
 import { getCookieFiltersEngine } from './lib/consent.mjs';
 import { CallerRegistry } from './lib/callers.mjs';
 import { FIXTURE_HOSTS } from './lib/guard.mjs';
-import { chromeSandboxFromEnv, chromeSandboxStateOf, launchChrome, watchChromeSandbox } from './lib/chrome.mjs';
+import { chromeSandboxFromEnv, chromeSandboxStateOf, launchChrome, rendererCapsFromEnv, watchChromeSandbox, watchRendererOomScores } from './lib/chrome.mjs';
+import { EgressFetchAgents, egressProxySettingsFromEnv, refuseServerChallengesWithProxyCredentials, resolveProxyEndpoint, runAsEgressTenant, runEgressSelfTest, setActiveEgressProxy } from './lib/egress-proxy.mjs';
+import { setProxyEndpoint } from './lib/guard.mjs';
+import { forgetSecretEnvironment, secretFromEnvOrFile } from './lib/secret-files.mjs';
 import { createMetricsAccess, healthViewFor } from './lib/endpoint-access.mjs';
 import { SessionManager, sessionLimitsFromEnv } from './lib/session/manager.mjs';
 import { SESSION_ACTIONS, validateSessionRequest } from './lib/session/requests.mjs';
-import { formatCause, guardedStream } from './lib/fetch.mjs';
+import { formatCause, guardedStream, setEgressFetchAgents } from './lib/fetch.mjs';
 import { createIncarnation, parseSessionKey } from './lib/peer/session-key.mjs';
 import { createPeers, PEER_HEADER, PEER_TOKEN_HEADER, PEER_STATE_PATH } from './lib/peer/peers.mjs';
 import { decideRoute, isCreate, placeOnPeers, TRY_NEXT_STATUSES } from './lib/peer/router.mjs';
@@ -114,7 +117,21 @@ const isChromeSandboxOn = () => chromeSandboxState() === 'on';
  * its redirect hops are judged only after they were sent; the Chrome path checks every hop before.
  */
 const CAMOUFOX_ENABLED = SERVES_SCREENSHOTS && configured(() => camoufoxEnabledFromEnv(process.env));
-const metricsAccessAllowed = createMetricsAccess({ token: (process.env.RENDER_METRICS_TOKEN ?? '').trim() });
+const METRICS_TOKEN = configured(() => secretFromEnvOrFile(process.env, 'RENDER_METRICS_TOKEN'));
+const metricsAccessAllowed = createMetricsAccess({ token: METRICS_TOKEN });
+/** The pod-wide caps of every renderer (V8 heap and Wasm memory of one isolate; lib/chrome-arguments.mjs) */
+const RENDERER_CAPS = configured(() => rendererCapsFromEnv(process.env));
+/**
+ * The egress proxy (lib/egress-proxy.mjs): null without RENDER_EGRESS_PROXY_URL. With it, every context gets its own
+ * proxy credential, the renderer's own fetches go through it, and the start fails unless its self-test passes.
+ */
+const EGRESS_PROXY = configured(() => egressProxySettingsFromEnv(process.env));
+// Camoufox (Firefox) is launched without the proxy settings of this renderer: with the proxy it would go around it
+if (EGRESS_PROXY && CAMOUFOX_ENABLED) configured(() => { throw new Error('RENDER_CAMOUFOX=1 cannot run with RENDER_EGRESS_PROXY_URL (Camoufox would not use the egress proxy); set RENDER_CAMOUFOX=0'); });
+/** The egress proxy's start check: null before it ran (or without a proxy), else 'passed' */
+let egressSelfTest = null;
+/** The renderer OOM policy watch (lib/chrome.mjs), once Chrome runs */
+let rendererOomWatch = null;
 const MAX_BODY_BYTES = 64 * 1024;
 const REQUEST_TIMEOUT_MS = integerFromEnv('RENDER_REQUEST_TIMEOUT_MS', 60_000);
 const FALLBACK_EXTRA_MS = integerFromEnv('RENDER_FALLBACK_EXTRA_MS', 30_000);
@@ -131,7 +148,7 @@ const INCARNATION = createIncarnation();
 const PEER_SERVICE = SERVES_SESSIONS ? ((process.env.RENDER_PEER_SERVICE ?? '').trim() || null) : null;
 const PEER_MODE = PEER_SERVICE !== null;
 const PEER_PORT = SERVES_SESSIONS ? configured(() => portFromEnv('RENDER_PEER_PORT', 8081)) : null;
-const PEER_TOKEN = SERVES_SESSIONS ? (process.env.RENDER_PEER_TOKEN ?? '').trim() : '';
+const PEER_TOKEN = SERVES_SESSIONS ? configured(() => secretFromEnvOrFile(process.env, 'RENDER_PEER_TOKEN')) : '';
 // a registration on /peer/state is taken without asking back: only the token keeps a stranger from entering the table
 if (PEER_MODE && PEER_TOKEN === '') configured(() => { throw new Error('RENDER_PEER_TOKEN is required with RENDER_PEER_SERVICE (the peers authenticate each other with it)'); });
 const PEER_TOKEN_DIGEST = PEER_TOKEN ? crypto.createHash('sha256').update(PEER_TOKEN).digest() : null;
@@ -143,7 +160,9 @@ if (SERVES_SESSIONS && PEER_PORT !== 0 && PEER_PORT === PORT) configured(() => {
 const FAKE_SESSIONS = SERVES_SESSIONS && process.env.RENDER_TEST_FAKE_SESSIONS === '1';
 const fakeSessions = FAKE_SESSIONS ? await import('./test/fixtures/fake-sessions.mjs') : null;
 
-const callers = new CallerRegistry();
+const callers = configured(() => new CallerRegistry());
+// every secret was read: none stays in this process's environment (Chrome gets an environment of its own anyway)
+forgetSecretEnvironment(process.env);
 const sessionCapFor = callerClass => callers.limit(callerClass, 'MAX_SESSIONS', 3, 1);
 
 // ---- stateless: per class concurrent pages and a bounded queue (beyond it: 429 + Retry-After)
@@ -305,7 +324,7 @@ const handleScreenshot = async (request, response) => {
     hasSlot = true;
     releaseHost = await pacer.acquire(new URL(job.url).hostname, abortController.signal);
     const queuedMs = Date.now() - startedAt;
-    const data = await renderer.render(job, abortController.signal);
+    const data = await renderer.render({ ...job, callerClass }, abortController.signal);
     const { content, ...logged } = data;
     sendJson(response, 200, { status: 200, data });
     log('info', 'rendered', { callerClass, queuedMs, totalMs: Date.now() - startedAt, host: new URL(job.url).hostname, bytes: content ? Math.round(content.length * 0.75) : 0, ...logged, title: undefined });
@@ -644,7 +663,7 @@ const handleFetch = async (request, response) => {
     if (job.userAgent) headers['User-Agent'] = job.userAgent;
     // the page that showed or linked the file, as Chrome would send it (strict-origin-when-cross-origin, no fragment)
     Object.assign(headers, refererHeader(job.referer, job.url));
-    const answer = await guardedStream(job.url, { offset: job.offset, maxBytes: job.maxBytes, idleTimeoutMs: FETCH_IDLE_TIMEOUT_MS, headers });
+    const answer = await runAsEgressTenant(callerClass, () => guardedStream(job.url, { offset: job.offset, maxBytes: job.maxBytes, idleTimeoutMs: FETCH_IDLE_TIMEOUT_MS, headers }));
     reason = answer.reason;
     cause = answer.cause ?? null;
     userAgentRepeated = answer.userAgentRepeated === true;
@@ -693,10 +712,10 @@ const handleFetch = async (request, response) => {
 };
 
 /**
- * Ready once Chrome runs and, with peers, the first peer round ended (whatever it found); a lost peer never changes it,
- * a drain neither. Never again once the shutdown began.
+ * Ready once Chrome runs (with RENDER_CHROME_SANDBOX=1: while its processes read `on`) and, with peers, the first peer
+ * round ended (whatever it found); a lost peer never changes it, a drain neither. Never again once the shutdown began.
  */
-const isReady = () => !closing && isChromeReady() && (!PEER_MODE || (peers?.hasRun ?? false));
+const isReady = () => !closing && isChromeReady() && (FAKE_SESSIONS || !CHROME_SANDBOX || isChromeSandboxOn()) && (!PEER_MODE || (peers?.hasRun ?? false));
 
 const health = () => ({
   status: isReady() ? 'ok' : 'starting',
@@ -709,6 +728,9 @@ const health = () => ({
   chromeSandbox: isChromeSandboxOn(),
   chromeSandboxState: chromeSandboxState(),
   chromeSandboxRequired: CHROME_SANDBOX,
+  egressProxy: { configured: EGRESS_PROXY !== null, selfTest: egressSelfTest },
+  rendererCaps: { heapBytes: RENDERER_CAPS.heapBytes, wasmBytes: RENDERER_CAPS.wasmBytes },
+  rendererOomScore: rendererOomWatch?.state() ?? null,
   ...(sessions ? {
     sessions: sessions.openByClass(),
     pod: { incarnation: INCARNATION },
@@ -818,7 +840,10 @@ const listen = (target, port) => new Promise((resolve, reject) => {
     queueMax: QUEUE_MAX,
     chromeSandboxRequired: CHROME_SANDBOX,
     camoufox: SERVES_SCREENSHOTS ? CAMOUFOX_ENABLED : undefined,
-    metricsToken: SERVES_SESSIONS ? ((process.env.RENDER_METRICS_TOKEN ?? '').trim() ? 'on' : 'off (loopback only)') : undefined,
+    metricsToken: SERVES_SESSIONS ? (METRICS_TOKEN ? 'on' : 'off (loopback only)') : undefined,
+    egressProxy: EGRESS_PROXY ? EGRESS_PROXY.server : 'off',
+    rendererHeapBytes: RENDERER_CAPS.heapBytes,
+    rendererWasmBytes: RENDERER_CAPS.wasmBytes,
   });
   if (FIXTURE_HOSTS.size > 0) log('warn', 'test fixture hosts pass the address guard', { hosts: [...FIXTURE_HOSTS] });
   const peersStarted = peers ? peers.start().then(() => { if (!closing) log('info', 'first peer round', peers.stats()); }) : Promise.resolve();
@@ -831,8 +856,24 @@ const listen = (target, port) => new Promise((resolve, reject) => {
     // a shutdown during the launch exits without waiting for it: Patchright kills the Chrome it is starting on exit
     // with the sandbox on, a Chrome that cannot start sandboxed, or that runs without it by its processes, ends the
     // start (exit 1): never a silent --no-sandbox, never a sandbox reported that the processes do not have
-    const launched = await launchChrome({ sandbox: CHROME_SANDBOX });
+    if (EGRESS_PROXY) {
+      // the proxy's Service address: an answer from any other address went around the proxy (lib/guard.mjs)
+      setProxyEndpoint(await resolveProxyEndpoint(EGRESS_PROXY));
+      setActiveEgressProxy(EGRESS_PROXY);
+      setEgressFetchAgents(new EgressFetchAgents(EGRESS_PROXY));
+    }
+    const launched = await launchChrome({ sandbox: CHROME_SANDBOX, rendererCaps: RENDERER_CAPS, proxyServer: EGRESS_PROXY?.server ?? null });
     if (closing) return;
+    if (EGRESS_PROXY) {
+      // a site's own login challenge never gets the proxy credential; then the proxy must refuse a forged credential,
+      // accept the context's own, and refuse loopback (no bypass) — else the start fails
+      await refuseServerChallengesWithProxyCredentials(launched);
+      const selfTest = await runEgressSelfTest(launched, EGRESS_PROXY, { loopbackPort: port });
+      if (closing) return;
+      egressSelfTest = 'passed';
+      log('info', 'egress proxy self-test passed', { proxy: EGRESS_PROXY.server, steps: selfTest.steps });
+    }
+    rendererOomWatch = watchRendererOomScores(launched, { log });
     const chrome = await renderer.start(launched);
     chrome.on('disconnected', () => {
       // closeAndExit closes Chrome itself: a wanted shutdown ends with 0, only an unexpected loss with 1
@@ -845,9 +886,19 @@ const listen = (target, port) => new Promise((resolve, reject) => {
     // the processes Chrome starts later (a renderer per new page) are read again on a timer: a renderer without its
     // filter or a --no-sandbox turns the state to mismatch, and with the sandbox required ends the process (exit 1)
     watchChromeSandbox(chrome, {
-      onViolation: reasons => {
-        log('error', 'chrome runs a process without its sandbox', { sandbox: 'mismatch', sandboxRequired: CHROME_SANDBOX, reasons });
-        if (CHROME_SANDBOX) process.exit(1);
+      onViolation: (reasons, offenders) => {
+        log('error', 'chrome runs a process without its sandbox', { sandbox: 'mismatch', sandboxRequired: CHROME_SANDBOX, reasons, offenders });
+        if (!CHROME_SANDBOX) return;
+        // the offending processes die at once, /healthz turns 503 (isReady() reads the state), and the process ends
+        // after its sessions closed: the orchestrator starts a clean Chrome
+        for (const pid of offenders) {
+          try {
+            process.kill(pid, 'SIGKILL');
+          } catch (error) {
+            log('error', 'an unsandboxed chrome process could not be killed', { pid, error: String(error.message ?? error) });
+          }
+        }
+        void (sessions?.closeAll('sandboxLost') ?? Promise.resolve()).finally(() => process.exit(1));
       },
     });
     if (sandboxState?.state !== 'on') log('warn', 'chrome runs without its sandbox: one renderer exploit reaches every session of this pod (RENDER_CHROME_SANDBOX=1 under gVisor)', { sandbox: sandboxState?.state ?? null, reasons: sandboxState?.reasons ?? [] });

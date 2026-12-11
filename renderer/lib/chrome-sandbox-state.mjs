@@ -31,6 +31,32 @@ const readText = file => {
  */
 export const splitCommandLine = cmdline => cmdline.split(/[\0\s]+/).filter(token => token !== '');
 
+/**
+ * Switches no Chrome process may carry while the sandbox counts as on: `--no-sandbox` turns it off,
+ * `--renderer-cmd-prefix` starts renderers through a wrapper outside the zygote (so without the zygote's namespace and
+ * seccomp sandbox), `--no-zygote` and `--single-process` run renderers without the zygote or inside the browser process.
+ * `--no-zygote-sandbox` (the unsandboxed zygote of the GPU process) is none of them.
+ */
+export const FORBIDDEN_SANDBOX_SWITCHES = ['--no-sandbox', '--renderer-cmd-prefix', '--no-zygote', '--single-process'];
+
+/**
+ * @param {string[]} switches
+ * @returns {string[]} the forbidden switches among them (`--renderer-cmd-prefix=env` counts as `--renderer-cmd-prefix`)
+ */
+export const findForbiddenSandboxSwitches = switches => FORBIDDEN_SANDBOX_SWITCHES
+  .filter(forbidden => switches.some(token => token === forbidden || token.startsWith(`${forbidden}=`)));
+
+/** The namespaces a sandboxed renderer must not share with the browser process. */
+export const SANDBOX_NAMESPACES = ['pid', 'net', 'user'];
+
+const readLink = file => {
+  try {
+    return fs.readlinkSync(file);
+  } catch {
+    return null;
+  }
+};
+
 const statusField = (status, name) => {
   const match = new RegExp(`^${name}:\\s*(\\S+)`, 'm').exec(status);
   return match ? match[1] : null;
@@ -42,7 +68,10 @@ const statusField = (status, name) => {
  * `seccompFilters` is `Seccomp_filters` (the number of seccomp filters attached, Linux 5.9 and later), null where the
  * kernel does not name it.
  *
- * @typedef {{pid: number, parentPid: number|null, type: string, noSandbox: boolean, seccomp: number|null, seccompFilters: number|null}} ChromeProcess
+ * `namespaces` are the targets of /proc/<pid>/ns/{pid,net,user,mnt} (`net:[4026534322]`), null each where unreadable;
+ * `forbiddenSwitches` the switches of FORBIDDEN_SANDBOX_SWITCHES the process carries.
+ *
+ * @typedef {{pid: number, parentPid: number|null, type: string, noSandbox: boolean, forbiddenSwitches: string[], seccomp: number|null, seccompFilters: number|null, namespaces: {pid: string|null, net: string|null, user: string|null, mnt: string|null}}} ChromeProcess
  */
 
 /**
@@ -65,6 +94,8 @@ const readProcess = (procRoot, pid) => {
     type: typeSwitch ? typeSwitch.slice('--type='.length) : 'browser',
     // the exact switch: `--no-zygote-sandbox` (the unsandboxed zygote for the GPU process) is no `--no-sandbox`
     noSandbox: switches.includes('--no-sandbox'),
+    forbiddenSwitches: findForbiddenSandboxSwitches(switches),
+    namespaces: Object.fromEntries(['pid', 'net', 'user', 'mnt'].map(name => [name, readLink(path.join(procRoot, String(pid), 'ns', name))])),
     seccomp: Number.isInteger(seccomp) ? seccomp : null,
     seccompFilters: Number.isInteger(seccompFilters) ? seccompFilters : null,
   };
@@ -166,11 +197,48 @@ const describeSeccomp = (entry, browserProcess) => {
 };
 
 /**
+ * The namespaces a renderer shares with the browser process, or cannot be read: a renderer in Chrome's namespace sandbox
+ * runs in pid, net and user namespaces of its own (the zygote creates them), so its pages see neither the pod's
+ * processes nor its network (Xvfb's abstract socket, loopback listeners) and hold no capability of the pod.
+ *
+ * @param {ChromeProcess} renderer
+ * @param {ChromeProcess|null} browserProcess
+ * @returns {string[]} e.g. `['net shared with the browser process', 'user unreadable']`, empty when every one differs
+ */
+export const findSharedRendererNamespaces = (renderer, browserProcess) => SANDBOX_NAMESPACES.flatMap(name => {
+  const own = renderer.namespaces?.[name] ?? null;
+  const browsers = browserProcess?.namespaces?.[name] ?? null;
+  if (own === null || browsers === null) return [`${name} namespace unreadable`];
+  return own === browsers ? [`${name} namespace shared with the browser process`] : [];
+});
+
+/**
+ * Whether a renderer runs sandboxed: a seccomp-bpf filter of its own (runsUnderOwnSeccompFilter()) and pid, net and
+ * user namespaces different from the browser process's (findSharedRendererNamespaces()).
+ *
+ * @param {ChromeProcess} renderer
+ * @param {ChromeProcess|null} browserProcess
+ * @returns {boolean}
+ */
+export const runsSandboxed = (renderer, browserProcess) => runsUnderOwnSeccompFilter(renderer, browserProcess)
+  && findSharedRendererNamespaces(renderer, browserProcess).length === 0;
+
+/** Why a renderer does not run sandboxed, one text. */
+const describeRenderer = (entry, browserProcess) => {
+  const parts = [];
+  if (!runsUnderOwnSeccompFilter(entry, browserProcess)) parts.push(describeSeccomp(entry, browserProcess));
+  parts.push(...findSharedRendererNamespaces(entry, browserProcess));
+  return `renderer ${entry.pid} runs with ${parts.join(', ')}`;
+};
+
+/**
  * The effective state from the process tree.
  *
- * - `on`: no Chrome process carries `--no-sandbox`, and every renderer (the zygote's children) runs under a
+ * - `on`: no Chrome process carries a forbidden switch (FORBIDDEN_SANDBOX_SWITCHES: `--no-sandbox`,
+ *   `--renderer-cmd-prefix`, `--no-zygote`, `--single-process`), and every renderer (the zygote's children) runs under a
  *   seccomp-bpf filter of its own (`Seccomp: 2` with more `Seccomp_filters` than the browser process:
- *   runsUnderOwnSeccompFilter());
+ *   runsUnderOwnSeccompFilter()) and in pid, net and user namespaces other than the browser process's
+ *   (findSharedRendererNamespaces(); unreadable counts as shared);
  * - `off`: every Chrome process carries `--no-sandbox` and no renderer runs under a filter of its own;
  * - `mismatch`: anything between (a switch on some processes only, no `--no-sandbox` but a renderer without its own
  *   filter, no renderer to judge, no browser process in the tree);
@@ -186,16 +254,19 @@ export const judgeChromeSandbox = (processes, { rootPids = null } = {}) => {
   if (processes.length === 0) return { state: SANDBOX_UNKNOWN, reasons: ['no Chrome browser process found'], processes: [] };
   const browserProcess = processes.find(entry => (rootPids ? rootPids.includes(entry.pid) : entry.type === 'browser')) ?? null;
   const withoutSandbox = processes.filter(entry => entry.noSandbox);
+  const withForbiddenSwitch = processes.filter(entry => (entry.forbiddenSwitches ?? []).some(token => token !== '--no-sandbox'));
   const renderers = processes.filter(entry => entry.type === 'renderer');
   const filtered = renderers.filter(entry => runsUnderOwnSeccompFilter(entry, browserProcess));
+  const sandboxed = renderers.filter(entry => runsSandboxed(entry, browserProcess));
   const reasons = [];
   if (browserProcess === null) reasons.push('the browser process itself was not read');
   if (withoutSandbox.length > 0) reasons.push(`--no-sandbox on ${withoutSandbox.length} of ${processes.length} Chrome processes (${withoutSandbox.map(entry => `${entry.type} ${entry.pid}`).join(', ')})`);
+  for (const entry of withForbiddenSwitch) reasons.push(`${entry.forbiddenSwitches.filter(token => token !== '--no-sandbox').join(', ')} on ${entry.type} ${entry.pid} (renderers outside the zygote's sandbox)`);
   if (renderers.length === 0) reasons.push('no renderer process to read its seccomp state from');
   for (const entry of renderers) {
-    if (!filtered.includes(entry)) reasons.push(`renderer ${entry.pid} runs with ${describeSeccomp(entry, browserProcess)}`);
+    if (!sandboxed.includes(entry)) reasons.push(describeRenderer(entry, browserProcess));
   }
-  if (browserProcess !== null && withoutSandbox.length === 0 && renderers.length > 0 && filtered.length === renderers.length) return { state: SANDBOX_ON, reasons: [], processes };
+  if (browserProcess !== null && withoutSandbox.length === 0 && withForbiddenSwitch.length === 0 && renderers.length > 0 && sandboxed.length === renderers.length) return { state: SANDBOX_ON, reasons: [], processes };
   if (withoutSandbox.length === processes.length && filtered.length === 0) return { state: SANDBOX_OFF, reasons, processes };
   return { state: SANDBOX_MISMATCH, reasons, processes };
 };
@@ -218,7 +289,7 @@ export const inspectChromeSandbox = async (browser, { procRoot = '/proc', waitMs
     const deadline = Date.now() + waitMs;
     for (;;) {
       const verdict = judgeChromeSandbox(readChromeProcessTree({ rootPids, procRoot }), { rootPids });
-      // a mismatch may be a page process still starting (seccomp comes with its start): read again until the deadline
+      // a mismatch may be a page process still starting (seccomp and namespaces come with its start): read again until the deadline
       if (verdict.state === SANDBOX_ON || verdict.state === SANDBOX_OFF || Date.now() >= deadline) return { ...verdict, rootPids };
       await new Promise(resolve => setTimeout(resolve, 200));
     }
@@ -232,26 +303,31 @@ export const SANDBOX_RECHECK_INTERVAL_MS = 30_000;
 
 /**
  * The processes a Chrome judged `on` started later, read again without a probe page: every new renderer, utility or
- * zygote child. A violation: a Chrome process with `--no-sandbox`; a renderer without a filter of its own in two reads
- * in a row (a renderer just forked from the zygote takes a moment until its filter is on, so one read alone is no
- * proof); /proc no longer readable. No browser process left is no violation here (Chrome's disconnect ends the
+ * zygote child. A violation: a Chrome process with a forbidden switch (FORBIDDEN_SANDBOX_SWITCHES); a renderer without
+ * a filter of its own or sharing a namespace with the browser process in two reads in a row (a renderer just forked
+ * from the zygote takes a moment until its filter and its pid namespace are on, so one read alone is no proof); /proc
+ * no longer readable. `offenders` are the process ids of the violations (the server kills them). No browser process left is no violation here (Chrome's disconnect ends the
  * renderer process). No renderer is no violation either (no page open).
  *
  * @param {{rootPids: number[], procRoot?: string, suspects?: Set<number>}} options suspects: the renderers without
  *   their own filter in the previous read
- * @returns {{violations: string[], suspects: Set<number>}}
+ * @returns {{violations: string[], offenders: number[], suspects: Set<number>}}
  */
 export const readSandboxViolations = ({ rootPids, procRoot = '/proc', suspects = new Set() }) => {
   const processes = readChromeProcessTree({ rootPids, procRoot });
-  if (processes === null) return { violations: ['the Chrome processes can no longer be read from /proc'], suspects: new Set() };
+  if (processes === null) return { violations: ['the Chrome processes can no longer be read from /proc'], offenders: [], suspects: new Set() };
   const browserProcess = processes.find(entry => rootPids.includes(entry.pid)) ?? null;
-  if (browserProcess === null) return { violations: [], suspects: new Set() };
-  const violations = processes.filter(entry => entry.noSandbox).map(entry => `--no-sandbox on ${entry.type} ${entry.pid}`);
+  if (browserProcess === null) return { violations: [], offenders: [], suspects: new Set() };
+  const switchOffenders = processes.filter(entry => (entry.forbiddenSwitches ?? []).length > 0);
+  const violations = switchOffenders.map(entry => `${entry.forbiddenSwitches.join(', ')} on ${entry.type} ${entry.pid}`);
+  const offenders = switchOffenders.map(entry => entry.pid);
   const nextSuspects = new Set();
   for (const entry of processes) {
-    if (entry.type !== 'renderer' || runsUnderOwnSeccompFilter(entry, browserProcess)) continue;
-    if (suspects.has(entry.pid)) violations.push(`renderer ${entry.pid} runs with ${describeSeccomp(entry, browserProcess)}`);
-    else nextSuspects.add(entry.pid);
+    if (entry.type !== 'renderer' || runsSandboxed(entry, browserProcess)) continue;
+    if (suspects.has(entry.pid)) {
+      violations.push(describeRenderer(entry, browserProcess));
+      offenders.push(entry.pid);
+    } else nextSuspects.add(entry.pid);
   }
-  return { violations, suspects: nextSuspects };
+  return { violations, offenders: [...new Set(offenders)], suspects: nextSuspects };
 };

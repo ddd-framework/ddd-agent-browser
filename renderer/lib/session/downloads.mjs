@@ -30,7 +30,10 @@ import { SETTINGS } from '../settings.mjs';
 
 /**
  * The renderer's own downloads directory (Chrome's `downloadsPath`): `RENDER_DOWNLOADS_DIR`, else a fresh private
- * directory below the temp directory; null when it cannot be made or written (click downloads are then refused).
+ * directory below the temp directory; mode 0700 and owned by the renderer's uid (set and checked at the start); null when
+ * it cannot be made, written or kept private (click downloads are then refused). One directory for every context: a
+ * directory per context is not used, because Playwright names and tracks every download by one browser-wide path, and
+ * the size watch is bound to that path (createDownloadSizeWatch()). The API never takes a file name or path.
  *
  * @param {Record<string, string|undefined>} env
  * @returns {{directory: string|null, reason: string|null}}
@@ -46,6 +49,12 @@ export const prepareDownloadsDirectory = (env = process.env) => {
       directory = fs.mkdtempSync(path.join(os.tmpdir(), 'renderer-downloads-'));
     }
     if (!fs.statSync(directory).isDirectory()) return { directory: null, reason: `${directory} is not a directory` };
+    // one directory for every context (Playwright keeps one downloads path per browser and names each file by the
+    // download's GUID): private to the renderer's uid, never another uid's, nothing else may list or read it
+    fs.chmodSync(directory, 0o700);
+    const stat = fs.statSync(directory);
+    if ((stat.mode & 0o777) !== 0o700) return { directory: null, reason: `${directory} is not private (mode ${(stat.mode & 0o777).toString(8)}, 700 needed)` };
+    if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) return { directory: null, reason: `${directory} belongs to uid ${stat.uid}, not to the renderer (${process.getuid()})` };
     fs.accessSync(directory, fs.constants.R_OK | fs.constants.W_OK);
     return { directory, reason: null };
   } catch (error) {

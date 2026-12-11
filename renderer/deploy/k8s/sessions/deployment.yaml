@@ -36,11 +36,13 @@ spec:
       # RENDER_DRAIN_TIMEOUT_SECONDS (600) + 30 s for closing the sessions and Chrome + 5 s preStop (the grace period
       # starts with the preStop hook)
       terminationGracePeriodSeconds: 635
-      # under gVisor (and only there) Chrome's sandbox can run: set the RuntimeClass and RENDER_CHROME_SANDBOX=1, and
-      # load no seccomp profile inside the sandbox: current runsc loads the pod's profile there (--oci-seccomp, on by
-      # default), RuntimeDefault refuses Chrome's user namespaces and gVisor names no Seccomp_filters, so the renderer
-      # ends its start (state mismatch). Either runsc --oci-seccomp=false, or seccompProfile Unconfined below for the
-      # gVisor pod (gVisor's own host-side filter stays)
+      # under gVisor (and only there) Chrome's sandbox can run: set the RuntimeClass and RENDER_CHROME_SANDBOX=1. The
+      # pod's seccomp profile matters only where runsc applies it INSIDE the sandbox (runsc --oci-seccomp): then
+      # RuntimeDefault refuses Chrome's user namespaces, the browser process shows a filter, gVisor names no
+      # Seccomp_filters, and the renderer ends its start (state mismatch); turn --oci-seccomp off or use
+      # seccompProfile Unconfined (refused in a namespace that enforces Pod Security `restricted`). Without
+      # --oci-seccomp, RuntimeDefault stays a host-side profile and the sandbox starts (measured on a dev cluster:
+      # state on, idle pod about 950 MiB). Try on a dev deployment first and read /healthz chromeSandboxState.
       # runtimeClassName: gvisor
       securityContext:
         runAsNonRoot: true
@@ -71,26 +73,39 @@ spec:
             # open sessions per caller class AND per pod (total = replicas × this)
             - name: RENDER_MAX_SESSIONS_PROD
               value: "4"
-            - name: RENDER_TOKENS_PROD
-              valueFrom:
-                secretKeyRef:
-                  name: browser-renderer-tokens
-                  key: prod
+            # tokens as files (the Secret mounted below), never in the environment: RENDER_TOKENS_<CLASS>_FILE (one
+            # token per line or comma-separated), RENDER_PEER_TOKEN_FILE, RENDER_METRICS_TOKEN_FILE. The variables
+            # without _FILE still work; both for one token stop the start
+            - name: RENDER_TOKENS_PROD_FILE
+              value: /var/run/secrets/browser-renderer/prod
             # required in peer mode (the start fails without it): the same value on every pod; the NetworkPolicy is the
             # second lock. A new value is a replacement of all pods, never a rolling update (old and new pods refuse
             # each other: 502, podGone)
-            - name: RENDER_PEER_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: browser-renderer-tokens
-                  key: peer
+            - name: RENDER_PEER_TOKEN_FILE
+              value: /var/run/secrets/browser-renderer/peer
             # GET /metrics on 8081 needs `Authorization: Bearer <this>` (the scrape job's credentials); without it only
             # a request from inside the pod (loopback) reads the metrics
-            - name: RENDER_METRICS_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: browser-renderer-tokens
-                  key: metrics
+            - name: RENDER_METRICS_TOKEN_FILE
+              value: /var/run/secrets/browser-renderer/metrics
+            # pod-wide caps of every renderer: the V8 heap and one WebAssembly memory of one isolate (default 2 GiB and
+            # 1 GiB). A page above them crashes its own renderer, never the pod; they do not bound native memory
+            # (canvas, buffers) nor the sum over a page's workers
+            # - name: RENDER_RENDERER_HEAP_BYTES
+            #   value: "2147483648"
+            # - name: RENDER_RENDERER_WASM_BYTES
+            #   value: "1073741824"
+            # the egress proxy (egress-proxy/ of this package, opt-in in 1.1.0): with it every browser context gets its
+            # own proxy credential and the pod's only way out is the proxy; use network-policy-egress-proxy.yaml instead
+            # of network-policy.yaml, and add the key and control token (Secret browser-egress-proxy-keys, the same as the
+            # proxy's) to the mounted files. The start fails unless the proxy's self-test passes
+            # - name: RENDER_EGRESS_PROXY_URL
+            #   value: http://browser-egress-proxy:3128
+            # - name: RENDER_EGRESS_PROXY_CONTROL_URL
+            #   value: http://browser-egress-proxy-control:3129
+            # - name: RENDER_EGRESS_PROXY_KEY_FILE
+            #   value: /var/run/secrets/browser-egress-proxy/key
+            # - name: RENDER_EGRESS_PROXY_CONTROL_TOKEN_FILE
+            #   value: /var/run/secrets/browser-egress-proxy/control-token
             # Chrome's sandbox: 0 (the default) under runc with the RuntimeDefault seccomp profile, where it cannot start.
             # Without it one renderer exploit reaches every session of the pod. 1 only under a runtime that allows it
             # (gVisor: runtimeClassName below), tried on a dev deployment first; a Chrome that cannot start sandboxed,
@@ -102,8 +117,9 @@ spec:
           # With RENDER_MAX_SESSIONS_<CLASS> = 4 (and a second class beside it) a pod holds up to 8 contexts plus Chrome's
           # own processes, Xvfb and node. The limits keep one pod from taking a node: over the memory limit the
           # container is ended (OOMKilled) and its sessions answer podGone; the memory-backed /dev/shm below counts
-          # against the memory limit too. Under gVisor an idle pod already uses about 920 MiB (about 330 MiB under
-          # runc): plan the limits for that base. Measure with the host's own load and adjust.
+          # against the memory limit too. Under gVisor an idle pod already uses about 920–950 MiB (about 330 MiB under
+          # runc): plan the limits for that base. Renderers run with oom_score_adj 1000 (set by the renderer), so the
+          # kernel takes page processes first; under gVisor a pod-wide OOM may still end the whole pod (B0 measures). Measure with the host's own load and adjust.
           resources:
             requests:
               cpu: "1"
@@ -140,6 +156,13 @@ spec:
               mountPath: /tmp
             - name: shm
               mountPath: /dev/shm
+            - name: tokens
+              mountPath: /var/run/secrets/browser-renderer
+              readOnly: true
+            # with the egress proxy:
+            # - name: egress-proxy
+            #   mountPath: /var/run/secrets/browser-egress-proxy
+            #   readOnly: true
       volumes:
         # /tmp holds the downloads directory (click downloads, at most RENDER_DOWNLOAD_SESSION_BYTES per session) and
         # Chrome's temporary files: over sizeLimit the pod is evicted, so a page cannot fill the node's disk
@@ -150,3 +173,17 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: 1Gi
+        # readable by the renderer's group (fsGroup 1000) only
+        - name: tokens
+          secret:
+            secretName: browser-renderer-tokens
+            defaultMode: 0440
+            items:
+              - { key: prod, path: prod }
+              - { key: peer, path: peer }
+              - { key: metrics, path: metrics }
+        # with the egress proxy (keys `key` and `control-token`):
+        # - name: egress-proxy
+        #   secret:
+        #     secretName: browser-egress-proxy-keys
+        #     defaultMode: 0440

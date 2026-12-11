@@ -5,7 +5,7 @@
 # the peer port (README.md beside this file, renderer/README.md "Several session pods").
 #
 # The overlay sets the namespace, the image tag, the Secret `browser-renderer-tokens` (keys `prod`: the caller token,
-# `peer`: the required peer token; never rendered here), the session cap per class, the callers' namespace and labels in the NetworkPolicy, and the resources.
+# `peer`: the required peer token, `metrics`: the scrape token; mounted as files, never rendered here), the session cap per class, the callers' namespace and labels in the NetworkPolicy, and the resources.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: browser-renderer
@@ -18,6 +18,7 @@ resources:
   - service.yaml
   - service-peers.yaml
   - pdb.yaml
+  # with the egress proxy (RENDER_EGRESS_PROXY_URL, egress-proxy/deploy/k8s): network-policy-egress-proxy.yaml instead
   - network-policy.yaml
 images:
   - name: ghcr.io/ddd-framework/ddd-agent-browser-renderer

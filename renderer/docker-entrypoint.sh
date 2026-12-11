@@ -1,5 +1,5 @@
 #!/bin/sh
-# Starts the virtual display for the headed Chrome, then the renderer. Everything writes to /tmp only
+# Starts the virtual display for the headed Chrome (with an access cookie, never `-ac`), then the renderer. Everything writes to /tmp only
 # (read-only root filesystem; /tmp and /dev/shm are emptyDirs).
 #
 # /tmp is an emptyDir: it survives a restart of the container (an OOM kill), and so do the lock file and the socket
@@ -28,7 +28,19 @@ DISPLAY_NUMBER="${DISPLAY#:}"
 DISPLAY_NUMBER="${DISPLAY_NUMBER%%.*}"
 mkdir -p "${RENDERER_TMP_DIR}/.X11-unix" "${RENDERER_TMP_DIR}/home"
 rm -f "${RENDERER_TMP_DIR}/.X${DISPLAY_NUMBER}-lock" "${RENDERER_TMP_DIR}/.X11-unix/X${DISPLAY_NUMBER}"
-Xvfb "$DISPLAY" -screen 0 1920x1080x24 -nolisten tcp -ac >"${RENDERER_TMP_DIR}/xvfb.log" 2>&1 &
+# X access control: a fresh random cookie per start in a file only this uid reads (no `-ac`): a process of the pod
+# without the cookie (and so a page that escaped its renderer into another uid) gets no X connection. Chrome gets
+# XAUTHORITY in its own environment (lib/chrome.mjs chromeEnvironment()).
+export XAUTHORITY="${RENDERER_TMP_DIR}/.Xauthority"
+rm -f "$XAUTHORITY"
+(umask 077 && : >"$XAUTHORITY")
+X_COOKIE="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+if [ "${#X_COOKIE}" -ne 32 ] || ! xauth -q -f "$XAUTHORITY" add "$DISPLAY" MIT-MAGIC-COOKIE-1 "$X_COOKIE"; then
+  echo "{\"level\":\"error\",\"message\":\"startup failed\",\"error\":\"the X access cookie could not be written to ${XAUTHORITY}; renderer not started\"}" >&2
+  exit 1
+fi
+unset X_COOKIE
+Xvfb "$DISPLAY" -screen 0 1920x1080x24 -nolisten tcp -auth "$XAUTHORITY" >"${RENDERER_TMP_DIR}/xvfb.log" 2>&1 &
 XVFB_PID=$!
 # wait until this Xvfb serves the display (at most 10 s)
 DISPLAY_READY=no

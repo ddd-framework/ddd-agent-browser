@@ -34,6 +34,7 @@ import { buildCropPicture, buildPictureSheet, captureMarkedPagePicture, captureM
 import { buildLogoContactSheet, describeLogoCandidate, exportLogoCandidate, findLogoCandidates } from '../analysis/logo.mjs';
 import { formatCause, guardedFetch } from '../fetch.mjs';
 import { SETTINGS, capRequested } from '../settings.mjs';
+import { createContextEgress, revokeContextEgress, runAsEgressTenant } from '../egress-proxy.mjs';
 
 /** The session limits; the environment sets them (lib/settings.mjs, RENDER_SESSION_*). */
 export const SESSION_LIMITS = {
@@ -53,6 +54,8 @@ export const SESSION_LIMITS = {
 const MAX_IMAGE_BYTES = SETTINGS.screenshotMaxBytes;
 const CONSENT_BUDGET_MS = SETTINGS.consentBudgetMs;
 const ACTION_TIMEOUT_MS = SETTINGS.elementActionTimeoutMs;
+/** A second action timeout within this window closes the session (actionTimedOut()). */
+export const ACTION_TIMEOUT_WINDOW_MS = 60_000;
 const PAYMENT_HOSTS = /(^|\.)(stripe\.com|stripe\.network|adyen\.com|adyenpayments\.com|paypal\.com|paypalobjects\.com|braintreegateway\.com|klarna\.com|checkout\.com|mollie\.com|unzer\.com|computop\.com|worldpay\.com|payone\.com|sumup\.com)$/i;
 
 /** How long an attachment response waits for the browser's own download event before it is fetched instead */
@@ -116,6 +119,9 @@ export class BrowserSession {
     this.limits = limits;
     this.guard = new AddressGuard();
     this.tabs = new Map();
+    // tab slots held by pages still being set up (takeTabSlot()), and the ones openTab() reserved for its own page
+    this.tabReservations = 0;
+    this.tabHandovers = 0;
     this.adopting = new Map();
     this.pendingPopupUrls = new WeakMap();
     // the Referer Chrome sent with a popup's first request (aborted until the tab is guarded): its guarded repeat sends it too
@@ -142,6 +148,9 @@ export class BrowserSession {
     this.queue = Promise.resolve();
     this.queued = 0;
     this.context = null;
+    this.egress = null;
+    // when actions ran out of time (actionTimedOut()): a second one within ACTION_TIMEOUT_WINDOW_MS closes the session
+    this.actionTimeouts = [];
     this.captureStore = new CaptureStore();
     this.downloadBytes = 0;
     this.downloadsDuringAction = null;
@@ -176,6 +185,9 @@ export class BrowserSession {
       permissions: SETTINGS.sessionPermissions,
     };
     if (device === 'mobile') Object.assign(contextOptions, { isMobile: true, hasTouch: true });
+    // with the egress proxy: the context's own proxy credential (revoked when the session closes)
+    this.egress = createContextEgress(this.callerClass, this.limits.maxAgeMs / 1000 + 300);
+    if (this.egress) contextOptions.proxy = this.egress.proxy;
     this.context = await this.browser.newContext(contextOptions);
     await this.context.route('**/*', route => this.routeLayer(route));
     this.context.on('page', page => { void this.adoptPage(page); });
@@ -192,7 +204,7 @@ export class BrowserSession {
   }
 
   /**
-   * @param {string} cause idle, maxAge, closed, transferLimit, shutdown, crash
+   * @param {string} cause idle, maxAge, closed, transferLimit, shutdown, crash, actionTimeout, sandboxLost
    */
   async close(cause) {
     if (this.closed) return;
@@ -201,6 +213,7 @@ export class BrowserSession {
     this.captureStore.drop();
     this.log('info', 'session closed', { callerClass: this.callerClass, cause, ageSeconds: Math.round((Date.now() - this.createdAt) / 1000), navigations: this.navigationCount, transferMb: Math.round(this.transferBytes / 1e5) / 10 });
     await this.context?.close().catch(() => {});
+    revokeContextEgress(this.egress, this.log);
   }
 
   /**
@@ -215,11 +228,24 @@ export class BrowserSession {
     const task = this.queue.then(async () => {
       if (this.closed) return outcome('SESSION_GONE', { cause: this.closed.cause });
       this.lastActivity = Date.now();
+      const actionTabId = this.activeTab;
       let timer;
+      let timedOut = false;
+      // the renderer's own fetches of this action go through the egress proxy with this caller's credential; once the
+      // deadline passed, the work's own end (it fails when its tab is closed) no longer answers: the TIMEOUT does
+      const working = Promise.resolve(runAsEgressTenant(this.callerClass, work)).catch(error => {
+        if (timedOut) return new Promise(() => {});
+        throw error;
+      });
       try {
         return await Promise.race([
-          work(),
-          new Promise(resolve => { timer = setTimeout(() => resolve(outcome('TIMEOUT', { message: `no result within ${timeoutMs / 1000} s` })), timeoutMs); }),
+          working,
+          new Promise(resolve => {
+            timer = setTimeout(() => {
+              timedOut = true;
+              void this.actionTimedOut(actionTabId).then(stopped => resolve(outcome('TIMEOUT', { message: `no result within ${timeoutMs / 1000} s`, ...stopped })));
+            }, timeoutMs);
+          }),
         ]);
       } finally {
         clearTimeout(timer);
@@ -230,6 +256,33 @@ export class BrowserSession {
     return task;
   }
 
+  /**
+   * An action ran out of time: its work must not go on in the background. The tab it ran in is closed (Chrome ends the
+   * page and its scripts) and a blank tab opened in its place; a second timeout within ACTION_TIMEOUT_WINDOW_MS closes the
+   * session (cause `actionTimeout`).
+   *
+   * @param {string|null} tabId the tab active when the action started
+   * @returns {Promise<{tabClosed?: string, tabOpened?: string|null, sessionClosed?: boolean}>} for the answer
+   */
+  async actionTimedOut(tabId) {
+    const now = Date.now();
+    this.actionTimeouts = this.actionTimeouts.filter(at => now - at < ACTION_TIMEOUT_WINDOW_MS);
+    this.actionTimeouts.push(now);
+    if (this.actionTimeouts.length > 1) {
+      this.event('actionTimeout', { tab: tabId, closes: 'session' });
+      await this.close('actionTimeout');
+      return { sessionClosed: true };
+    }
+    const tab = tabId ? this.tabs.get(tabId) : null;
+    this.event('actionTimeout', { tab: tabId, closes: tab ? 'tab' : null });
+    if (!tab) return {};
+    this.tabs.delete(tab.id);
+    if (this.activeTab === tab.id) this.activeTab = this.tabs.keys().next().value ?? null;
+    await Promise.race([tab.page.close({ runBeforeUnload: false }).catch(() => {}), sleep(5000)]);
+    const opened = this.tabs.size === 0 ? await this.openTab().catch(() => null) : null;
+    return { tabClosed: tab.id, tabOpened: opened?.id ?? null };
+  }
+
   event(type, fields = {}) {
     this.events.push({ seq: ++this.eventSeq, time: new Date().toISOString(), type, ...fields });
     if (this.events.length > this.limits.maxEvents) this.events.splice(0, this.events.length - this.limits.maxEvents);
@@ -237,9 +290,44 @@ export class BrowserSession {
 
   // ---- tabs and their guards
 
+  /**
+   * Takes a tab slot synchronously, before any await: the slots held are the tabs plus the reservations of pages still
+   * being set up, so simultaneous popups (a page's `window.open` in a loop) and opens never pass the limit together. A
+   * slot handed over by openTab() (reserved before its `newPage`) is taken first.
+   *
+   * @returns {boolean} false when every slot is held
+   */
+  takeTabSlot() {
+    if (this.tabHandovers > 0) {
+      this.tabHandovers--;
+      return true;
+    }
+    if (this.tabs.size + this.tabReservations >= this.limits.maxTabs) return false;
+    this.tabReservations++;
+    return true;
+  }
+
+  /** Gives back a slot taken by takeTabSlot() (the page became a tab, or its setup failed). */
+  releaseTabSlot() {
+    this.tabReservations = Math.max(0, this.tabReservations - 1);
+  }
+
   async openTab() {
-    if (this.tabs.size >= this.limits.maxTabs) return null;
-    const page = await this.context.newPage();
+    // reserved before the first await, handed to the adoption of the page newPage() creates (or of a popup that came
+    // first: then this page needs a slot of its own and may be refused)
+    if (this.tabs.size + this.tabReservations >= this.limits.maxTabs) return null;
+    this.tabReservations++;
+    this.tabHandovers++;
+    let page;
+    try {
+      page = await this.context.newPage();
+    } catch (error) {
+      if (this.tabHandovers > 0) {
+        this.tabHandovers--;
+        this.releaseTabSlot();
+      }
+      throw error;
+    }
     const tab = await (this.adopting.get(page) ?? this.adoptPage(page));
     if (tab) this.activeTab = tab.id;
     return tab;
@@ -249,12 +337,18 @@ export class BrowserSession {
     if (this.adopting.has(page)) return this.adopting.get(page);
     const promise = (async () => {
       if (this.closed) return null;
-      if (this.tabs.size >= this.limits.maxTabs) {
+      if (!this.takeTabSlot()) {
         this.event('tabRefused', { why: `at most ${this.limits.maxTabs} tabs` });
         await page.close().catch(() => {});
         return null;
       }
-      const tab = await this.setupTab(page);
+      let tab;
+      try {
+        tab = await this.setupTab(page);
+      } finally {
+        // a tab now counts in this.tabs; a failed setup frees its slot
+        this.releaseTabSlot();
+      }
       const pendingUrl = this.pendingPopupUrls.get(page) ?? this.takeUnattributedPopupUrl(page);
       if (pendingUrl) {
         this.event('tabOpened', { tab: tab.id, url: clip(pendingUrl), byPage: true });

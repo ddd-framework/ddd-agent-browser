@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { chromium } from 'patchright';
 import { chromeLaunchOptions, chromeSandboxStateOf, launchChrome, watchChromeSandbox } from '../lib/chrome.mjs';
-import { findChromeBrowserPids, judgeChromeSandbox, readChromeProcessTree, readSandboxViolations, splitCommandLine } from '../lib/chrome-sandbox-state.mjs';
+import { findChromeBrowserPids, findForbiddenSandboxSwitches, judgeChromeSandbox, readChromeProcessTree, readSandboxViolations, splitCommandLine } from '../lib/chrome-sandbox-state.mjs';
 
 /**
  * Writes a fake /proc: one directory per process with `status` (PPid, Seccomp) and `cmdline` (NUL-separated, or one
@@ -20,9 +20,15 @@ import { findChromeBrowserPids, judgeChromeSandbox, readChromeProcessTree, readS
 const writeFakeProc = processes => {
   const procRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-proc-'));
   fs.mkdirSync(path.join(procRoot, 'self'));
-  for (const { pid, parentPid, seccomp, filters = seccomp === 2 ? 1 : 0, argv, joined = false } of processes) {
+  for (const { pid, parentPid, seccomp, filters = seccomp === 2 ? 1 : 0, argv, joined = false, namespaces = null } of processes) {
     const directory = path.join(procRoot, String(pid));
     fs.mkdirSync(directory);
+    // namespaces: a renderer in the sandbox's own pid (one per renderer), net and user namespaces, every other process in
+    // the pod's; `false` for a namespace leaves its link out (unreadable)
+    const isRenderer = argv.includes('--type=renderer');
+    const links = { pid: isRenderer ? `pid:[9${pid}]` : 'pid:[1]', net: isRenderer ? 'net:[900]' : 'net:[2]', user: isRenderer ? 'user:[901]' : 'user:[3]', mnt: 'mnt:[4]', ...(namespaces ?? {}) };
+    fs.mkdirSync(path.join(directory, 'ns'));
+    for (const [name, target] of Object.entries(links)) if (target !== false) fs.symlinkSync(target, path.join(directory, 'ns', name));
     // filters null: a kernel that does not name Seccomp_filters
     fs.writeFileSync(path.join(directory, 'status'), `Name:\tchrome\nState:\tS (sleeping)\nPid:\t${pid}\nPPid:\t${parentPid}\nSeccomp:\t${seccomp}\n${filters === null ? '' : `Seccomp_filters:\t${filters}\n`}`);
     fs.writeFileSync(path.join(directory, 'cmdline'), joined ? `${argv.join(' ')}\0\0\0` : `${argv.join('\0')}\0`);
@@ -255,6 +261,78 @@ test('watch: a Chrome judged on that later runs a process without its sandbox tu
     const none = [];
     watchChromeSandbox(unsandboxed, { intervalMs: 10, procRoot, onViolation: reasons => none.push(reasons) })();
     assert.deepEqual(none, []);
+  } finally {
+    fs.rmSync(procRoot, { recursive: true, force: true });
+  }
+});
+
+// ---- B-B18: every renderer in namespaces of its own, no switch that starts renderers outside the zygote's sandbox
+
+/** The tree of chromeTree() with the renderer changed. */
+const treeWithRenderer = (change, browserArgs = []) => chromeTree({ noSandbox: false, rendererSeccomp: 2 }).map(entry => {
+  if (entry.pid === 104) return { ...entry, ...change };
+  if (entry.pid === 100) return { ...entry, argv: [...entry.argv, ...browserArgs] };
+  return entry;
+});
+
+test('B-B18: forbidden switches are found with or without a value; --no-zygote-sandbox is none', () => {
+  assert.deepEqual(findForbiddenSandboxSwitches([CHROME, '--renderer-cmd-prefix=env', '--no-zygote-sandbox']), ['--renderer-cmd-prefix']);
+  assert.deepEqual(findForbiddenSandboxSwitches([CHROME, '--single-process', '--no-zygote', '--no-sandbox']), ['--no-sandbox', '--no-zygote', '--single-process']);
+  assert.deepEqual(findForbiddenSandboxSwitches([CHROME, '--type=zygote', '--no-zygote-sandbox']), []);
+});
+
+test('B-B18: a renderer sharing the pid, net or user namespace of the browser process, or one whose namespaces are unreadable, is never on', () => {
+  const sandboxed = writeFakeProc(treeWithRenderer({}));
+  try {
+    assert.equal(judgeChromeSandbox(readChromeProcessTree({ rootPids: [100], procRoot: sandboxed }), { rootPids: [100] }).state, 'on');
+  } finally {
+    fs.rmSync(sandboxed, { recursive: true, force: true });
+  }
+  for (const [namespaces, expected] of [
+    [{ net: 'net:[2]' }, /net namespace shared with the browser process/],
+    [{ pid: 'pid:[1]' }, /pid namespace shared/],
+    [{ user: 'user:[3]' }, /user namespace shared/],
+    [{ user: false }, /user namespace unreadable/],
+  ]) {
+    const procRoot = writeFakeProc(treeWithRenderer({ namespaces }));
+    try {
+      const verdict = judgeChromeSandbox(readChromeProcessTree({ rootPids: [100], procRoot }), { rootPids: [100] });
+      assert.equal(verdict.state, 'mismatch', JSON.stringify(namespaces));
+      assert.match(verdict.reasons.join('; '), expected);
+    } finally {
+      fs.rmSync(procRoot, { recursive: true, force: true });
+    }
+  }
+});
+
+test('B-B18 mutations: --renderer-cmd-prefix, --no-zygote or --single-process on the browser process is never on, and a launch asking for the sandbox fails', async () => {
+  for (const mutation of ['--renderer-cmd-prefix=env', '--no-zygote', '--single-process']) {
+    const procRoot = writeFakeProc(treeWithRenderer({}, [mutation]));
+    try {
+      const verdict = judgeChromeSandbox(readChromeProcessTree({ rootPids: [100], procRoot }), { rootPids: [100] });
+      assert.equal(verdict.state, 'mismatch', mutation);
+      assert.match(verdict.reasons.join('; '), new RegExp(`${mutation.split('=')[0]} on browser 100`));
+      const closed = [];
+      await assert.rejects(launchChrome({
+        sandbox: true,
+        launch: async () => ({ close: async () => { closed.push(mutation); } }),
+        inspectSandbox: async () => ({ ...verdict, rootPids: [100] }),
+      }), /started without its sandbox/);
+      assert.deepEqual(closed, [mutation], 'Chrome is closed');
+    } finally {
+      fs.rmSync(procRoot, { recursive: true, force: true });
+    }
+  }
+});
+
+test('B-B18 later processes: a renderer sharing the net namespace in two reads in a row is a violation and names its pid as offender', () => {
+  const procRoot = writeFakeProc(treeWithRenderer({ namespaces: { net: 'net:[2]' } }));
+  try {
+    const first = readSandboxViolations({ rootPids: [100], procRoot });
+    assert.deepEqual(first.violations, [], 'one read is no proof (a renderer just forked)');
+    const second = readSandboxViolations({ rootPids: [100], procRoot, suspects: first.suspects });
+    assert.match(second.violations.join('; '), /renderer 104 .*net namespace shared/);
+    assert.deepEqual(second.offenders, [104]);
   } finally {
     fs.rmSync(procRoot, { recursive: true, force: true });
   }
