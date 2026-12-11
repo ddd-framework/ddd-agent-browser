@@ -136,3 +136,31 @@ test('an Xvfb that does not run stops the start: node never runs without a displ
     run.cleanUp();
   }
 });
+
+test('Xvfb starts with an allowlisted environment: no token, key or setting of the renderer reaches it', () => {
+  const workDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'renderer-entrypoint-env-'));
+  const tmpDirectory = path.join(workDirectory, 'tmp');
+  const binDirectory = path.join(workDirectory, 'bin');
+  fs.mkdirSync(tmpDirectory);
+  fs.mkdirSync(binDirectory);
+  fs.writeFileSync(path.join(binDirectory, 'Xvfb'), `#!/bin/sh\nenv > '${tmpDirectory}/xvfb-env'\nmkdir -p '${tmpDirectory}/.X11-unix'\n: > '${tmpDirectory}/.X11-unix/X99'\nsleep 30\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(binDirectory, 'node'), '#!/bin/sh\necho "node started"\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(binDirectory, 'xauth'), XAUTH_STAND_IN, { mode: 0o755 });
+  try {
+    const result = spawnSync('sh', [entrypointPath], {
+      env: {
+        PATH: `${binDirectory}:/usr/bin:/bin`, RENDERER_TMP_DIR: tmpDirectory, DISPLAY: ':99', HOME: '/tmp/home', LANG: 'C.UTF-8',
+        RENDER_TOKENS_ACME_PROD: 'caller-secret', RENDER_PEER_TOKEN: 'peer-secret', RENDER_EGRESS_PROXY_KEY_FILE: '/secrets/key', RENDER_ROLE: 'session',
+      },
+      encoding: 'utf8',
+      timeout: 20_000,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const names = fs.readFileSync(path.join(tmpDirectory, 'xvfb-env'), 'utf8').split('\n').filter(line => line.includes('=')).map(line => line.split('=')[0]);
+    // sh itself may add PWD / SHLVL / OLDPWD / _ when it runs the stand-in
+    const own = names.filter(name => !['PWD', 'SHLVL', 'OLDPWD', '_'].includes(name)).sort();
+    assert.deepEqual(own, ['HOME', 'LANG', 'PATH']);
+  } finally {
+    fs.rmSync(workDirectory, { recursive: true, force: true });
+  }
+});

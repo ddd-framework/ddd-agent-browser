@@ -40,7 +40,10 @@ if [ "${#X_COOKIE}" -ne 32 ] || ! xauth -q -f "$XAUTHORITY" add "$DISPLAY" MIT-M
   exit 1
 fi
 unset X_COOKIE
-Xvfb "$DISPLAY" -screen 0 1920x1080x24 -nolisten tcp -auth "$XAUTHORITY" >"${RENDERER_TMP_DIR}/xvfb.log" 2>&1 &
+# Xvfb gets an allowlisted environment (env -i): none of the renderer's tokens or settings. A process keeps the
+# environment it started with in /proc/<pid>/environ for its whole life, so what Xvfb never gets it cannot expose.
+env -i PATH="$PATH" HOME="${HOME:-${RENDERER_TMP_DIR}/home}" ${LANG:+LANG="$LANG"} ${TZ:+TZ="$TZ"} \
+  Xvfb "$DISPLAY" -screen 0 1920x1080x24 -nolisten tcp -auth "$XAUTHORITY" >"${RENDERER_TMP_DIR}/xvfb.log" 2>&1 &
 XVFB_PID=$!
 # wait until this Xvfb serves the display (at most 10 s)
 DISPLAY_READY=no

@@ -51,6 +51,17 @@ test('B-B6: Chrome\'s processes see only PATH, HOME, DISPLAY, XAUTHORITY, LANG, 
   assert.ok(read0 > 0, 'at least one environment read');
 });
 
+test('Xvfb\'s environment is allowlisted (env -i): no secret and no setting of the renderer', () => {
+  const xvfb = processes().find(entry => entry.cmdline[0] === 'Xvfb');
+  assert.ok(xvfb, 'Xvfb runs');
+  const environment = fs.readFileSync(`/proc/${xvfb.pid}/environ`, 'utf8');
+  const names = environment.split('\0').filter(entry => entry.includes('=')).map(entry => entry.split('=')[0]).sort();
+  for (const name of names) assert.ok(['HOME', 'LANG', 'PATH', 'TZ'].includes(name), `Xvfb has ${name}`);
+  for (const secret of [CALLER_TOKEN, read('/secrets/key')?.trim(), read('/secrets/control-token')?.trim()].filter(Boolean)) {
+    assert.ok(!environment.includes(secret), 'Xvfb holds a secret');
+  }
+});
+
 test('B-B11: renderers run in a net namespace other than Xvfb\'s, and the X socket path is not in a renderer\'s root', () => {
   const xvfb = processes().find(entry => entry.cmdline[0] === 'Xvfb');
   assert.ok(xvfb, 'Xvfb runs');
@@ -60,16 +71,34 @@ test('B-B11: renderers run in a net namespace other than Xvfb\'s, and the X sock
   const findings = [];
   for (const { pid } of pageRenderers) {
     assert.notEqual(fs.readlinkSync(`/proc/${pid}/ns/net`), xvfbNet, `renderer ${pid} net`);
+    // first prove what the renderer's root is: its link must be readable (an unreadable root would make every path look
+    // absent). Chrome's sandbox chroots a renderer into the fdinfo directory of a helper task that exited at once: that
+    // directory answers ESRCH to every lookup, so nothing below it is reachable — proven by the link's target plus the
+    // ESRCH of the root itself. Any other root must be listable, and then only ENOENT counts as absence; any other
+    // error (EACCES, ELOOP, …) fails the proof.
+    const root = fs.readlinkSync(`/proc/${pid}/root`);
+    let rootState;
+    try {
+      rootState = `${fs.readdirSync(`/proc/${pid}/root/`).length} entries`;
+    } catch (error) {
+      if (error?.code !== 'ESRCH' || !/^\/proc\/\d+\/fdinfo\/?$/.test(root)) throw new Error(`renderer ${pid}: its root ${root} could not be read (${error?.code ?? error}), so the X socket's absence is not proven`);
+      rootState = 'the fdinfo of an exited task (ESRCH): nothing reachable';
+    }
     let socketVisible;
     try {
-      socketVisible = fs.existsSync(`/proc/${pid}/root/tmp/.X11-unix/X99`);
-    } catch {
+      fs.statSync(`/proc/${pid}/root/tmp/.X11-unix/X99`);
+      socketVisible = true;
+    } catch (error) {
+      const absent = error?.code === 'ENOENT' || (error?.code === 'ESRCH' && rootState.startsWith('the fdinfo'));
+      if (!absent) throw new Error(`renderer ${pid}: the X socket path could not be checked (${error?.code ?? error}), so its absence is not proven`);
       socketVisible = false;
     }
-    findings.push({ pid, root: (() => { try { return fs.readlinkSync(`/proc/${pid}/root`); } catch (error) { return error.code; } })(), socketVisible });
+    findings.push({ pid, root, rootState, socketVisible });
   }
   process.stdout.write(`# renderer roots: ${JSON.stringify(findings)}\n`);
   for (const finding of findings) assert.equal(finding.socketVisible, false, `the X socket is reachable by path from renderer ${finding.pid} (root ${finding.root})`);
+  // the check itself: the same stat from Xvfb's root finds the socket (the path is right)
+  assert.ok(fs.statSync(`/proc/${xvfb.pid}/root/tmp/.X11-unix/X99`).isSocket(), 'the X socket exists at the path checked');
 });
 
 test('renderer OOM score of the server\'s Chrome: 1000 on every renderer', async () => {

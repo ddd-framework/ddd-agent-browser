@@ -18,7 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { chromium } from 'patchright';
 import { chromeSandboxStateOf, launchChrome } from '../../lib/chrome.mjs';
-import { readChromeProcessTree } from '../../lib/chrome-sandbox-state.mjs';
+import { findForbiddenSandboxSwitches, readChromeProcessTree, splitCommandLine } from '../../lib/chrome-sandbox-state.mjs';
 import {
   contextProxyOption, createContextCredential, egressProxySettingsFromEnv, refuseServerChallengesWithProxyCredentials,
   runEgressSelfTest, SELF_TEST_HOST,
@@ -70,7 +70,7 @@ const describeChromeProcesses = () => fs.readdirSync('/proc').filter(pid => /^\d
     namespaces: Object.fromEntries(['pid', 'net', 'user', 'mnt'].map(name => [name, readLink(`/proc/${pid}/ns/${name}`)])),
     oomScoreAdj: read(`/proc/${pid}/oom_score_adj`).trim(),
     rssKb: Number((statusField(status, 'VmRSS') ?? '0').split(' ')[0]),
-    noSandbox: / --no-sandbox( |$)/.test(cmdline),
+    forbiddenSwitches: findForbiddenSandboxSwitches(splitCommandLine(cmdline)),
   }];
 });
 
