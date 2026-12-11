@@ -1,0 +1,15 @@
+# browser-egress-proxy: the only egress of the browser renderer's session pods (../../README.md).
+#
+# The overlay sets the namespace (the renderer's), the image tag (the package version), the Secret
+# `browser-egress-proxy-keys` (keys `key`: the base key shared with the renderer, at least 32 bytes; `control-token`:
+# the control token shared with the renderer, at least 16 bytes; never rendered here), EGRESS_PROXY_BLOCKED_CIDRS (the
+# cluster's pod and service CIDRs and the ingress addresses), the monitoring namespace in the NetworkPolicy, and the
+# resources.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: browser-renderer
+resources:
+  - deployment.yaml
+  - service.yaml
+  - service-control-headless.yaml
+  - network-policy.yaml

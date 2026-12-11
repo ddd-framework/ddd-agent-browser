@@ -1,0 +1,18 @@
+# The proxy address the renderer's contexts use (RENDER_EGRESS_PROXY_URL=http://browser-egress-proxy:3128).
+apiVersion: v1
+kind: Service
+metadata:
+  name: browser-egress-proxy
+  labels:
+    app.kubernetes.io/name: browser-egress-proxy
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: browser-egress-proxy
+  ports:
+    - name: proxy
+      port: 3128
+      targetPort: proxy
+    - name: control
+      port: 3129
+      targetPort: control

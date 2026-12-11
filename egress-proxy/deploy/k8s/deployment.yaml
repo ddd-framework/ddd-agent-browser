@@ -1,0 +1,78 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: browser-egress-proxy
+  labels:
+    app.kubernetes.io/name: browser-egress-proxy
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: browser-egress-proxy
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: browser-egress-proxy
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: proxy
+          # the overlay sets the tag: the package version
+          image: ghcr.io/ddd-framework/ddd-agent-browser-egress-proxy:0.0.0
+          ports:
+            - name: proxy
+              containerPort: 3128
+            - name: control
+              containerPort: 3129
+          env:
+            - name: EGRESS_PROXY_KEY_FILE
+              value: /etc/browser-egress-proxy/key
+            - name: EGRESS_PROXY_CONTROL_TOKEN_FILE
+              value: /etc/browser-egress-proxy/control-token
+            # the cluster's pod and service CIDRs and the ingress addresses (overlay); private ranges are always blocked
+            - name: EGRESS_PROXY_BLOCKED_CIDRS
+              value: ""
+          volumeMounts:
+            - name: keys
+              mountPath: /etc/browser-egress-proxy
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: control
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: control
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              cpu: "1"
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: keys
+          secret:
+            secretName: browser-egress-proxy-keys
+            defaultMode: 0400
+            items:
+              - key: key
+                path: key
+              - key: control-token
+                path: control-token

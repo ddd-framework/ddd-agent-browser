@@ -1,0 +1,74 @@
+# browser-egress-proxy:
+#   in:  TCP 3128 only from the renderer's pods; TCP 3129 from the renderer's pods (revocations, self-test) and from
+#        the metrics scraper (placeholder: namespace `monitoring`; GET /metrics needs the control token)
+#   out: DNS to kube-dns; TCP 80 / 443 to the internet without the private ranges (the proxy refuses those itself, the
+#        policy is the second fence)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: browser-egress-proxy
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: browser-egress-proxy
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: browser-renderer-sessions
+      ports:
+        - protocol: TCP
+          port: 3128
+        - protocol: TCP
+          port: 3129
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - protocol: TCP
+          port: 3129
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 0.0.0.0/8
+              - 10.0.0.0/8
+              - 100.64.0.0/10
+              - 127.0.0.0/8
+              - 169.254.0.0/16
+              - 172.16.0.0/12
+              - 192.0.0.0/24
+              - 192.168.0.0/16
+              - 198.18.0.0/15
+              - 224.0.0.0/4
+              - 240.0.0.0/4
+        - ipBlock:
+            cidr: ::/0
+            except:
+              - ::/96
+              - fc00::/7
+              - fe80::/10
+              - ff00::/8
+              - 64:ff9b::/96
+              - 64:ff9b:1::/48
+              - 2002::/16
+      ports:
+        - protocol: TCP
+          port: 80
+        - protocol: TCP
+          port: 443
