@@ -3,6 +3,7 @@
 // environment, the renderer caps, the renderer OOM policy and the action timeout that stops its work. `npm test`.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -74,6 +75,24 @@ test('egress settings: unset is no proxy; half a setting, a short key, both a ke
     assert.throws(() => egressProxySettingsFromEnv(complete, { nodeVersion: '22.20.0' }), /needs Node 24\.5\.0/);
     assert.ok(egressProxySettingsFromEnv(complete, { nodeVersion: '24.5.0' }));
     assert.throws(() => egressProxySettingsFromEnv({ ...complete, RENDER_EGRESS_PROXY_KEY_FILE: writeSecret(directory, 'short', 'too-short') }), /at least 32 bytes/);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('egress settings: key and control token are read as the proxy reads them (raw bytes, only trailing CR/LF dropped)', () => {
+  const directory = temporaryDirectory();
+  try {
+    // a binary key (not UTF-8) with a trailing blank: the proxy keeps every byte but the line break
+    const binaryKey = Buffer.concat([Buffer.from([0xff, 0xfe, 0x80, 0x00]), crypto.randomBytes(32), Buffer.from(' ')]);
+    const keyFile = path.join(directory, 'key');
+    fs.writeFileSync(keyFile, Buffer.concat([binaryKey, Buffer.from('\r\n')]), { mode: 0o400 });
+    const tokenFile = writeSecret(directory, 'token', ' control-token-of-the-proxy \n');
+    const settings = egressProxySettingsFromEnv({ RENDER_EGRESS_PROXY_URL: 'http://browser-egress-proxy:3128', RENDER_EGRESS_PROXY_KEY_FILE: keyFile, RENDER_EGRESS_PROXY_CONTROL_URL: 'http://browser-egress-proxy-control:3129', RENDER_EGRESS_PROXY_CONTROL_TOKEN_FILE: tokenFile });
+    assert.equal(settings.signingKey.toString('hex'), deriveSigningKey(binaryKey).toString('hex'), 'no UTF-8 decoding, no trimming of blanks');
+    assert.equal(settings.controlToken, ' control-token-of-the-proxy ');
+    assert.throws(() => egressProxySettingsFromEnv({ RENDER_EGRESS_PROXY_URL: 'http://p:3128', RENDER_EGRESS_PROXY_CONTROL_URL: 'http://c:3129', RENDER_EGRESS_PROXY_CONTROL_TOKEN_FILE: tokenFile }), /RENDER_EGRESS_PROXY_KEY_FILE is required/);
+    assert.throws(() => egressProxySettingsFromEnv({ RENDER_EGRESS_PROXY_URL: 'http://p:3128', RENDER_EGRESS_PROXY_KEY_FILE: writeSecret(directory, 'empty', '\n'), RENDER_EGRESS_PROXY_CONTROL_URL: 'http://c:3129', RENDER_EGRESS_PROXY_CONTROL_TOKEN_FILE: tokenFile }), /is empty/);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }

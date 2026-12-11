@@ -49,8 +49,8 @@ contextId `0123456789abcdef0123456789abcdef`, expiresAt `1893456000` → signing
 |---|---|---|
 | `EGRESS_PROXY_LISTEN` | `:3128` | proxy port |
 | `EGRESS_PROXY_CONTROL_LISTEN` | `:3129` | control port |
-| `EGRESS_PROXY_KEY_FILE` | required | file with the base key (trailing newline trimmed, at least 32 bytes) |
-| `EGRESS_PROXY_CONTROL_TOKEN_FILE` | required | file with the control token (at least 16 bytes) |
+| `EGRESS_PROXY_KEY_FILE` | required | file with the base key (raw bytes, trailing CR / LF trimmed, nothing else; at least 32 bytes; the renderer reads its copy the same way) |
+| `EGRESS_PROXY_CONTROL_TOKEN_FILE` | required | file with the control token (read like the key; at least 16 bytes) |
 | `EGRESS_PROXY_BLOCKED_CIDRS` | empty | comma list of CIDRs and addresses blocked on top of the built-in set: the cluster's pod and service CIDRs, the ingress addresses. The start ends when the proxy's own pod address or `KUBERNETES_SERVICE_HOST` lies outside every blocked range (a pod or Service network outside RFC 1918 / 100.64/10, an IPv6 pod network): name those networks here |
 | `EGRESS_PROXY_TENANT_BYTES_PER_MINUTE` | 1073741824 | bytes per minute per tenant (throttled) |
 | `EGRESS_PROXY_TENANT_MAX_CONNECTIONS` | 256 | open tunnels and in-flight plain requests per tenant |

@@ -12,7 +12,11 @@ on by default except the egress proxy (opt-in) and the multi-tenant start checks
   (`deploy/k8s/sessions/deployment.yaml`). A variable and its file for the same token stop the start. A secret set as a
   variable stays readable in `/proc/<pid>/environ` of the renderer for its whole life (deleting it from `process.env`
   does not clear that): the start logs a warning naming each such variable, and with `RENDER_EGRESS_PROXY_URL` set it
-  refuses to start.
+  refuses to start. The base `deploy/k8s/sessions/deployment.yaml` now does this itself: it sets the three `_FILE`
+  variables and mounts the Secret `browser-renderer-tokens` with the keys `prod`, `peer` and `metrics` (mode 0440,
+  `fsGroup` 1000). An overlay that still adds `RENDER_TOKENS_PROD`, `RENDER_PEER_TOKEN` or `RENDER_METRICS_TOKEN`
+  (a `secretKeyRef` patch) must drop it, else the variable and its file are both set and the start stops; a further
+  caller class goes into the Secret and gets its own `RENDER_TOKENS_<CLASS>_FILE` and volume item.
 - **Renderer caps:** every renderer now runs with a V8 heap cap of 2 GiB and a WebAssembly memory cap of 1 GiB
   (`RENDER_RENDERER_HEAP_BYTES`, `RENDER_RENDERER_WASM_BYTES`; an invalid value stops the start). A page above them
   crashes its own renderer (its tab or render fails) instead of the pod; lower them for small pods.
@@ -76,7 +80,10 @@ on by default except the egress proxy (opt-in) and the multi-tenant start checks
   agents instead of destroying them (running downloads were cut about every 55 minutes); revocations that did not
   reach every replica are sent again every 30 s until they did or expired. In the proxy: plain http to an IPv6
   literal dials `[addr]:80` (its last group was read as the port), a connection closed for a second credential leaves
-  the revocation registry, the new ranges and the start check of the cluster addresses (above).
+  the revocation registry, the new ranges and the start check of the cluster addresses (above). The renderer reads the
+  shared key and control token byte for byte as the proxy does (only a trailing CR / LF dropped; before, it decoded
+  them as UTF-8 and trimmed blanks, so a binary key or a trailing blank gave the two sides different keys and every
+  credential a 407).
 - **feat(limits):** tabs and contexts are reserved synchronously before they open (a popup storm never exceeds
   `RENDER_SESSION_MAX_TABS`; refused popups are closed); an action over its deadline closes its tab (`tabClosed`,
   `tabOpened`) and a second timeout within 60 s closes the session (`sessionClosed`, cause `actionTimeout`); renderer

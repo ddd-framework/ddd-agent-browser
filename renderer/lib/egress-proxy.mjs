@@ -17,7 +17,7 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import { isProxyEndpoint } from './guard.mjs';
-import { secretFromEnvOrFile } from './secret-files.mjs';
+import { readSharedSecretFileBytes } from './secret-files.mjs';
 
 /** What the signing key of context credentials is derived for. */
 export const CREDENTIAL_KEY_PURPOSE = 'ddd-egress-proxy:context-credential';
@@ -115,16 +115,24 @@ export const egressProxySettingsFromEnv = (env = process.env, { nodeVersion = pr
   for (const name of ['RENDER_EGRESS_PROXY_KEY', 'RENDER_EGRESS_PROXY_CONTROL_TOKEN']) {
     if (String(env[name] ?? '').trim() !== '') throw new Error(`${name} is refused: set ${name}_FILE (a mounted Secret); a secret in a variable stays readable in /proc/<pid>/environ`);
   }
-  const baseKey = secretFromEnvOrFile(env, 'RENDER_EGRESS_PROXY_KEY');
-  if (Buffer.byteLength(baseKey) < MINIMUM_BASE_KEY_BYTES) throw new Error(`RENDER_EGRESS_PROXY_KEY(_FILE) must hold at least ${MINIMUM_BASE_KEY_BYTES} bytes`);
+  // both read as the proxy reads its copies: raw bytes, only trailing CR / LF removed (readSharedSecretFileBytes())
+  const sharedSecretBytes = name => {
+    const file = String(env[name] ?? '').trim();
+    if (file === '') throw new Error(`${name} is required with RENDER_EGRESS_PROXY_URL`);
+    return readSharedSecretFileBytes(file, name);
+  };
+  const baseKey = sharedSecretBytes('RENDER_EGRESS_PROXY_KEY_FILE');
+  if (baseKey.length < MINIMUM_BASE_KEY_BYTES) throw new Error(`RENDER_EGRESS_PROXY_KEY_FILE must hold at least ${MINIMUM_BASE_KEY_BYTES} bytes`);
   const controlUrl = urlFromEnv(env, 'RENDER_EGRESS_PROXY_CONTROL_URL', { required: true });
-  const controlToken = secretFromEnvOrFile(env, 'RENDER_EGRESS_PROXY_CONTROL_TOKEN');
-  if (Buffer.byteLength(controlToken) < MINIMUM_CONTROL_TOKEN_BYTES) throw new Error(`RENDER_EGRESS_PROXY_CONTROL_TOKEN(_FILE) must hold at least ${MINIMUM_CONTROL_TOKEN_BYTES} bytes`);
+  const controlTokenBytes = sharedSecretBytes('RENDER_EGRESS_PROXY_CONTROL_TOKEN_FILE');
+  if (controlTokenBytes.length < MINIMUM_CONTROL_TOKEN_BYTES) throw new Error(`RENDER_EGRESS_PROXY_CONTROL_TOKEN_FILE must hold at least ${MINIMUM_CONTROL_TOKEN_BYTES} bytes`);
+  // latin1: Node writes a header string byte for byte, so the proxy compares the file's own bytes
+  const controlToken = controlTokenBytes.toString('latin1');
   return {
     server: `http://${proxyUrl.host}`,
     host: proxyUrl.hostname.replace(/^\[|\]$/g, ''),
     port: Number(proxyUrl.port),
-    signingKey: deriveSigningKey(Buffer.from(baseKey)),
+    signingKey: deriveSigningKey(baseKey),
     controlUrl,
     controlToken,
   };

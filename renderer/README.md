@@ -764,9 +764,9 @@ text of the site.
 | `RENDER_TOKENS_<CLASS>` | — | caller tokens of a class |
 | `RENDER_TOKENS_<CLASS>_FILE` | — | the same from a file (one token per line or comma-separated); with the variable too: the start stops. `RENDER_PEER_TOKEN_FILE`, `RENDER_METRICS_TOKEN_FILE` likewise |
 | `RENDER_EGRESS_PROXY_URL` | — | the egress proxy (`http://<service>:3128`); set: every context and the renderer's own transfers go through it ("Security fences"). The four `RENDER_EGRESS_PROXY_*` come together; one missing stops the start |
-| `RENDER_EGRESS_PROXY_KEY_FILE` | — | the file of the base key shared with the proxy (at least 32 bytes); the variable `RENDER_EGRESS_PROXY_KEY` itself stops the start |
+| `RENDER_EGRESS_PROXY_KEY_FILE` | — | the file of the base key shared with the proxy (at least 32 bytes, read byte for byte as the proxy reads it: only a trailing line break dropped); the variable `RENDER_EGRESS_PROXY_KEY` itself stops the start |
 | `RENDER_EGRESS_PROXY_CONTROL_URL` | — | the proxy's control port (`http://<headless service>:3129`): revocations go to every address it resolves to |
-| `RENDER_EGRESS_PROXY_CONTROL_TOKEN_FILE` | — | the file of the control token shared with the proxy (at least 16 bytes); the variable itself stops the start |
+| `RENDER_EGRESS_PROXY_CONTROL_TOKEN_FILE` | — | the file of the control token shared with the proxy (at least 16 bytes, read like the key); the variable itself stops the start |
 | `RENDER_RENDERER_HEAP_BYTES` | 2,147,483,648 | V8 heap cap of every renderer (at least 256 MiB); an invalid value stops the start |
 | `RENDER_RENDERER_WASM_BYTES` | 1,073,741,824 | one WebAssembly memory of a renderer (at least 16 MiB); an invalid value stops the start |
 | `RENDER_MAX_PAGES_<CLASS>` / `RENDER_MAX_SESSIONS_<CLASS>` | 2 / 3 (`…prod`), 1 / 1 | per class |

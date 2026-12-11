@@ -33,6 +33,30 @@ export const readSecretFile = (file, variableName) => {
 };
 
 /**
+ * The bytes of a secret the renderer shares with the egress proxy, read exactly as the proxy reads its copy
+ * (egress-proxy/config.go readSecretFile()): the raw bytes with trailing CR / LF removed, nothing else — no UTF-8
+ * decoding (a binary key such as `openssl rand 32` stays the same bytes) and no trimming of blanks. Otherwise the two
+ * sides would derive different keys, and every credential would get 407.
+ *
+ * @param {string} file
+ * @param {string} variableName for the error
+ * @returns {Buffer}
+ * @throws {Error} the file unreadable or empty
+ */
+export const readSharedSecretFileBytes = (file, variableName) => {
+  let content;
+  try {
+    content = fs.readFileSync(file);
+  } catch (error) {
+    throw new Error(`${variableName} names ${JSON.stringify(file)}, which cannot be read: ${error.code ?? error.message}`);
+  }
+  let end = content.length;
+  while (end > 0 && (content[end - 1] === 0x0a || content[end - 1] === 0x0d)) end--;
+  if (end === 0) throw new Error(`${variableName} names ${JSON.stringify(file)}, which is empty`);
+  return content.subarray(0, end);
+};
+
+/**
  * A secret from `<name>` or from the file `<name>_FILE`.
  *
  * @param {Record<string, string|undefined>} env
