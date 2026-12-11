@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.0
 
 **Hardening of the renderer (1.1.0 of the multi-tenant plan).** The wire stays compatible; every new fence below is
 on by default except the egress proxy (opt-in) and the multi-tenant start checks (a later release).
