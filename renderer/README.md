@@ -27,7 +27,9 @@ sessions or the pod.
   hop, before it is sent) and in the context route layer. A NetworkPolicy never applies to loopback inside the pod;
   with the port rule a host rebound to loopback or to a peer pod reaches no renderer port (8080, 8081). The IPv6
   prefixes that embed an IPv4 address of any range are refused too (NAT64 `64:ff9b::/96` and `64:ff9b:1::/48`, 6to4
-  `2002::/16`). A cluster whose pod or service range lies outside RFC 1918 (some managed clusters use public-looking
+  `2002::/16`, IPv4-translated `::ffff:0:0:0/96`, Teredo inside `2001::/23`), and so are the deprecated site-local
+  `fec0::/10` and Azure's WireServer `168.63.129.16` (platform metadata on port 80, public by its range); a `.svc` name
+  is refused before any lookup. A cluster whose pod or service range lies outside RFC 1918 (some managed clusters use public-looking
   ranges for services) names it in `RENDER_BLOCKED_ADDRESSES` and in the NetworkPolicy's `except` list: the guard and
   the policy only know the private ranges.
 - **DNS rebinding.** Chrome resolves a host again after the guard did. The verdict on a host holds 30 s
@@ -64,8 +66,9 @@ sessions or the pod.
   (exit 1); turn `--oci-seccomp` off for the RuntimeClass or use `seccompProfile: Unconfined` (a namespace that
   enforces Pod Security `restricted` refuses Unconfined). Without `--oci-seccomp` RuntimeDefault stays on the host side
   and the sandbox starts: measured on a dev cluster (gVisor, RuntimeDefault, `RENDER_CHROME_SANDBOX=1`): state `on`,
-  idle pod 949–953 MiB, no restarts. Whether the namespace links (below) are readable under gVisor is open: the B0
-  spike reads it (the package's `docs/b0-spike-runbook.md`). With `1` Chrome is launched with `chromiumSandbox: true`
+  idle pod 949–953 MiB, no restarts. The namespace links (below) were readable there for every Chrome process; under
+  gVisor their values are small counters (`pid:[8]`), so they are only compared for equality, and `/proc/<pid>/status`
+  names only `PPid` and `Seccomp`. The B0 spike reads them with a page open (the package's `docs/b0-spike-runbook.md`). With `1` Chrome is launched with `chromiumSandbox: true`
   and without `--no-sandbox` in its own switches (Playwright adds `--no-sandbox` to its default switches by itself
   unless `chromiumSandbox` is `true`; no `ignoreDefaultArgs` is passed); when it cannot start sandboxed the start fails
   with the cause (exit 1), never a silent `--no-sandbox`. Up to 1.0.3 the option was missing: with `1` every Chrome
@@ -78,9 +81,12 @@ sessions or the pod.
   **The state reported is read from Chrome's processes, never taken from the setting** (`lib/chrome-sandbox-state.mjs`,
   after every launch in `launchChrome()`): the browser process (the pid Patchright's in-process driver holds, else the
   child of node on Playwright's pipe) and its descendants by `PPid` in `/proc/<pid>/status`; a probe context with one
-  blank page makes a renderer process to judge, then it is closed. `on`: no Chrome process carries `--no-sandbox` in
-  `/proc/<pid>/cmdline` (`--no-zygote-sandbox` does not count), none carries a switch that moves or drops the sandbox
-  (`--renderer-cmd-prefix`, `--no-zygote`, `--single-process`), and every renderer (the zygote's children) runs under
+  blank page makes a renderer process to judge, then it is closed. The switches of `/proc/<pid>/cmdline` are read as
+  Chrome reads them (`--` or `-`, the name up to `=`: `--no-sandbox=1` is `--no-sandbox`; one list,
+  `FORBIDDEN_SANDBOX_SWITCHES`, for the start and the re-read). `on`: every process of the tree was read, no Chrome
+  process carries `--no-sandbox` (`--no-zygote-sandbox` does not count) or another switch that moves or drops a
+  sandbox (`--renderer-cmd-prefix`, `--no-zygote`, `--single-process`, `--disable-gpu-sandbox`,
+  `--utility-cmd-prefix`, `--gpu-launcher`, `--allow-sandbox-debugging`), and every renderer (the zygote's children) runs under
   a seccomp-bpf filter of its own (`Seccomp: 2` with more `Seccomp_filters` than the browser process) AND in pid, net
   and user namespaces other than the browser process's (`/proc/<pid>/ns/*`; a link that cannot be read counts as
   shared). The mount namespace is not judged: under runc the renderers share the browser's (measured), their sandbox
@@ -91,20 +97,23 @@ sessions or the pod.
   `Seccomp: 2`, `Seccomp_filters: 1`). Without `Seccomp_filters` (kernels before 5.9) a renderer counts only when the
   browser process runs outside any filter (`Seccomp: 0`, as under gVisor, whose host-side filter the container never
   sees). `off`: every Chrome process carries `--no-sandbox` and no renderer has a filter of its own; `mismatch`:
-  anything between (also: no renderer found, the browser process not read); `unknown`: no `/proc` (not Linux) or no
-  browser process. A process that cannot be read is left out, never counted as sandboxed; a read error of the whole
-  check is `unknown`.
+  anything between (also: no renderer found, the browser process not read); `unknown`: no `/proc` (not Linux), no
+  browser process, or a process that could not be read. Only a process that exited (ENOENT / ESRCH on its `status` or
+  `cmdline`) leaves the check; any other read error (EACCES, …) keeps it in as unreadable, and the check is incomplete:
+  `unknown` at the start (the launch fails with `=1`), a violation in the re-read — also for the browser process itself
+  (one whose parent cannot be read either counts, since it may be Chrome's).
   **Processes started later** (a renderer per new page, utility processes) are read again every 30 s while the state
   is `on` (`readSandboxViolations()`, `watchChromeSandbox()` in `lib/chrome.mjs`, no probe page): a `--no-sandbox` on
-  any Chrome process, a renderer without its own filter in two reads in a row (a renderer just forked takes a moment
-  until its filter is on) or a `/proc` no longer readable turns the state to `mismatch` (health and metric at once),
+  any Chrome process (or another forbidden switch), a renderer without its own filter in two reads in a row (a renderer
+  just forked takes a moment until its filter is on), a process that cannot be read although it did not exit, or a
+  `/proc` no longer readable turns the state to `mismatch` (health and metric at once, `/healthz` not ready),
   logs `chrome runs a process without its sandbox` with the reasons and, with `RENDER_CHROME_SANDBOX=1`, kills the
   offending processes (SIGKILL), closes every session (`SESSION_GONE`, cause `sandboxLost`) and ends the process (exit
   1; the orchestrator restarts it). An idle pod has no renderer at all (no page open) and keeps the state `on`: the
   start judged the renderer of its probe page, and each later renderer is read from the next 30 s read on; one without
-  its sandbox is acted on in the second read in a row, so up to 60 s after it started. Utility processes are judged by
-  `--no-sandbox` only: their seccomp policy depends on the sandbox type Chrome gives each service
-  (`--service-sandbox-type`, `none` for some), and they run no page content. Not judged at all: the zygotes (they run no page) and the GPU process, which Chrome starts from the unsandboxed zygote and which ran with `Seccomp: 0` in
+  its sandbox is acted on in the second read in a row, so up to 60 s after it started. Utility and GPU processes are
+  judged by the forbidden switches only: their seccomp policy depends on the sandbox type Chrome gives each service
+  (`--service-sandbox-type`, `none` for some), and they run no page content. Not judged by their seccomp state: the zygotes (they run no page) and the GPU process, which Chrome starts from the unsandboxed zygote and which ran with `Seccomp: 0` in
   the measurements (software rendering under Xvfb; Chrome goes on when the GPU sandbox cannot start).
   With `RENDER_CHROME_SANDBOX=1` any state other than `on` ends the start like a launch failure (exit 1, `Chrome
   started without its sandbox although RENDER_CHROME_SANDBOX=1 (state read from its processes: …)`, Chrome closed
@@ -117,22 +126,39 @@ sessions or the pod.
 - **Egress proxy** (`RENDER_EGRESS_PROXY_URL`, opt-in in 1.1.0; `egress-proxy/` of the package, image
   `ghcr.io/ddd-framework/ddd-agent-browser-egress-proxy`): every browser context (a session, a render) gets its own
   proxy credential (`v1.<caller class>.<context id>.<expires>` with an HMAC-SHA256 password from a key derived from
-  `RENDER_EGRESS_PROXY_KEY`), Chrome is started with the proxy and `<-loopback>` (so `localhost`, `127.0.0.1`, `[::1]`
+  the file of `RENDER_EGRESS_PROXY_KEY_FILE`), Chrome is started with the proxy and `<-loopback>` (so `localhost`, `127.0.0.1`, `[::1]`
   go to the proxy too, which refuses them), and the renderer's own transfers (`/browser/fetch`, assets, logo files)
-  leave through the proxy with a credential per caller class. The proxy resolves, checks every address (no loopback,
+  leave through the proxy with a credential per caller class (Node's `http.Agent` `proxyEnv`: Node **24.5.0** or later,
+  an older one ignores it silently, so the start refuses it; every answer's connection must end at the proxy's address
+  and port, else the fetch fails `FETCH_FAILED` with cause `EGRESS_BYPASS` and nothing is read; a renewed credential
+  replaces the agents, a running transfer keeps its connection). The proxy resolves every host as an absolute name (no
+  search domains), checks every address (no loopback,
   private, link-local or cluster address, `EGRESS_PROXY_BLOCKED_CIDRS`), pins the connect, takes only CONNECT to 443 and
   plain http to 80 (a plain `ws://` is refused; `wss://` works) and answers every refusal alike (403 `egress refused`).
-  A closed context's credential is revoked at once (`POST /revocations` on the proxy's control port, every replica).
+  A closed context's credential is revoked at once (`POST /revocations` on the proxy's control port, every replica the
+  headless Service names, not-ready ones included); a revocation that missed a replica is sent again every 30 s until
+  one round reaches all or it expired. A replica that starts after the revocation never learns it: there the credential
+  stays valid until its expiry (session maximum age + 300 s; it lives only in the closed context's network stack).
   A site's own login challenge is never answered with the proxy credential (the renderer cancels server challenges).
   The start fails unless the self-test passes: a forged credential refused, the context's own accepted, loopback
-  refused (`/healthz` `egressProxy`). With the proxy the guard accepts an answer only from the proxy's address; the
+  refused — in Chrome and in the renderer's own Node fetches (the self-test host reached over the proxy's address,
+  `http://127.0.0.1:<port>/` answered by the proxy's 403) — and a credential as long as the longest context's
+  (`RENDER_SESSION_MAX_SECONDS` + 300 s, at least 1 h) accepted: a proxy whose `EGRESS_PROXY_MAX_CREDENTIAL_SECONDS`
+  is shorter stops the start with that cause (else every session would get 407) (`/healthz` `egressProxy`). With the proxy the guard accepts an answer only from the proxy's address; the
   NetworkPolicy `deploy/k8s/sessions/network-policy-egress-proxy.yaml` lets the pod out only to the proxy, DNS and the
   peers. Camoufox cannot use the per-context proxy: `RENDER_CAMOUFOX=1` together with the proxy stops the start.
 - **Chrome's environment** holds only `PATH`, `HOME`, `DISPLAY`, `XAUTHORITY`, `LANG`, `TZ` (`CHROME_ENVIRONMENT_VARIABLES`
-  in `lib/chrome.mjs`): no token reaches a Chrome process. Tokens can come from files (`RENDER_TOKENS_<CLASS>_FILE`,
-  `RENDER_PEER_TOKEN_FILE`, `RENDER_METRICS_TOKEN_FILE`, `RENDER_EGRESS_PROXY_KEY_FILE`,
-  `RENDER_EGRESS_PROXY_CONTROL_TOKEN_FILE`; a variable and its file both set stop the start), and the renderer drops
-  every secret variable from its own environment once read.
+  in `lib/chrome.mjs`): no token reaches a Chrome process. Xvfb starts with `env -i` and only `PATH`, `HOME`, `LANG`,
+  `TZ` (`docker-entrypoint.sh`). Tokens come from files (`RENDER_TOKENS_<CLASS>_FILE`, `RENDER_PEER_TOKEN_FILE`,
+  `RENDER_METRICS_TOKEN_FILE`, `RENDER_EGRESS_PROXY_KEY_FILE`, `RENDER_EGRESS_PROXY_CONTROL_TOKEN_FILE`; a variable and
+  its file both set stop the start). A token set as a variable still works without the proxy, with a start warning
+  naming it: Linux keeps the environment a process started with in `/proc/<pid>/environ` for its whole life, readable
+  by every process of the same uid, and deleting it from `process.env` (the renderer does so once read, so no child
+  inherits it) does not clear that. With the egress proxy every secret must come as a file (a variable stops the
+  start). **Residual risk:** the mounted files (mode 0440) are readable by every process of the renderer's uid,
+  Chrome's included: with the sandbox off a renderer exploit can read the proxy's base key and sign a credential for
+  any context — the per-context separation holds against pages, not against an exploit. Run the sandbox (gVisor,
+  `RENDER_CHROME_SANDBOX=1`) where that matters.
 - **X display:** Xvfb takes connections only with the pod's random MIT-MAGIC-COOKIE (`XAUTHORITY` in `/tmp`, mode
   0600, written by `docker-entrypoint.sh` with `xauth`); no `-ac`. A process without the cookie is refused.
 - **Tabs and contexts are reserved before they open:** a popup storm or simultaneous `tabs open` never holds more than
@@ -738,9 +764,9 @@ text of the site.
 | `RENDER_TOKENS_<CLASS>` | — | caller tokens of a class |
 | `RENDER_TOKENS_<CLASS>_FILE` | — | the same from a file (one token per line or comma-separated); with the variable too: the start stops. `RENDER_PEER_TOKEN_FILE`, `RENDER_METRICS_TOKEN_FILE` likewise |
 | `RENDER_EGRESS_PROXY_URL` | — | the egress proxy (`http://<service>:3128`); set: every context and the renderer's own transfers go through it ("Security fences"). The four `RENDER_EGRESS_PROXY_*` come together; one missing stops the start |
-| `RENDER_EGRESS_PROXY_KEY` / `_FILE` | — | the base key shared with the proxy (at least 32 bytes) |
+| `RENDER_EGRESS_PROXY_KEY_FILE` | — | the file of the base key shared with the proxy (at least 32 bytes); the variable `RENDER_EGRESS_PROXY_KEY` itself stops the start |
 | `RENDER_EGRESS_PROXY_CONTROL_URL` | — | the proxy's control port (`http://<headless service>:3129`): revocations go to every address it resolves to |
-| `RENDER_EGRESS_PROXY_CONTROL_TOKEN` / `_FILE` | — | the control token shared with the proxy (at least 16 bytes) |
+| `RENDER_EGRESS_PROXY_CONTROL_TOKEN_FILE` | — | the file of the control token shared with the proxy (at least 16 bytes); the variable itself stops the start |
 | `RENDER_RENDERER_HEAP_BYTES` | 2,147,483,648 | V8 heap cap of every renderer (at least 256 MiB); an invalid value stops the start |
 | `RENDER_RENDERER_WASM_BYTES` | 1,073,741,824 | one WebAssembly memory of a renderer (at least 16 MiB); an invalid value stops the start |
 | `RENDER_MAX_PAGES_<CLASS>` / `RENDER_MAX_SESSIONS_<CLASS>` | 2 / 3 (`…prod`), 1 / 1 | per class |
@@ -931,7 +957,7 @@ the acceptance run).
 
 ## Image and runtime
 
-- Base `node:24-bookworm-slim` pinned by digest; Chrome stable from Google's APT repository (amd64 and arm64; the
+- Base `node:24-bookworm-slim` pinned by digest (Node 24.5.0 or later: `engines`; the egress proxy needs it); Chrome stable from Google's APT repository (amd64 and arm64; the
   version is in `/app/chrome-version.txt` and in `/healthz`); Xvfb; fonts Liberation, DejaVu, Noto including emoji and
   CJK; Camoufox fetched at build into `/opt/camoufox`; Fanboy's Cookie List of the build day.
 - No downloads at runtime. The image build runs the unit tests.
@@ -974,7 +1000,9 @@ its own (names with the prefix `ddd-browser-hardening`, removed at the end), run
 uid 1000 (sandbox state and the `--renderer-cmd-prefix` / `--no-sandbox` mutations, loopback literals and the
 `<-loopback>` mutation, the context credential on page, fetch, worker and WebSocket requests, revocation, a site's 401,
 popups, an endless action, the caps, the OOM score, the X cookie) and `root.container.test.mjs` as root with
-`CAP_SYS_PTRACE` (Chrome's environment, the renderers' namespaces and roots). Chrome's sandbox under runc needs user
+`CAP_SYS_PTRACE` (Chrome's and Xvfb's environments, the renderers' namespaces and roots: a root's link must be
+readable, and the X socket counts as absent only on ENOENT, or on ESRCH below a root that is the fdinfo directory of an
+exited task — Chrome's chroot; any other error fails the proof). Chrome's sandbox under runc needs user
 namespaces, so the renderer runs with `seccomp=unconfined`.
 
 **B0 spike (gVisor, a dev cluster).** What gVisor changes (the sandbox under the pod's profile, namespace links,

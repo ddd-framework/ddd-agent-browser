@@ -7,9 +7,12 @@ on by default except the egress proxy (opt-in) and the multi-tenant start checks
 
 **Host steps:**
 
-- **Tokens as files (recommended):** mount the Secret and set `RENDER_TOKENS_<CLASS>_FILE`, `RENDER_PEER_TOKEN_FILE`,
-  `RENDER_METRICS_TOKEN_FILE` instead of the variables (`deploy/k8s/sessions/deployment.yaml`). A variable and its file
-  for the same token stop the start.
+- **Tokens as files (recommended; required with the egress proxy):** mount the Secret and set
+  `RENDER_TOKENS_<CLASS>_FILE`, `RENDER_PEER_TOKEN_FILE`, `RENDER_METRICS_TOKEN_FILE` instead of the variables
+  (`deploy/k8s/sessions/deployment.yaml`). A variable and its file for the same token stop the start. A secret set as a
+  variable stays readable in `/proc/<pid>/environ` of the renderer for its whole life (deleting it from `process.env`
+  does not clear that): the start logs a warning naming each such variable, and with `RENDER_EGRESS_PROXY_URL` set it
+  refuses to start.
 - **Renderer caps:** every renderer now runs with a V8 heap cap of 2 GiB and a WebAssembly memory cap of 1 GiB
   (`RENDER_RENDERER_HEAP_BYTES`, `RENDER_RENDERER_WASM_BYTES`; an invalid value stops the start). A page above them
   crashes its own renderer (its tab or render fails) instead of the pod; lower them for small pods.
@@ -21,11 +24,26 @@ on by default except the egress proxy (opt-in) and the multi-tenant start checks
   and the ingress addresses), set the four `RENDER_EGRESS_PROXY_*` on the session pods (key and control token as
   files) and replace `network-policy.yaml` by `network-policy-egress-proxy.yaml`. Through the proxy a plain `ws://`
   socket is refused (`wss://` works), and `RENDER_CAMOUFOX=1` stops the start (Camoufox cannot use a per-context
-  proxy). The start fails unless the proxy's self-test passes.
+  proxy). The start fails unless the proxy's self-test passes. Start aborts to expect:
+  - the renderer: Node older than **24.5.0** (the image's Node 24 is newer; an own image must be too: `engines`
+    `>=24.5.0`); `RENDER_EGRESS_PROXY_KEY` or `RENDER_EGRESS_PROXY_CONTROL_TOKEN` (or any caller, peer or metrics
+    token) set as a variable instead of `_FILE`; the self-test of the renderer's own fetches failing (they must reach
+    the proxy's self-test host over the proxy's address, and loopback must get the proxy's 403); a proxy whose
+    `EGRESS_PROXY_MAX_CREDENTIAL_SECONDS` is shorter than the session's maximum age (`RENDER_SESSION_MAX_SECONDS`)
+    + 300 s (the self-test's credential is that long: a 407 names the mismatch);
+  - the proxy: a pod address or `KUBERNETES_SERVICE_HOST` outside every blocked range: name the pod and Service CIDRs
+    in `EGRESS_PROXY_BLOCKED_CIDRS` when they are not RFC 1918 / 100.64/10 (an IPv6 pod network always).
+  - The headless control Service now publishes not-ready replicas (`publishNotReadyAddresses: true`): re-apply it.
+- **New blocked ranges** in the proxy, the renderer's guard and both NetworkPolicies: `168.63.129.16/32` (Azure
+  WireServer), and in the proxy and guard also `fec0::/10`, `2001::/23` (Teredo and the IETF protocol block),
+  `::ffff:0:0:0/96` (IPv4-translated); `.svc` names are refused before any lookup, and the proxy resolves every host as
+  an absolute name (no search domains). A host's own NetworkPolicy copy takes the same `except` entries.
 - **`RENDER_CHROME_SANDBOX=1` under gVisor:** the check now also needs every renderer in pid, net and user namespaces
-  of its own, read from `/proc/<pid>/ns/*`. Whether gVisor shows those links is not yet measured: try the release on
-  a dev deployment first and read `/healthz` `chromeSandboxState`; run the B0 spike there (`docs/b0-spike-runbook.md`)
-  before production. A pod that reports `mismatch` with a namespace reason goes back to `RENDER_CHROME_SANDBOX=0`.
+  of its own, read from `/proc/<pid>/ns/*`. On a gVisor dev cluster with 1.0.4 the links were readable for every
+  Chrome process (their values are small counters such as `pid:[8]`, compared only for equality) and the state was
+  `on`; try the release on a dev deployment first and read `/healthz` `chromeSandboxState`; run the B0 spike there
+  (`docs/b0-spike-runbook.md`) before production. A pod that reports `mismatch` or `unknown` with a namespace or
+  read reason goes back to `RENDER_CHROME_SANDBOX=0`.
 - **Memory:** an idle gVisor pod measured 949–953 MiB; plan the limits for that base.
 
 **Changes:**
@@ -35,6 +53,13 @@ on by default except the egress proxy (opt-in) and the multi-tenant start checks
   seccomp filter AND in pid, net and user namespaces other than the browser's (an unreadable link counts as shared).
   With `=1`, a violation found by the 30 s re-read kills the offending processes, closes every session (cause
   `sandboxLost`) and ends the process. `isReady` requires the state `on` while the sandbox is required.
+- **fix(renderer): a process that cannot be read is no exit** (also in 1.0.4). Only ENOENT / ESRCH remove a process
+  from the check; any other read error (an unreadable `status` or `cmdline`, the browser process included) makes the
+  start check `unknown` (never `on`) and is a violation of the 30 s re-read. Before, an unreadable renderer without
+  its sandbox dropped out of the check and the state stayed `on`.
+- **fix(renderer): one normalised switch list** for the start check and the re-read: switches are read as Chrome
+  reads them (`--no-sandbox=1`, `-no-sandbox` count; a utility process with one was judged `on` before), and
+  `--disable-gpu-sandbox`, `--utility-cmd-prefix`, `--gpu-launcher`, `--allow-sandbox-debugging` are forbidden too.
 - **feat(egress): browser-egress-proxy** (`egress-proxy/`, Go, standard library only): per-context credentials
   (`v1.<tenant>.<contextId>.<expiresAt>`, HMAC-SHA256 from a derived key), one credential per client connection,
   upstream pools per context, every resolved address checked and the connect pinned, CONNECT only to 443 and plain
@@ -45,16 +70,30 @@ on by default except the egress proxy (opt-in) and the multi-tenant start checks
   on close), Chrome runs with the proxy and `<-loopback>`, the renderer's own transfers use a credential per caller
   class (`http.Agent` with `proxyEnv`), server login challenges are never answered with the proxy credential, the
   guard accepts answers only from the proxy's address, and the start runs the self-test (`/healthz` `egressProxy`).
+- **fix(egress):** the renderer's own fetches check that their connection ended at the proxy's address and port
+  (else `FETCH_FAILED`, cause `EGRESS_BYPASS`, nothing read), and the start self-test covers that Node path too (a
+  Node that ignores `proxyEnv` connected around the proxy without an error); a renewed fetch credential replaces the
+  agents instead of destroying them (running downloads were cut about every 55 minutes); revocations that did not
+  reach every replica are sent again every 30 s until they did or expired. In the proxy: plain http to an IPv6
+  literal dials `[addr]:80` (its last group was read as the port), a connection closed for a second credential leaves
+  the revocation registry, the new ranges and the start check of the cluster addresses (above).
 - **feat(limits):** tabs and contexts are reserved synchronously before they open (a popup storm never exceeds
   `RENDER_SESSION_MAX_TABS`; refused popups are closed); an action over its deadline closes its tab (`tabClosed`,
   `tabOpened`) and a second timeout within 60 s closes the session (`sessionClosed`, cause `actionTimeout`); renderer
   heap and Wasm caps; renderers get `oom_score_adj` 1000 (`/healthz` `rendererOomScore`); the downloads directory is
   checked 0700 and owned by the renderer (Playwright keeps one browser-wide downloads path, so there is no directory
   per context).
-- **feat(security):** Chrome's environment holds only `PATH`, `HOME`, `DISPLAY`, `XAUTHORITY`, `LANG`, `TZ`; secrets
-  from files, and every secret variable dropped from the renderer's own environment once read; Xvfb with an xauth
-  cookie.
-- **test:** container suite with real Chrome under runc behind the proxy (`npm run test:container`), the B0 spike
+- **feat(security):** Chrome's environment holds only `PATH`, `HOME`, `DISPLAY`, `XAUTHORITY`, `LANG`, `TZ`; Xvfb
+  starts with `env -i` and only `PATH`, `HOME`, `LANG`, `TZ`; secrets from files, and every secret variable dropped
+  from `process.env` once read (no child inherits it; `/proc/<pid>/environ` of the renderer keeps what it started
+  with); Xvfb with an xauth cookie.
+- **Residual risks (documented):** the mounted secret files (0440) are readable by every process of the renderer's
+  uid, Chrome's included: with the sandbox off (the default) a renderer exploit can read the proxy's base key and sign
+  credentials for any context, so the per-context separation holds against pages, not against an exploit. A proxy
+  replica that starts after a revocation never learns it: the credential stays valid there until its expiry (it lives
+  only in the closed context's network stack).
+- **test:** container suite with real Chrome under runc behind the proxy (`npm run test:container`; the X socket check
+  first proves the renderer's root readable and counts only ENOENT as absent; Xvfb's environment is checked), the B0 spike
   script for a gVisor dev cluster (`test/cluster/b0-spike.mjs`, `docs/b0-spike-runbook.md`), CI jobs for the renderer
   unit tests and the proxy.
 - **docs:** the 1.0.4 text on gVisor and `--oci-seccomp` now states the condition instead of a version claim (below).

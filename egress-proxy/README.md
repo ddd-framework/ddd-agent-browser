@@ -51,29 +51,33 @@ contextId `0123456789abcdef0123456789abcdef`, expiresAt `1893456000` → signing
 | `EGRESS_PROXY_CONTROL_LISTEN` | `:3129` | control port |
 | `EGRESS_PROXY_KEY_FILE` | required | file with the base key (trailing newline trimmed, at least 32 bytes) |
 | `EGRESS_PROXY_CONTROL_TOKEN_FILE` | required | file with the control token (at least 16 bytes) |
-| `EGRESS_PROXY_BLOCKED_CIDRS` | empty | comma list of CIDRs and addresses blocked on top of the built-in set: the cluster's pod and service CIDRs, the ingress addresses |
+| `EGRESS_PROXY_BLOCKED_CIDRS` | empty | comma list of CIDRs and addresses blocked on top of the built-in set: the cluster's pod and service CIDRs, the ingress addresses. The start ends when the proxy's own pod address or `KUBERNETES_SERVICE_HOST` lies outside every blocked range (a pod or Service network outside RFC 1918 / 100.64/10, an IPv6 pod network): name those networks here |
 | `EGRESS_PROXY_TENANT_BYTES_PER_MINUTE` | 1073741824 | bytes per minute per tenant (throttled) |
 | `EGRESS_PROXY_TENANT_MAX_CONNECTIONS` | 256 | open tunnels and in-flight plain requests per tenant |
 | `EGRESS_PROXY_TENANT_REQUESTS_PER_MINUTE` | 6000 | requests per minute per tenant |
 | `EGRESS_PROXY_TENANT_BUDGETS_FILE` | none | JSON `{"tenants": {"<tenant>": {"bytesPerMinute": n, "maxConnections": n, "requestsPerMinute": n}}}`; keys left out take the defaults |
 | `EGRESS_PROXY_DNS_CACHE_SECONDS` | 30 | lifetime of a cached resolution (per tenant, negative answers too) |
 | `EGRESS_PROXY_REFUSAL_QUANTUM_MS` | 250 | timing class of refusals |
-| `EGRESS_PROXY_MAX_CREDENTIAL_SECONDS` | 86400 | longest validity a credential may claim |
+| `EGRESS_PROXY_MAX_CREDENTIAL_SECONDS` | 86400 | longest validity a credential may claim; at least the renderer's session maximum age (`RENDER_SESSION_MAX_SECONDS`) + 300 s, else every session gets 407 (the renderer's start self-test refuses such a proxy) |
 
 Any invalid value ends the start (exit 1, one JSON log line naming it).
 
 Built-in blocked set: `0/8`, `10/8`, `100.64/10`, `127/8`, `169.254/16`, `172.16/12`, `192.0.0/24`, `192.0.2/24`,
-`192.168/16`, `198.18/15`, `198.51.100/24`, `203.0.113/24`, `224/4`, `240/4`, `255.255.255.255`; `::/96`, `::1`,
-`fc00::/7`, `fe80::/10`, `ff00::/8`, `2001:db8::/32`, `100::/64`, `64:ff9b::/96`, `64:ff9b:1::/48`, `2002::/16`;
-IPv4-mapped addresses are judged by their IPv4 address; only global unicast passes. Names `localhost`,
-`*.localhost`, `*.local`, `*.internal`, `*.cluster.local` and names without a dot are refused without a lookup.
+`192.168/16`, `198.18/15`, `198.51.100/24`, `203.0.113/24`, `224/4`, `240/4`, `255.255.255.255`, `168.63.129.16`
+(Azure WireServer); `::/96`, `::1`, `::ffff:0:0:0/96` (IPv4-translated), `fc00::/7`, `fe80::/10`, `fec0::/10`,
+`ff00::/8`, `2001::/23` (Teredo and the IETF protocol block), `2001:db8::/32`, `100::/64`, `64:ff9b::/96`,
+`64:ff9b:1::/48`, `2002::/16`; IPv4-mapped addresses are judged by their IPv4 address; only global unicast passes.
+Names `localhost`, `*.localhost`, `*.local`, `*.internal`, `*.cluster.local`, `*.svc` and names without a dot are
+refused without a lookup; every other name is resolved as an absolute name (`host.`), so the pod's search domains
+never turn `grafana.monitoring` into a cluster Service. Plain http to an IPv6 literal dials `[address]:80`.
 
 ## Self-test host
 
 `http://selftest.egress-proxy.invalid/<nonce>` (nonce `[A-Za-z0-9]{8,64}`) with a valid credential answers `200`
 `ok <nonce>` and `X-Egress-Proxy-Tenant: <tenant>`, without any upstream: proof that a request went through this proxy
 with that credential. The renderer uses it at its start (a wrong credential must get `407`, the right one this answer,
-a loopback literal the uniform refusal). A `CONNECT` to that host is refused.
+a loopback literal the uniform refusal), from Chrome and from its own Node fetches, the latter with a credential as long
+as its longest context's. A `CONNECT` to that host is refused.
 
 ## Control port
 
@@ -83,8 +87,11 @@ a loopback literal the uniform refusal). A `CONNECT` to that host is refused.
 | `POST /revocations` | `Authorization: Bearer <control token>` | body `{"contextId": "<32 hex>", "expiresAt": <unix>}` → `204`; the context is refused until `expiresAt`, its open connections and tunnels are closed, its upstream pool dropped |
 | `GET /metrics` | `Authorization: Bearer <control token>` | Prometheus text: `egress_proxy_requests_total{tenant,kind,outcome}`, `egress_proxy_bytes_total{tenant}`, `egress_proxy_open_connections{tenant}`, `egress_proxy_revocations` |
 
-A revocation must reach every replica: the renderer resolves the headless Service `browser-egress-proxy-control` and
-posts to each address.
+A revocation must reach every replica: the renderer resolves the headless Service `browser-egress-proxy-control`
+(`publishNotReadyAddresses: true`: a replica that is not ready still holds tunnels) and posts to each address; one that
+missed a replica is sent again every 30 s until a round reaches all or the credential expired. Revocations live in
+each replica's memory only: a replica that starts (or restarts) after a revocation accepts that credential until its
+expiry. The credential lives only in the closed context's network stack, so this is a residual risk, not a path.
 
 ## Logs
 
