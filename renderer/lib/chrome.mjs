@@ -138,49 +138,93 @@ export const RENDERER_OOM_SCORE_ADJ = 1000;
 /** How often new renderers get it (a renderer starts with Chrome's own value, 300 for a page in front). */
 export const RENDERER_OOM_INTERVAL_MS = 5000;
 
+/** Error codes of a process that has exited (its /proc directory is gone). */
+const PROCESS_GONE_CODES = ['ENOENT', 'ESRCH'];
+/** Error codes of a write refused by the kernel: also what an exiting renderer answers (see isRendererGone()). */
+const PROCESS_REFUSED_CODES = ['EACCES', 'EPERM'];
+
 /**
- * Sets `oom_score_adj` of every renderer of the tree to RENDERER_OOM_SCORE_ADJ, so under memory pressure the kernel
- * kills page processes before the browser process, node or Xvfb. Chrome may lower a renderer's value again when its
- * page comes to the front; the next round raises it again.
+ * Whether a renderer whose `oom_score_adj` write was refused (EACCES / EPERM) has in fact gone: its `status` is
+ * missing, its `State:` is `Z` (zombie) or `X` (dead), or it is no longer a renderer of the tree. An exiting renderer
+ * (no memory map left, or a zombie) shows its /proc files as owned by root, so a non-root writer gets EACCES although
+ * the process is merely ending, e.g. the probe page's renderer of the start check. A status that cannot be read for
+ * another reason is no proof of an exit.
  *
- * @param {{rootPids: number[], procRoot?: string}} options
- * @returns {{renderers: number, applied: number, failed: number, errors: string[]}}
+ * @param {{pid: number, rootPids: number[], procRoot: string}} options
+ * @returns {boolean}
  */
-export const applyRendererOomScores = ({ rootPids, procRoot = '/proc' }) => {
-  const processes = readChromeProcessTree({ rootPids, procRoot }) ?? [];
-  const renderers = processes.filter(entry => entry.type === 'renderer');
-  const errors = [];
-  let applied = 0;
-  for (const { pid } of renderers) {
-    const file = path.join(procRoot, String(pid), 'oom_score_adj');
-    try {
-      if (Number.parseInt(fs.readFileSync(file, 'utf8'), 10) !== RENDERER_OOM_SCORE_ADJ) fs.writeFileSync(file, String(RENDERER_OOM_SCORE_ADJ));
-      applied++;
-    } catch (error) {
-      if (error?.code !== 'ENOENT' && error?.code !== 'ESRCH') errors.push(`renderer ${pid}: ${error?.code ?? error?.message}`);
-    }
+const isRendererGone = ({ pid, rootPids, procRoot }) => {
+  let status;
+  try {
+    status = fs.readFileSync(path.join(procRoot, String(pid), 'status'), 'utf8');
+  } catch (error) {
+    return PROCESS_GONE_CODES.includes(error?.code);
   }
-  return { renderers: renderers.length, applied, failed: errors.length, errors };
+  const state = /^State:\s*(\S)/m.exec(status)?.[1];
+  if (state === 'Z' || state === 'X') return true;
+  const processes = readChromeProcessTree({ rootPids, procRoot });
+  if (processes === null) return false;
+  return !processes.some(entry => entry.pid === pid && entry.type === 'renderer');
 };
 
 /**
- * Applies the renderer OOM policy now and every RENDERER_OOM_INTERVAL_MS. The state (`applied` while every renderer
- * got it, `failing` with the errors, `unknown` without /proc) is reported by `/healthz` (`rendererOomScore`); a
- * failure is logged once per change, never silent.
+ * Sets `oom_score_adj` of every renderer of the tree to RENDERER_OOM_SCORE_ADJ, so under memory pressure the kernel
+ * kills page processes before the browser process, node or Xvfb. Chrome may lower a renderer's value again when its
+ * page comes to the front; the next round raises it again. Raising the value needs no capability for a process of the
+ * same user. A renderer that exited during the round is no error: ENOENT / ESRCH, and EACCES / EPERM when the process
+ * then proves gone (isRendererGone()).
+ *
+ * @param {{rootPids: number[], procRoot?: string, writeOomScoreAdj?: (file: string, value: string) => void}} options
+ *   writeOomScoreAdj: the write (tests replace it)
+ * @returns {{renderers: number, applied: number, gone: number, failed: number, failedPids: number[], errors: string[]}}
+ */
+export const applyRendererOomScores = ({ rootPids, procRoot = '/proc', writeOomScoreAdj = (file, value) => fs.writeFileSync(file, value) }) => {
+  const processes = readChromeProcessTree({ rootPids, procRoot }) ?? [];
+  const renderers = processes.filter(entry => entry.type === 'renderer');
+  const errors = [];
+  const failedPids = [];
+  let applied = 0;
+  let gone = 0;
+  for (const { pid } of renderers) {
+    const file = path.join(procRoot, String(pid), 'oom_score_adj');
+    try {
+      if (Number.parseInt(fs.readFileSync(file, 'utf8'), 10) !== RENDERER_OOM_SCORE_ADJ) writeOomScoreAdj(file, String(RENDERER_OOM_SCORE_ADJ));
+      applied++;
+    } catch (error) {
+      if (PROCESS_GONE_CODES.includes(error?.code) || (PROCESS_REFUSED_CODES.includes(error?.code) && isRendererGone({ pid, rootPids, procRoot }))) {
+        gone++;
+        continue;
+      }
+      errors.push(`renderer ${pid}: ${error?.code ?? error?.message}`);
+      failedPids.push(pid);
+    }
+  }
+  return { renderers: renderers.length, applied, gone, failed: errors.length, failedPids, errors };
+};
+
+/**
+ * Applies the renderer OOM policy now and every RENDERER_OOM_INTERVAL_MS. The state is reported by `/healthz`
+ * (`rendererOomScore`): `applied` after a round in which every live renderer got it, `failing` once the same live
+ * renderer failed in two rounds in a row, `unknown` without /proc. A single failed round keeps the previous state;
+ * `errors` carries what that round saw. The change to `failing` is logged at `warn`, the way back at `info`.
  *
  * @param {object} browser
- * @param {{log: Function, intervalMs?: number, procRoot?: string}} options
+ * @param {{log: Function, intervalMs?: number, procRoot?: string, rootPids?: number[],
+ *   writeOomScoreAdj?: (file: string, value: string) => void}} options rootPids: the browser processes (default: those
+ *   the launch found); writeOomScoreAdj: the write (tests replace it)
  * @returns {{state: () => object, stop: () => void}}
  */
-export const watchRendererOomScores = (browser, { log, intervalMs = RENDERER_OOM_INTERVAL_MS, procRoot = '/proc' }) => {
-  const rootPids = sandboxStates.get(browser)?.rootPids ?? [];
+export const watchRendererOomScores = (browser, { log, intervalMs = RENDERER_OOM_INTERVAL_MS, procRoot = '/proc', rootPids = sandboxStates.get(browser)?.rootPids ?? [], writeOomScoreAdj } = {}) => {
   let current = { policy: RENDERER_OOM_SCORE_ADJ, state: rootPids.length ? 'applied' : 'unknown', renderers: 0, errors: [] };
+  let previouslyFailedPids = new Set();
   const round = () => {
     if (!rootPids.length) return;
-    const outcome = applyRendererOomScores({ rootPids, procRoot });
-    const state = outcome.failed > 0 ? 'failing' : 'applied';
+    const outcome = applyRendererOomScores({ rootPids, procRoot, ...(writeOomScoreAdj ? { writeOomScoreAdj } : {}) });
+    const failedTwice = outcome.failedPids.filter(pid => previouslyFailedPids.has(pid));
+    previouslyFailedPids = new Set(outcome.failedPids);
+    const state = outcome.failed === 0 ? 'applied' : (failedTwice.length > 0 ? 'failing' : current.state);
     if (state !== current.state) {
-      if (state === 'failing') log('error', 'renderer OOM score not applied: under memory pressure the kernel may kill the browser process before the pages', { errors: outcome.errors.slice(0, 5) });
+      if (state === 'failing') log('warn', 'renderer OOM score not applied: under memory pressure the kernel may kill the browser process before the pages', { errors: outcome.errors.slice(0, 5) });
       else log('info', 'renderer OOM score applied again', { renderers: outcome.renderers });
     }
     current = { policy: RENDERER_OOM_SCORE_ADJ, state, renderers: outcome.renderers, errors: outcome.errors.slice(0, 5) };

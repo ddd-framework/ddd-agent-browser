@@ -1,7 +1,7 @@
 // Unit tests of the 1.1.0 hardening without a browser: the egress proxy credential (the same vector as the proxy's own
 // suite), its settings, revocation to every replica, the guard through the proxy, secrets from files, Chrome's own
 // environment, the renderer caps, the renderer OOM policy and the action timeout that stops its work. `npm test`.
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -17,7 +17,7 @@ import { AddressGuard, isProxyEndpoint, setProxyEndpoint } from '../lib/guard.mj
 import { guardedFetch } from '../lib/fetch.mjs';
 import { findDirectSecretVariables, forgetSecretEnvironment, secretFromEnvOrFile } from '../lib/secret-files.mjs';
 import { CallerRegistry } from '../lib/callers.mjs';
-import { applyRendererOomScores, chromeEnvironment, chromeLaunchOptions, RENDERER_OOM_SCORE_ADJ } from '../lib/chrome.mjs';
+import { applyRendererOomScores, chromeEnvironment, chromeLaunchOptions, RENDERER_OOM_INTERVAL_MS, RENDERER_OOM_SCORE_ADJ, watchRendererOomScores } from '../lib/chrome.mjs';
 import { DEFAULT_RENDERER_HEAP_BYTES, rendererCapsFromEnv, rendererCapsJsFlags } from '../lib/chrome-arguments.mjs';
 import { prepareDownloadsDirectory } from '../lib/session/downloads.mjs';
 import { BrowserSession, SESSION_LIMITS } from '../lib/session/session.mjs';
@@ -226,6 +226,98 @@ test('renderer OOM policy: every renderer gets 1000, the browser process and the
     assert.equal(failing.failed, 1);
     assert.match(failing.errors[0], /renderer 105/);
   } finally {
+    fs.rmSync(procRoot, { recursive: true, force: true });
+  }
+});
+
+/** A fake /proc with a browser process 100, its zygote 103 and the renderers 104 and 105 (state S, value 300). */
+const fakeRendererProc = () => {
+  const procRoot = temporaryDirectory();
+  const processes = [
+    { pid: 100, parent: 1, argv: ['/opt/google/chrome/chrome', '--remote-debugging-pipe'] },
+    { pid: 103, parent: 100, argv: ['/opt/google/chrome/chrome', '--type=zygote'] },
+    { pid: 104, parent: 103, argv: ['/opt/google/chrome/chrome', '--type=renderer'] },
+    { pid: 105, parent: 103, argv: ['/opt/google/chrome/chrome', '--type=renderer'] },
+  ];
+  for (const { pid, parent, argv } of processes) {
+    fs.mkdirSync(path.join(procRoot, String(pid)));
+    fs.writeFileSync(path.join(procRoot, String(pid), 'status'), `State:\tS (sleeping)\nPPid:\t${parent}\nSeccomp:\t0\n`);
+    fs.writeFileSync(path.join(procRoot, String(pid), 'cmdline'), `${argv.join('\0')}\0`);
+    fs.writeFileSync(path.join(procRoot, String(pid), 'oom_score_adj'), pid === 104 || pid === 105 ? '300' : '0');
+  }
+  return procRoot;
+};
+
+/** A write that the kernel refuses with `code` for the renderers in `pids` and lets through for the others. */
+const refusingWrite = (code, pids) => (file, value) => {
+  if (pids.has(Number(path.basename(path.dirname(file))))) throw Object.assign(new Error(`${code}: permission denied`), { code });
+  fs.writeFileSync(file, value);
+};
+
+test('renderer OOM policy: EACCES on a zombie renderer is a renderer that is gone, not an error', () => {
+  const procRoot = fakeRendererProc();
+  try {
+    fs.writeFileSync(path.join(procRoot, '105', 'status'), 'State:\tZ (zombie)\nPPid:\t103\nSeccomp:\t0\n');
+    const outcome = applyRendererOomScores({ rootPids: [100], procRoot, writeOomScoreAdj: refusingWrite('EACCES', new Set([105])) });
+    assert.deepEqual({ applied: outcome.applied, gone: outcome.gone, failed: outcome.failed, errors: outcome.errors }, { applied: 1, gone: 1, failed: 0, errors: [] });
+    fs.writeFileSync(path.join(procRoot, '105', 'status'), 'State:\tX (dead)\nPPid:\t103\nSeccomp:\t0\n');
+    assert.equal(applyRendererOomScores({ rootPids: [100], procRoot, writeOomScoreAdj: refusingWrite('EPERM', new Set([105])) }).failed, 0, 'EPERM on a dead renderer is gone too');
+  } finally {
+    fs.rmSync(procRoot, { recursive: true, force: true });
+  }
+});
+
+test('renderer OOM policy: EACCES with the status missing is a renderer that is gone, not an error', () => {
+  const procRoot = fakeRendererProc();
+  try {
+    const write = (file, value) => {
+      if (file.includes(`${path.sep}105${path.sep}`)) {
+        fs.rmSync(path.join(procRoot, '105', 'status'));
+        throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+      }
+      fs.writeFileSync(file, value);
+    };
+    const outcome = applyRendererOomScores({ rootPids: [100], procRoot, writeOomScoreAdj: write });
+    assert.deepEqual({ applied: outcome.applied, gone: outcome.gone, failed: outcome.failed }, { applied: 1, gone: 1, failed: 0 });
+  } finally {
+    fs.rmSync(procRoot, { recursive: true, force: true });
+  }
+});
+
+test('renderer OOM watch: EACCES on a live renderer in one round keeps the state and reports the errors; in two rounds in a row it is failing, logged at warn', () => {
+  const procRoot = fakeRendererProc();
+  mock.timers.enable({ apis: ['setInterval'] });
+  try {
+    const refused = new Set();
+    const logged = [];
+    const watch = watchRendererOomScores(null, { log: (level, message, fields) => logged.push({ level, message, fields }), procRoot, rootPids: [100], writeOomScoreAdj: refusingWrite('EACCES', refused) });
+    assert.equal(watch.state().state, 'applied');
+    assert.equal(watch.state().renderers, 2);
+    fs.writeFileSync(path.join(procRoot, '104', 'oom_score_adj'), '300');
+    refused.add(104);
+    mock.timers.tick(RENDERER_OOM_INTERVAL_MS);
+    assert.equal(watch.state().state, 'applied', 'one failed round is not failing');
+    assert.deepEqual(watch.state().errors, ['renderer 104: EACCES']);
+    assert.deepEqual(logged, []);
+    refused.delete(104);
+    mock.timers.tick(RENDERER_OOM_INTERVAL_MS);
+    assert.deepEqual({ state: watch.state().state, errors: watch.state().errors }, { state: 'applied', errors: [] });
+    fs.writeFileSync(path.join(procRoot, '104', 'oom_score_adj'), '300');
+    refused.add(104);
+    mock.timers.tick(RENDERER_OOM_INTERVAL_MS);
+    assert.equal(watch.state().state, 'applied');
+    mock.timers.tick(RENDERER_OOM_INTERVAL_MS);
+    assert.equal(watch.state().state, 'failing', 'the same live renderer failed in two rounds in a row');
+    assert.deepEqual(logged.map(entry => entry.level), ['warn']);
+    assert.match(logged[0].message, /renderer OOM score not applied/);
+    assert.deepEqual(logged[0].fields.errors, ['renderer 104: EACCES']);
+    refused.delete(104);
+    mock.timers.tick(RENDERER_OOM_INTERVAL_MS);
+    assert.equal(watch.state().state, 'applied');
+    assert.deepEqual(logged.map(entry => [entry.level, entry.message]).at(-1), ['info', 'renderer OOM score applied again']);
+    watch.stop();
+  } finally {
+    mock.timers.reset();
     fs.rmSync(procRoot, { recursive: true, force: true });
   }
 });

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **fix(renderer): a renderer that exits while its OOM score is set is no error.** Under runc a non-root renderer got
+  `EACCES` on the `oom_score_adj` of a renderer that was exiting (its `/proc` files show as owned by root), typically
+  the start check's probe page, and logged `renderer OOM score not applied` at `error` once at start. EACCES / EPERM now
+  count as gone when the process's `status` is missing, its `State:` is `Z` or `X`, or it is no longer a renderer of
+  the tree. `/healthz` `rendererOomScore.state` turns `failing` only when the same live renderer failed in two rounds
+  in a row (5 s apart); a single failed round keeps the state and fills `errors`. The change to `failing` is logged at
+  `warn` (was `error`). No host step.
+
 ## 1.1.0
 
 **Hardening of the renderer (1.1.0 of the multi-tenant plan).** The wire stays compatible; every new fence below is

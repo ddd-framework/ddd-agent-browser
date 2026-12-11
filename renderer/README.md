@@ -171,8 +171,15 @@ sessions or the pod.
   default 2 GiB; `RENDER_RENDERER_WASM_BYTES`, default 1 GiB; one `--js-flags`). A page above them crashes its own
   renderer, never the pod. They do not bound native memory (canvas, buffers) nor the sum over a page's workers.
 - **OOM order:** every renderer gets `oom_score_adj` 1000 (checked every 5 s; Chrome sets 300 itself), so the kernel
-  ends page processes before Chrome, Xvfb or node (`/healthz` `rendererOomScore`). Under gVisor a pod-wide OOM may
-  still end the whole pod (B0 spike).
+  ends page processes before Chrome, Xvfb or node. No capability and no host step: raising the value is allowed for a
+  process of the same user. `/healthz` `rendererOomScore` (`{policy, state, renderers, errors}`): `applied` after a
+  round in which every live renderer got it; `failing` only when the same live renderer failed in two rounds in a row
+  (logged once at `warn`: `renderer OOM score not applied: …`; the way back at `info`: `renderer OOM score applied
+  again`); `unknown` without `/proc`. A single failed round keeps the previous state, `errors` names what it saw. A
+  renderer that exits during a round is no error: ENOENT / ESRCH, and EACCES / EPERM when its `status` is then missing,
+  its `State:` is `Z` or `X`, or it is no longer a renderer of the tree (an exiting renderer's `/proc` files show as
+  owned by root, so a non-root writer gets EACCES — under runc typically once at start, the start check's probe page
+  closing). Under gVisor a pod-wide OOM may still end the whole pod (B0 spike).
 - **Downloads directory:** private to the renderer (0700, owned by its uid, checked at start). Playwright keeps one
   browser-wide downloads path, so contexts share it; files are named by Chrome's GUID and bound to their download.
 - **Click downloads** are bound to their own download: the file Chrome writes under the download's GUID and that GUID's
