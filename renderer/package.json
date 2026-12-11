@@ -10,7 +10,8 @@
     "start": "node server.mjs",
     "test": "node --test test/*.test.mjs",
     "test:integration": "node --test --test-concurrency=1 test/integration/integration.test.mjs",
-    "test:local": "node --test --test-concurrency=1 test/local/*.local.test.mjs"
+    "test:local": "node --test --test-concurrency=1 test/local/*.local.test.mjs",
+    "test:container": "test/container/run.sh"
   },
   "engines": {
     "node": ">=24"
