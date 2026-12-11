@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.3
 
 **Security fix of the renderer** (one renderer serves every account of a host, so each item crossed accounts). The
 wire stays compatible: the PHP client is unchanged, a renderer of this release serves the PHP of 1.0.x and the other
