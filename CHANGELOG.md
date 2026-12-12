@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- **fix(rights), security: who reads every browser row is ddd-agents' reader of every agent row.** The row rights of
+  `DBBrowserSession`, `DBBrowserSessionEvent`, `DBBrowserDownload`, `DBBrowserDownloadPage` and
+  `DBBrowserDownloadFile` (read, and through them update and delete) let every account with an admin role
+  (`roles->isAdmin()`: any role flagged as admin, e.g. a partner's or reseller's own admin role) read the rows of every
+  account. They now ask `BrowserAccessService::isAccountReaderOfAllBrowserRows()`: beside ddd-agents its
+  `AgentAccountRightsService::isAccountReaderOfAllAgentRows()` (a host's override of that predicate now covers the
+  browser rows), without ddd-agents `Account::isAdminWithAccessToAllResources()` (SUPERADMIN, or ADMIN); any other
+  account reads only its own rows. The admin screens (sessions, downloads) read under these rights. **Host check:** an
+  account that reads every agent row reads every browser row, and no other account does; a scoped admin that read
+  other accounts' browser sessions or downloads before now sees its own only. No schema change, no new requirement
+  (the predicate exists in every ddd-agents the browser allows).
+
 ## 1.1.1
 
 - **fix(renderer): a renderer that exits while its OOM score is set is no error.** Under runc a non-root renderer got

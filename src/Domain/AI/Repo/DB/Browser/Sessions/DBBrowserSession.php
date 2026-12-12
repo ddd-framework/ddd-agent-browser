@@ -9,11 +9,14 @@ use DDD\Domain\Base\Repo\DB\DBEntity;
 use DDD\Domain\Base\Repo\DB\Doctrine\DoctrineModel;
 use DDD\Domain\Base\Repo\DB\Doctrine\DoctrineQueryBuilder;
 use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSession;
+use DDD\Domain\AI\Services\Browser\BrowserAccessService;
 use DDD\Infrastructure\Services\AuthService;
+use DDD\Infrastructure\Services\DDDService;
 
 /**
- * Rights: an admin reads and writes every session; any other account only the sessions it runs. The tools write as
- * the conversation's account; system jobs (the purge) switch the rights off for their own call.
+ * Rights: a reader of every browser row ({@see BrowserAccessService::isAccountReaderOfAllBrowserRows()}: beside
+ * ddd-agents its reader of every agent row) reads and writes every session; any other account only the sessions it
+ * runs. The tools write as the conversation's account; system jobs (the purge) switch the rights off for their own call.
  *
  * @method BrowserSession find(DoctrineQueryBuilder|string|int $idOrQueryBuilder, bool $useEntityRegistryCache = true, ?DoctrineModel &$loadedOrmInstance = null, bool $deferredCaching = false)
  * @method BrowserSession update(DefaultObject &$entity, int $depth = 1)
@@ -29,7 +32,10 @@ class DBBrowserSession extends DBEntity
             return false;
         }
         $authAccount = AuthService::instance()->getAccount();
-        if ($authAccount !== null && ($authAccount->roles?->isAdmin() ?? false)) {
+        /** @var BrowserAccessService $browserAccessService */
+        $browserAccessService = DDDService::instance()->getService(BrowserAccessService::class);
+        if ($browserAccessService->isAccountReaderOfAllBrowserRows($authAccount)) {
+            // every row: no condition added
             return false;
         }
         $baseModelAlias = static::getBaseModelAlias();

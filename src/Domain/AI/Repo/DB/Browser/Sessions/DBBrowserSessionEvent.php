@@ -9,10 +9,13 @@ use DDD\Domain\Base\Repo\DB\DBEntity;
 use DDD\Domain\Base\Repo\DB\Doctrine\DoctrineModel;
 use DDD\Domain\Base\Repo\DB\Doctrine\DoctrineQueryBuilder;
 use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSessionEvent;
+use DDD\Domain\AI\Services\Browser\BrowserAccessService;
 use DDD\Infrastructure\Services\AuthService;
+use DDD\Infrastructure\Services\DDDService;
 
 /**
- * Rights through the session: an admin reads every entry; any other account only the entries of the sessions it runs.
+ * Rights through the session: a reader of every browser row ({@see BrowserAccessService::isAccountReaderOfAllBrowserRows()})
+ * reads every entry; any other account only the entries of the sessions it runs.
  *
  * @method BrowserSessionEvent find(DoctrineQueryBuilder|string|int $idOrQueryBuilder, bool $useEntityRegistryCache = true, ?DoctrineModel &$loadedOrmInstance = null, bool $deferredCaching = false)
  * @method BrowserSessionEvent update(DefaultObject &$entity, int $depth = 1)
@@ -28,7 +31,10 @@ class DBBrowserSessionEvent extends DBEntity
             return false;
         }
         $authAccount = AuthService::instance()->getAccount();
-        if ($authAccount !== null && ($authAccount->roles?->isAdmin() ?? false)) {
+        /** @var BrowserAccessService $browserAccessService */
+        $browserAccessService = DDDService::instance()->getService(BrowserAccessService::class);
+        if ($browserAccessService->isAccountReaderOfAllBrowserRows($authAccount)) {
+            // every row: no condition added
             return false;
         }
         $baseModelAlias = static::getBaseModelAlias();

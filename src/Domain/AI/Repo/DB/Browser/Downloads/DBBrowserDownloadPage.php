@@ -9,10 +9,13 @@ use DDD\Domain\Base\Repo\DB\DBEntity;
 use DDD\Domain\Base\Repo\DB\Doctrine\DoctrineModel;
 use DDD\Domain\Base\Repo\DB\Doctrine\DoctrineQueryBuilder;
 use DDD\Domain\AI\Entities\Browser\Downloads\BrowserDownloadPage;
+use DDD\Domain\AI\Services\Browser\BrowserAccessService;
 use DDD\Infrastructure\Services\AuthService;
+use DDD\Infrastructure\Services\DDDService;
 
 /**
- * Rights like the job: an admin every page row, any other account only the rows of its own jobs.
+ * Rights like the job: a reader of every browser row ({@see BrowserAccessService::isAccountReaderOfAllBrowserRows()}) every
+ * page row, any other account only the rows of its own jobs.
  *
  * @method BrowserDownloadPage find(DoctrineQueryBuilder|string|int $idOrQueryBuilder, bool $useEntityRegistryCache = true, ?DoctrineModel &$loadedOrmInstance = null, bool $deferredCaching = false)
  * @method BrowserDownloadPage update(DefaultObject &$entity, int $depth = 1)
@@ -28,7 +31,10 @@ class DBBrowserDownloadPage extends DBEntity
             return false;
         }
         $authAccount = AuthService::instance()->getAccount();
-        if ($authAccount !== null && ($authAccount->roles?->isAdmin() ?? false)) {
+        /** @var BrowserAccessService $browserAccessService */
+        $browserAccessService = DDDService::instance()->getService(BrowserAccessService::class);
+        if ($browserAccessService->isAccountReaderOfAllBrowserRows($authAccount)) {
+            // every row: no condition added
             return false;
         }
         $baseModelAlias = static::getBaseModelAlias();

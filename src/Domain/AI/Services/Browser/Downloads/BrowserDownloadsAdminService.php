@@ -20,7 +20,8 @@ use DDD\Infrastructure\Services\Service;
 
 /**
  * The download jobs for an admin screen: the jobs newest first (by state, conversation or account), one job with its
- * pages, its files (by state), and stopping or resuming a job. The rows' rights apply (an admin sees every job, an
+ * pages, its files (by state), and stopping or resuming a job. The rows' rights apply (a reader of every browser row,
+ * {@see \DDD\Domain\AI\Services\Browser\BrowserAccessService::isAccountReaderOfAllBrowserRows()}, sees every job, an
  * account its own). URLs, titles, names and reasons are third-party text: a screen shows them as text only.
  */
 class BrowserDownloadsAdminService extends Service

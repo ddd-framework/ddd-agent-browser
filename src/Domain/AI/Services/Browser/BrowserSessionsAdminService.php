@@ -23,7 +23,8 @@ use DDD\Infrastructure\Services\Service;
  * The admin side of the browser sessions (`BrowserSessionsControllerTrait`): the sessions, newest first, filtered by
  * status, conversation (the root of a delegation tree) or account; one session and its log; closing a session by an
  * operator (the renderer's context is closed, the row ends, the log names the operator's reason); the check of the
- * renderer deployments. Reads run with the row rights of `DBBrowserSession` (an admin reads every session).
+ * renderer deployments. Reads run with the row rights of `DBBrowserSession` (a reader of every browser row,
+ * {@see BrowserAccessService::isAccountReaderOfAllBrowserRows()}, reads every session; any other account its own).
  */
 class BrowserSessionsAdminService extends Service
 {

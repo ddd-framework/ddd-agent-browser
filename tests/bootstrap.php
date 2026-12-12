@@ -72,6 +72,29 @@ class BrowserTestContainer extends Container
     {
         return class_exists($id) || parent::has($id);
     }
+
+    /**
+     * Answers `$id` with `$instance` (a test's fake service) until {@see removeTestInstance()}.
+     *
+     * @param string $id
+     * @param object $instance
+     * @return void
+     */
+    public function setTestInstance(string $id, object $instance): void
+    {
+        $this->testInstances[$id] = $instance;
+    }
+
+    /**
+     * Forgets the instance of `$id`: the next request builds the class again.
+     *
+     * @param string $id
+     * @return void
+     */
+    public function removeTestInstance(string $id): void
+    {
+        unset($this->testInstances[$id]);
+    }
 }
 
 $testCacheDirectory = sys_get_temp_dir() . '/ddd_browser_phpunit_cache';

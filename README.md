@@ -72,7 +72,12 @@ application never renders or executes foreign content itself.
    `useWeb`, each as `#[MCPRequiresAccountRights]` on the package and `requiredAccountRights` on its skill. ddd-agents
    0.3's default mapping (`AI.accountRights`) gives `useBrowser` to the superadmins and `useWeb` to every account that
    may talk to the agent; a host with its own rights model answers both names. Sessions need nothing beyond the right
-   (a host that relied on the former admin-only rule restricts `useBrowser` to admins).
+   (a host that relied on the former admin-only rule restricts `useBrowser` to admins). Row rights of the browser's
+   tables (sessions, their log, the download jobs, pages and files): an account reads only its own rows; who reads
+   every row is `BrowserAccessService::isAccountReaderOfAllBrowserRows()`, beside ddd-agents its
+   `AgentAccountRightsService::isAccountReaderOfAllAgentRows()` (named by `BrowserAccessService::AGENT_ACCOUNT_RIGHTS_SERVICE_CLASS`;
+   a host's override of that predicate covers the browser rows too), without ddd-agents
+   `Account::isAdminWithAccessToAllResources()`.
 9. With sessions on: the tables `BrowserSessions` and `BrowserSessionEvents` and a daily cron for
    `app:agent-browser:purge-sessions` (`AI.Browser.sessions.retentionDays`, default 90). With sessions off, ddd-agents'
    (≥ 0.5.0) `app:agent:check-installation` does not require the two tables.
@@ -107,7 +112,7 @@ class AdminBrowserSessionsController extends AdminController
 | `GET /renderer` | the check of `app:agent-browser:check-renderer` per deployment, `isHealthy`, contract versions, `areSessionsEnabled` |
 
 Every action first calls `throwForbiddenUnlessBrowserAccessAllowed()` (empty by default). Reads use the row rights of
-`DBBrowserSession` (an admin reads every session). The screens are the npm package `@mgamadeus/ddd-agent-browser`
+`DBBrowserSession` (a reader of every browser row reads every session, any other account its own; see Rights). The screens are the npm package `@mgamadeus/ddd-agent-browser`
 (same version, `web/README.md`): `createBrowserApi({ baseApi, apiPrefix: '/api/admin/maintenance/browser' })`,
 `BrowserSessionsScreen` and `BrowserSessionDetailScreen` from `./screen`.
 
