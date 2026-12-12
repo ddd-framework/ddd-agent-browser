@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.2
 
 - **fix(rights), security: who reads every browser row is ddd-agents' reader of every agent row.** The row rights of
   `DBBrowserSession`, `DBBrowserSessionEvent`, `DBBrowserDownload`, `DBBrowserDownloadPage` and

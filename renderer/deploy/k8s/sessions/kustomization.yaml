@@ -22,4 +22,4 @@ resources:
   - network-policy.yaml
 images:
   - name: ghcr.io/ddd-framework/ddd-agent-browser-renderer
-    newTag: 1.1.1
+    newTag: 1.1.2
