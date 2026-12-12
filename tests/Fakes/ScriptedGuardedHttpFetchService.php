@@ -25,7 +25,10 @@ class ScriptedGuardedHttpFetchService extends GuardedHttpFetchService
         float $timeoutSeconds = self::DEFAULT_TIMEOUT_SECONDS,
         int $maxRedirects = self::DEFAULT_MAX_REDIRECTS,
         array $allowedContentTypes = [],
-        array $requestHeaders = []
+        array $requestHeaders = [],
+        ?float $totalTimeoutSeconds = null,
+        bool $followMetaRefresh = false,
+        array $crossOriginRequestHeaderNames = []
     ): GuardedHttpFetchResult {
         $this->fetchedUrls[] = $url;
         $this->allowedContentTypesOfFetches[] = $allowedContentTypes;
