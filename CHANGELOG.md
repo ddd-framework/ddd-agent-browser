@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.1
 
 - **fix(pages), behaviour change: `getWebPageAsScreenshot` no longer refuses the next part by default.** While the
   picture budget held less than two parts, a part opened before the model wrote about the previous one was refused
