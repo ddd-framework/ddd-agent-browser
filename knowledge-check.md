@@ -1,56 +1,49 @@
-# Knowledge check 1.2.0
+# Knowledge check 1.2.1
 
-Version: 1.2.0
-Since: v1.1.2
+Version: 1.2.1
+Since: v1.2.0
 
 ## Changelog entries
 
-- **feat(origins): known hosts of an agent space, and bare hosts in tool results.** Saving or opening the business's own website asked the operator although it is the space's website and earlier results named it: a result counted only when it showed the address in full with the same spelling (`https://example.com`), so a bare `example.com` or `www.example.com` in a profile or a page text never made the start page known, and the tool results of a delegated sub-agent were not read at all (only its answer). - Host hook `BrowserOriginRulesService::findKnownHostsOfAgentSpace(AgentSpace $agentSpace): array` (default none): every address of a host it returns runs without the question (default port only). - The bare start page of a host a tool result names (`example.com`, `www.example.com`) runs, like one an operator message names; a full address a result showed counts with or without `www.`. - The tool results of the conversation's delegation children count (`MAX_DELEGATION_LEVELS_READ` 3, `MAX_DELEGATION_CHILDREN_READ` 50, under the caller's read rights); a sub-agent's answer (`delegate`, `check_delegations`, `message_sub_agent`) is a model's text: its full addresses count as before, a host it merely names does not. - **Host step (optional):** to name the known hosts of an agent space, add a same-path subclass of `DDD\Domain\AI\Services\Browser\BrowserOriginRulesService` in the application and override `findKnownHostsOfAgentSpace()` to return the space's website and listing addresses from the application's own records (hosts or URLs, e.g. `['https://www.example.com/', 'listings.example.org']`). Return only hosts the space itself controls, never a shared platform (a marketplace, a social network, a review or map platform): a known host lifts the guard against data sent in an address's path or query for every page of it. Without it nothing changes but the two result rules above. No schema change. — Taught by: CHANGELOG `## Unreleased` (with the optional host step and its security limit); README › "Session rules" (the URL rule: known hosts, bare start page named by an operator message or a tool result, `www.` the same host, results of delegation children with `BrowserAgentSessionsService::MAX_DELEGATION_LEVELS_READ` / `MAX_DELEGATION_CHILDREN_READ`, sub-agent answers apart in `BrowserOriginTexts::$subAgentAnswerTexts`) and README › "Known hosts of an agent space" (the host hook, `normalizeKnownHosts()`, `isUrlOfKnownHost()`, default port only, the security note); SKILL `ddd-module-agent-browser-specialist` › Rules 3 (the rule with the hook, `SUB_AGENT_ANSWER_TOOL_NAMES` and the security limit); the agent skill `config/app/AI/Skills/Agent/Web/Browser.md` › "Addresses and texts you send" (what the model is told); doc comments of `BrowserOriginRulesService` (class, the hook with its security note), `BrowserOriginTexts`, `BrowserAgentSessionsService` (origin texts, delegation children), the `browserNavigate` tool and its `url` field.
+- **fix(pages), behaviour change: `getWebPageAsScreenshot` no longer refuses the next part by default.** While the picture budget held less than two parts, a part opened before the model wrote about the previous one was refused ("Nothing was rendered: describe part 1 of … first") and blocked the agent. The guard is now the setting `AI.Browser.screenshots.requireDescriptionBeforeNextPart` (`config/app/AI/Browser/screenshots.php`), default `false`: the part is rendered and its answer ends with a short reminder to describe the earlier part (`BrowserPageScreenshotPartsOfTheCurrentTurn::buildDescribeEarlierPartHintText()`; read through `BrowserAgentPagesService::isDescriptionRequiredBeforeNextPart()`). The skill `Agent.Web.Pages` no longer says the part is refused. - **Host step (optional):** to keep the old refusal, add `config/app/AI/Browser/screenshots.php` to the application with `'requireDescriptionBeforeNextPart' => true` (or set it in a stage file). No schema change. — Taught by: CHANGELOG `## Unreleased` (with the optional host step); README › "Agent tools" (the setting, its file, default `false`, what `true` does) and README › "Customising the renderer call" ("Stays with the package": describe-before-next-part, now naming its switch); SKILL `ddd-module-agent-browser-specialist` › Agent side (`BrowserAgentPagesService::isDescriptionRequiredBeforeNextPart()`, `BrowserPageScreenshotPartsOfTheCurrentTurn::buildDescribeEarlierPartHintText()`, `BrowserPageScreenshotPart::$refusesUndescribedNextPart`) and a new Symptom → where row for both answers ("Nothing was rendered: describe part N … first" / "You did not describe part N … yet"); the agent skill `config/app/AI/Skills/Agent/Web/Pages.md` (what the model is told: answer the reminder in the next message, one part per step); the default file `config/app/AI/Browser/screenshots.php` with its comment; doc comments of `BrowserAgentPagesService`, `BrowserPageScreenshotPart`, `BrowserPagesMCPPackage` and `BrowserPageScreenshotPartsOfTheCurrentTurn`.
 
 ## New symbols
 
 | Symbol | Declared in | Knowledge |
 |---|---|---|
-| `BrowserAgentSessionsService::MAX_DELEGATION_CHILDREN_READ` | src/Domain/AI/Services/Browser/Agents/BrowserAgentSessionsService.php | README.md |
-| `BrowserAgentSessionsService::MAX_DELEGATION_LEVELS_READ` | src/Domain/AI/Services/Browser/Agents/BrowserAgentSessionsService.php | README.md |
-| `BrowserAgentSessionsService::SUB_AGENT_ANSWER_TOOL_NAMES` | src/Domain/AI/Services/Browser/Agents/BrowserAgentSessionsService.php | .claude/skills/ddd-module-agent-browser-specialist/SKILL.md |
-| `BrowserOriginRulesService::findKnownHostsOfAgentSpace()` | src/Domain/AI/Services/Browser/BrowserOriginRulesService.php | .claude/skills/ddd-module-agent-browser-specialist/SKILL.md |
-| `BrowserOriginRulesService::isUrlOfKnownHost()` | src/Domain/AI/Services/Browser/BrowserOriginRulesService.php | README.md |
-| `BrowserOriginRulesService::normalizeKnownHosts()` | src/Domain/AI/Services/Browser/BrowserOriginRulesService.php | README.md |
-| `BrowserOriginTexts::$knownHosts` | src/Domain/AI/Entities/Browser/Origins/BrowserOriginTexts.php | README.md |
-| `BrowserOriginTexts::$subAgentAnswerTexts` | src/Domain/AI/Entities/Browser/Origins/BrowserOriginTexts.php | README.md |
-| `BrowserOriginTexts::getResultTextsWithSubAgentAnswers()` | src/Domain/AI/Entities/Browser/Origins/BrowserOriginTexts.php | README.md |
+| `BrowserAgentPagesService::isDescriptionRequiredBeforeNextPart()` | src/Domain/AI/Services/Browser/Agents/BrowserAgentPagesService.php | .claude/skills/ddd-module-agent-browser-specialist/SKILL.md |
+| `BrowserPageScreenshotPart::$refusesUndescribedNextPart` | src/Domain/AI/Entities/Browser/Agents/BrowserPageScreenshotPart.php | .claude/skills/ddd-module-agent-browser-specialist/SKILL.md |
+| `BrowserPageScreenshotPartsOfTheCurrentTurn::buildDescribeEarlierPartHintText()` | src/Presentation/Mcp/Client/Browser/BrowserPageScreenshotPartsOfTheCurrentTurn.php | .claude/skills/ddd-module-agent-browser-specialist/SKILL.md |
 
 ## Knowledge pass (a fresh session, not the one that built the change)
 
-- Status: done by a session that did not build the change. Review of `v1.1.2..HEAD` (commit 34a3e3b): the known-host
-  check runs first and only on the default port; the bare-start-page rule now also takes tool results, but never a
-  sub-agent's answer (`delegate`, `check_delegations`, `message_sub_agent` are kept apart and only their full
-  addresses count, as before); delegation children are read through ddd-agents' `findDelegationChildrenOfMessages()`
-  under the caller's read rights, bounded by 3 levels and 50 children, and an older ddd-agents without the method reads
-  none (fails closed). `vendor/bin/phpunit`: 339 tests green. `ddd-server-messages build --check`: 12 problems that predate this change (hints under 40 characters); neither workflow runs it, so left for a later pass.
-- Skills new or updated, their `description` triggers: no new skill. `ddd-module-agent-browser-specialist`: Rules 3
-  names the hook, the result rules and the security limit; `description` gains "known hosts" beside "origin rules,
-  owner consent" (1,019 characters, under 1,024; "a download job STALLED" shortened to "a download STALLED" to fit);
-  metadata version at release. The agent skill `Agent.Web.Browser` tells the model the new sources and that a site a
-  sub-agent merely names does not count.
-- References and READMEs updated: README › "Session rules" and the new "Known hosts of an agent space" item; CHANGELOG.
-  `references/web-tooling.md` and `references/web-downloads.md` speak of addresses shown in full in session results
-  (Referer, file links), which still holds; nothing there contradicts the change.
-- Stale knowledge removed: the texts that said only an operator-named host's start page or a full address in a result
-  counts — the agent skill `Agent.Web.Browser` ("start page of a site the operator named, or appeared in full"), the
-  `browserNavigate` tool description and its `url` field (`BrowserNavigateRequestDto`), the origin-rule doc comments of
-  `AgentWebSavesMCPPackage::requireKnownOrigins()` and `BrowserAgentSessionsService::requireKnownOriginOfUrl()` — now
-  name known hosts and hosts a tool result names. No renamed or removed public symbol.
-- Standards (`ddd-standards`): no token, signed link, secret, env variable or setting touched; the hook is a class
-  override (same-path subclass), not a setting. Security intent: a known host switches off, for every path of that
-  host, the guard that keeps a model from sending read data inside an address; this was stated nowhere and is now in
-  the hook's doc comment, README › "Known hosts of an agent space", SKILL Rules 3 and the CHANGELOG host step: return
-  only hosts the space controls, never a shared platform. The bare start page a tool result names carries no path or
-  query (the README says why that is safe); a host only a model wrote (a sub-agent's answer) never counts.
+- Status: done by a session that did not build the change. Review of `v1.2.0..HEAD` (commit 77ad0f2): the tool reads
+  the setting through `BrowserAgentPagesService::isDescriptionRequiredBeforeNextPart()` (`Config::getSetting()`, `null`
+  → false); off, the undescribed earlier call is found as before and the part is rendered with the reminder appended to
+  the coverage text, and `BrowserPageScreenshotPart::buildDescribeBeforeNextPartText()` drops "(a part opened without
+  that text is refused)"; on, the refusal is unchanged. The protected `throwIfThePreviousPartIsNotDescribedYet()` stays
+  for subclasses and refuses whatever the setting says (its doc comment says so). `tests/Presentation/Mcp/BrowserPagesDescribeBeforeNextPartTest.php`
+  covers both settings. `vendor/bin/phpunit`: 343 tests green. `ddd-server-messages build --check`: 12 problems that predate this change (hints under 40 characters, as in 1.2.0); none from this change.
+- Skills new or updated, their `description` triggers: no new skill. `ddd-module-agent-browser-specialist`: Agent side
+  row names the setting and the three new members; a Symptom → where row added in this pass for the refusal and the
+  reminder text. The `description` (1,019 characters, at the 1,024 limit) already carries "page screenshots" and
+  "config AI.Browser.*"; left unchanged. The agent skill `Agent.Web.Pages` no longer tells the model a part is refused.
+- References and READMEs updated: README › "Agent tools" (new paragraph on the setting); README › "Customising the renderer call" › "Stays with the
+  package" list now names the switch of describe-before-next-part (this pass); CHANGELOG. `references/web-tooling.md`
+  and `references/web-downloads.md` do not speak of screenshot parts' refusal.
+- Stale knowledge removed: searched the package (skills, references, README, renderer and egress-proxy READMEs, agent
+  skills, doc comments, tool descriptions) and the installed ddd-agents for text saying a part opened before the
+  previous one was described is refused: the only remaining hits describe the `true` setting (README, SKILL, config
+  comment, `BrowserPageScreenshotPart::$refusesUndescribedNextPart`) or are history (CHANGELOG 0.x entries, ddd-agents'
+  CHANGELOG). The tool description of `getWebPageAsScreenshot` ("Describe each part before you open the next one")
+  is advice, not a refusal, and still holds. No renamed or removed public symbol.
+- Standards (`ddd-standards`): the switch is a setting in `config/app/AI/Browser/screenshots.php` read with
+  `Config::getSetting('AI.Browser.screenshots.requireDescriptionBeforeNextPart')`, no env variable; an application
+  overrides it with its own config file (keeping every key) or a stage file. No token, signed link or secret touched.
+  The owner rule (a guard that blocks agent actions is a switch, default off) is met: default `false`.
 - Trigger questions (a fresh session picks the skill):
 
 | Question | Skill picked |
 |---|---|
-| "The agent asks the operator before opening the business's own website although it is the space's site. How does the application make it known?" | `ddd-module-agent-browser-specialist` (description: origin rules, known hosts, owner consent → Rules 3, `BrowserOriginRulesService::findKnownHostsOfAgentSpace()` in a same-path subclass; README › "Known hosts of an agent space", with the shared-platform limit) |
-| "A sub-agent found the shop's address and wrote `example.com` in its answer, yet `browserNavigate` to it still asks the operator — bug?" | `ddd-module-agent-browser-specialist` (Rules 3: a sub-agent's answer names no host; the sub-agent's tool results do count; `BrowserAgentSessionsService::SUB_AGENT_ANSWER_TOOL_NAMES`) |
+| "The agent keeps getting 'Nothing was rendered: describe part 1 of … first' from getWebPageAsScreenshot and gets stuck. How do we stop that, or bring the refusal back?" | `ddd-module-agent-browser-specialist` (description: page screenshots, config AI.Browser.* → Symptom → where row and Agent side: `AI.Browser.screenshots.requireDescriptionBeforeNextPart`, default false since 1.2.1; README › "Agent tools") |
+| "Since the update a screenshot part ends with 'You did not describe part 2 of … yet' — where does that come from and can the application make it strict?" | `ddd-module-agent-browser-specialist` (`BrowserPageScreenshotPartsOfTheCurrentTurn::buildDescribeEarlierPartHintText()`; set the setting to true in the application's `config/app/AI/Browser/screenshots.php`) |

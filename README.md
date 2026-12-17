@@ -392,7 +392,7 @@ What a subclass may return and leave empty:
 - **Stays with the package** whatever the subclass does: the refusal of a URL that is not public (before the call),
   the PNG check (an image that is not a PNG by its magic bytes is `UNSUPPORTED_TYPE` before Core's
   `RasterImageDecoder` sees it), the cut into parts, the tall-window retry, the picture budget and
-  describe-before-next-part, the tool and its skill, the memory cache per URL and viewport (`uniqueKey()`).
+  describe-before-next-part (switched by `AI.Browser.screenshots.requireDescriptionBeforeNextPart`), the tool and its skill, the memory cache per URL and viewport (`uniqueKey()`).
 
 **Health.** With an application's call class, `BrowserRendererService::checkDeployments()` (and so
 `app:agent-browser:check-renderer` and the admin `GET /renderer`) lists one more row, `pageScreenshots`: the call's
