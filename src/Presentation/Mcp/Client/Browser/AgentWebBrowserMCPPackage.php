@@ -79,8 +79,9 @@ class AgentWebBrowserMCPPackage extends AgentWebSavesMCPPackage
     /**
      * Open a page in this conversation's browser session (the first call opens the session). Consent banners are
      * rejected, never accepted. Answers the final URL, status, redirects, the banner outcome and an outline of the
-     * page. The address must come from the operator (or be the start page of a host the operator named) or from a
-     * result shown in full; any other address asks the operator first.
+     * page. The address must be on a site the space knows as its own, come from the operator, be the start page of a
+     * host the operator or a tool result named, or come from a result shown in full; any other address asks the
+     * operator first.
      *
      * @example {"url": "https://www.example.com/"}
      * @example {"url": "https://www.example.com/contact", "newTab": true}

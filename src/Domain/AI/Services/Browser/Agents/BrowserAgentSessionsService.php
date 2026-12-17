@@ -163,8 +163,9 @@ class BrowserAgentSessionsService extends Service
     }
 
     /**
-     * The origin rule for a URL the model wants to open: known (operator message, a named host's start page, a result)
-     * runs; anything else needs the operator's consent.
+     * The origin rule for a URL the model wants to open: known (a known host of the agent space, an operator message,
+     * the start page of a host an operator message or a tool result names, a result) runs; anything else needs the
+     * operator's consent.
      * @param AgentToolCallProvenance|null $callProvenance
      * @param string $url
      * @param string $toolName

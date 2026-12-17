@@ -1,6 +1,6 @@
 ---
 name: ddd-module-agent-browser-specialist
-description: "Builds mgamadeus/ddd-agent-browser: sessions (navigate, refs, act, tabs, uploads), design reading (browserExtractDesign, browserInspect, browserExportAssets), page screenshots, the page reader (WebPageTextSource, PDF), web downloads into the drive (saveWebPage, saveWebSite, saveWebFile, getWebDownload, browserSavePageSnapshot, browserListAssets, browserSaveAssets, browserListPictures, browserFindLogo, click downloads). Covers renderer contract, limits, security (RENDER_*, egress proxy), check-renderer, admin screens, origin rules, owner consent, rights useBrowser/useWeb, BrowserFileSink, config AI.Browser.*. Use when installing the module, saving a page, site, file, logo or pictures with names, a download job STALLED or FAILED, saveWebPage holds the turn, a file fails TLS_INVALID, files stay locked, download lifetimes, renderer image mismatch, a session tool refuses (SESSION_GONE, STALE_REF, BUSY, CONSENT_REQUIRED, UPLOADS_OFF), a host writes the sink, or no web outcome in the conversation view."
+description: "Builds mgamadeus/ddd-agent-browser: sessions (navigate, refs, act, tabs, uploads), design reading (browserExtractDesign, browserInspect, browserExportAssets), page screenshots, the page reader (WebPageTextSource, PDF), web downloads into the drive (saveWebPage, saveWebSite, saveWebFile, getWebDownload, browserSavePageSnapshot, browserListAssets, browserSaveAssets, browserListPictures, browserFindLogo, click downloads). Covers renderer contract, limits, security (RENDER_*, egress proxy), check-renderer, admin screens, origin rules, known hosts, owner consent, rights useBrowser/useWeb, BrowserFileSink, config AI.Browser.*. Use when installing the module, saving a page, site, file, logo or pictures with names, a download STALLED or FAILED, saveWebPage holds the turn, a file fails TLS_INVALID, files stay locked, download lifetimes, renderer image mismatch, a session tool refuses (SESSION_GONE, STALE_REF, BUSY, CONSENT_REQUIRED, UPLOADS_OFF), a host writes the sink, or no web outcome in the conversation view."
 metadata:
   author: mgamadeus
   version: "1.1.2"
@@ -44,7 +44,8 @@ it). Classes and tables keep the `Browser` prefix.
    separately: change PHP to match, never edit `renderer/` from the PHP side. Renderer first, PHP second.
 2. A navigation target that is not a public http(s) host is answered `BLOCKED` before any call.
 3. A model-written URL runs only from a known host of the agent space (host hook
-   `BrowserOriginRulesService::findKnownHostsOfAgentSpace()`, same-path subclass, default none), an operator message,
+   `BrowserOriginRulesService::findKnownHostsOfAgentSpace()`, same-path subclass, default none; only hosts the space
+   controls, never a shared platform: a known host lifts the guard against data in a path or query), an operator message,
    the bare start page of a host an operator message or a tool result names (`www.` is the same host), or a result that
    showed it in full; results of delegation children count, a sub-agent's answer names no host
    (`BrowserAgentSessionsService::SUB_AGENT_ANSWER_TOOL_NAMES`); a typed text only from an operator message. Otherwise

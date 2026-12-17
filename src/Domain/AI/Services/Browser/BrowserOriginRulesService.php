@@ -65,6 +65,10 @@ class BrowserOriginRulesService extends Service
      * hosts (`example.com`, `www.example.com`) or addresses (`https://www.example.com/`); the host of each counts,
      * `www.` or not. Default: none. An application overrides it in its same-path subclass of this service and reads
      * its own records of the space.
+     *
+     * Security: the origin rule keeps a model from sending what it read to a site inside an address (path, query); on a
+     * known host that guard is off for every path. Return only hosts the space itself controls, never a host many
+     * parties publish on (a marketplace, a social network, a review or map platform).
      * @return string[]
      */
     public function findKnownHostsOfAgentSpace(AgentSpace $agentSpace): array

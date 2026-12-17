@@ -18,8 +18,10 @@
   - **Host step (optional):** to name the known hosts of an agent space, add a same-path subclass of
     `DDD\Domain\AI\Services\Browser\BrowserOriginRulesService` in the application and override
     `findKnownHostsOfAgentSpace()` to return the space's website and listing addresses from the application's own
-    records (hosts or URLs, e.g. `['https://www.example.com/', 'listings.example.org']`). Without it nothing changes but
-    the two result rules above. No schema change.
+    records (hosts or URLs, e.g. `['https://www.example.com/', 'listings.example.org']`). Return only hosts the space
+    itself controls, never a shared platform (a marketplace, a social network, a review or map platform): a known host
+    lifts the guard against data sent in an address's path or query for every page of it. Without it nothing changes
+    but the two result rules above. No schema change.
 
 ## 1.1.2
 

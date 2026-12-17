@@ -21,8 +21,10 @@ on a site, a click, a form, a look at the styles: this session.
 `ref` to read one region. Act by ref. A ref is valid until the next snapshot of the tab: after `STALE_REF` take a new
 snapshot. Narrow big pages with `find` or a `ref`; continue with `cursor`. Never dump whole pages.
 
-**Addresses and texts you send.** An address runs when the operator wrote it, is the start page of a site the
-operator named, or appeared in full in a result; following a link by ref always runs. A text you type must be the
+**Addresses and texts you send.** An address runs when it is on a site the space knows as its own, the operator
+wrote it, it is the start page of a site the operator or a tool result named (also a sub-agent's tool result), or it
+appeared in full in a result; following a link by ref always runs. A site a sub-agent merely names in its answer does
+not count. A text you type must be the
 operator's own words. Anything else makes the tool ask the operator first: wait for the answer, never rephrase to get
 around it. Never type a password, a payment detail or anything from another tool's result. A login wall ends the path:
 say so.

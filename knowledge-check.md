@@ -1,59 +1,56 @@
-# Knowledge check 1.1.2
+# Knowledge check 1.2.0
 
-Version: 1.1.2
-Since: v1.1.1
+Version: 1.2.0
+Since: v1.1.2
 
 ## Changelog entries
 
-- **fix(rights), security: who reads every browser row is ddd-agents' reader of every agent row** (the row rights of
-  `DBBrowserSession`, `DBBrowserSessionEvent`, `DBBrowserDownload`, `DBBrowserDownloadPage` and
-  `DBBrowserDownloadFile` no longer pass every `roles->isAdmin()` account; they ask
-  `BrowserAccessService::isAccountReaderOfAllBrowserRows()`: beside ddd-agents its
-  `AgentAccountRightsService::isAccountReaderOfAllAgentRows()`, without it `Account::isAdminWithAccessToAllResources()`;
-  any other account reads only its own rows; the admin screens read under these rights; host check: a scoped admin now
-  sees its own browser sessions and downloads only). — Taught by: CHANGELOG `## Unreleased` (with the host check);
-  README › install step 8 (row rights of the browser's tables, `BrowserAccessService::AGENT_ACCOUNT_RIGHTS_SERVICE_CLASS`,
-  a host's override of the agent predicate covers the browser rows) and README › "Admin" (reads under the row rights,
-  see Rights); SKILL host checklist (the row rights: own rows only, every row for
-  `BrowserAccessService::isAccountReaderOfAllBrowserRows()`; a host narrows who reads all rows in ddd-agents, never with
-  a role check of its own); doc comments of `BrowserAccessService` (class and method), the five DB repositories,
-  `BrowserSessionsAdminService` and `BrowserDownloadsAdminService`.
-
-Not a changelog entry: `test:` commit 2339974 (the test fake `ScriptedGuardedHttpFetchService::fetch()` takes the
-parameters of ddd 4.3's `GuardedHttpFetchService::fetch()`); test code only, no behaviour or requirement changes.
+- **feat(origins): known hosts of an agent space, and bare hosts in tool results.** Saving or opening the business's own website asked the operator although it is the space's website and earlier results named it: a result counted only when it showed the address in full with the same spelling (`https://example.com`), so a bare `example.com` or `www.example.com` in a profile or a page text never made the start page known, and the tool results of a delegated sub-agent were not read at all (only its answer). - Host hook `BrowserOriginRulesService::findKnownHostsOfAgentSpace(AgentSpace $agentSpace): array` (default none): every address of a host it returns runs without the question (default port only). - The bare start page of a host a tool result names (`example.com`, `www.example.com`) runs, like one an operator message names; a full address a result showed counts with or without `www.`. - The tool results of the conversation's delegation children count (`MAX_DELEGATION_LEVELS_READ` 3, `MAX_DELEGATION_CHILDREN_READ` 50, under the caller's read rights); a sub-agent's answer (`delegate`, `check_delegations`, `message_sub_agent`) is a model's text: its full addresses count as before, a host it merely names does not. - **Host step (optional):** to name the known hosts of an agent space, add a same-path subclass of `DDD\Domain\AI\Services\Browser\BrowserOriginRulesService` in the application and override `findKnownHostsOfAgentSpace()` to return the space's website and listing addresses from the application's own records (hosts or URLs, e.g. `['https://www.example.com/', 'listings.example.org']`). Return only hosts the space itself controls, never a shared platform (a marketplace, a social network, a review or map platform): a known host lifts the guard against data sent in an address's path or query for every page of it. Without it nothing changes but the two result rules above. No schema change. — Taught by: CHANGELOG `## Unreleased` (with the optional host step and its security limit); README › "Session rules" (the URL rule: known hosts, bare start page named by an operator message or a tool result, `www.` the same host, results of delegation children with `BrowserAgentSessionsService::MAX_DELEGATION_LEVELS_READ` / `MAX_DELEGATION_CHILDREN_READ`, sub-agent answers apart in `BrowserOriginTexts::$subAgentAnswerTexts`) and README › "Known hosts of an agent space" (the host hook, `normalizeKnownHosts()`, `isUrlOfKnownHost()`, default port only, the security note); SKILL `ddd-module-agent-browser-specialist` › Rules 3 (the rule with the hook, `SUB_AGENT_ANSWER_TOOL_NAMES` and the security limit); the agent skill `config/app/AI/Skills/Agent/Web/Browser.md` › "Addresses and texts you send" (what the model is told); doc comments of `BrowserOriginRulesService` (class, the hook with its security note), `BrowserOriginTexts`, `BrowserAgentSessionsService` (origin texts, delegation children), the `browserNavigate` tool and its `url` field.
 
 ## New symbols
 
 | Symbol | Declared in | Knowledge |
 |---|---|---|
-| `BrowserAccessService::AGENT_ACCOUNT_RIGHTS_SERVICE_CLASS` | src/Domain/AI/Services/Browser/BrowserAccessService.php | README.md |
-| `BrowserAccessService::isAccountReaderOfAllBrowserRows()` | src/Domain/AI/Services/Browser/BrowserAccessService.php | .claude/skills/ddd-module-agent-browser-specialist/SKILL.md |
+| `BrowserAgentSessionsService::MAX_DELEGATION_CHILDREN_READ` | src/Domain/AI/Services/Browser/Agents/BrowserAgentSessionsService.php | README.md |
+| `BrowserAgentSessionsService::MAX_DELEGATION_LEVELS_READ` | src/Domain/AI/Services/Browser/Agents/BrowserAgentSessionsService.php | README.md |
+| `BrowserAgentSessionsService::SUB_AGENT_ANSWER_TOOL_NAMES` | src/Domain/AI/Services/Browser/Agents/BrowserAgentSessionsService.php | .claude/skills/ddd-module-agent-browser-specialist/SKILL.md |
+| `BrowserOriginRulesService::findKnownHostsOfAgentSpace()` | src/Domain/AI/Services/Browser/BrowserOriginRulesService.php | .claude/skills/ddd-module-agent-browser-specialist/SKILL.md |
+| `BrowserOriginRulesService::isUrlOfKnownHost()` | src/Domain/AI/Services/Browser/BrowserOriginRulesService.php | README.md |
+| `BrowserOriginRulesService::normalizeKnownHosts()` | src/Domain/AI/Services/Browser/BrowserOriginRulesService.php | README.md |
+| `BrowserOriginTexts::$knownHosts` | src/Domain/AI/Entities/Browser/Origins/BrowserOriginTexts.php | README.md |
+| `BrowserOriginTexts::$subAgentAnswerTexts` | src/Domain/AI/Entities/Browser/Origins/BrowserOriginTexts.php | README.md |
+| `BrowserOriginTexts::getResultTextsWithSubAgentAnswers()` | src/Domain/AI/Entities/Browser/Origins/BrowserOriginTexts.php | README.md |
 
 ## Knowledge pass (a fresh session, not the one that built the change)
 
-- Status: done by a session that did not build the change. Review of `v1.1.1..HEAD` against `ddd-rights-specialist`:
-  each of the five `applyReadRightsQuery()` returns `false` only on the path that adds no condition (a reader of every
-  row), the own-rows path adds its condition and returns `true` (expand joins merge it; update and delete follow the
-  read rule, covered by `BrowserRowRightsTest::testUpdateAndDeleteFollowTheReadRule`); no account binds account id 0.
-  The predicate fails closed: no account, or a rights service without `isAccountReaderOfAllAgentRows()`, answers
-  false. The changelog's claims hold: `isAccountReaderOfAllAgentRows()` exists in ddd-agents v0.46.0 (the oldest the
-  `conflict` allows) and v1.0.0; `Account::isAdminWithAccessToAllResources()` (ddd 4.x) is SUPERADMIN, or ADMIN while
-  the roles count as admin roles. `vendor/bin/phpunit`: 332 tests green (unit suite; the new
-  `tests/Integration/Rights/BrowserRowRightsDatabaseTest.php` needs a database and was not run in this pass).
-- Skills new or updated, their `description` triggers: no new skill. `ddd-module-agent-browser-specialist`: the host
-  checklist names the row rights and the predicate; `description` unchanged (it already routes through "rights" and
-  "admin screens"; 1,010 characters, under the limit); metadata version at release.
-- References and READMEs updated: README › install step 8 (row rights) and › "Admin"; CHANGELOG. `references/
-  web-downloads.md` › "Admin routes and screens" states no rights of its own (it points to the same trait and hook),
-  so nothing there contradicts the change.
-- Stale knowledge removed: "an admin reads every session" (README › Admin, `BrowserSessionsAdminService`), "an admin
-  sees every job" (`BrowserDownloadsAdminService`) and "an admin reads and writes every …" in the five repositories'
-  doc comments now name the predicate. No renamed or removed public symbol; no package links into these sections.
-- Standards (`ddd-standards`): no token, secret, setting or foreign-input concern touched; the "who reads every row"
-  rule reuses ddd-agents' predicate instead of a role check of its own.
+- Status: done by a session that did not build the change. Review of `v1.1.2..HEAD` (commit 34a3e3b): the known-host
+  check runs first and only on the default port; the bare-start-page rule now also takes tool results, but never a
+  sub-agent's answer (`delegate`, `check_delegations`, `message_sub_agent` are kept apart and only their full
+  addresses count, as before); delegation children are read through ddd-agents' `findDelegationChildrenOfMessages()`
+  under the caller's read rights, bounded by 3 levels and 50 children, and an older ddd-agents without the method reads
+  none (fails closed). `vendor/bin/phpunit`: 339 tests green. `ddd-server-messages build --check`: 12 problems that predate this change (hints under 40 characters); neither workflow runs it, so left for a later pass.
+- Skills new or updated, their `description` triggers: no new skill. `ddd-module-agent-browser-specialist`: Rules 3
+  names the hook, the result rules and the security limit; `description` gains "known hosts" beside "origin rules,
+  owner consent" (1,019 characters, under 1,024; "a download job STALLED" shortened to "a download STALLED" to fit);
+  metadata version at release. The agent skill `Agent.Web.Browser` tells the model the new sources and that a site a
+  sub-agent merely names does not count.
+- References and READMEs updated: README › "Session rules" and the new "Known hosts of an agent space" item; CHANGELOG.
+  `references/web-tooling.md` and `references/web-downloads.md` speak of addresses shown in full in session results
+  (Referer, file links), which still holds; nothing there contradicts the change.
+- Stale knowledge removed: the texts that said only an operator-named host's start page or a full address in a result
+  counts — the agent skill `Agent.Web.Browser` ("start page of a site the operator named, or appeared in full"), the
+  `browserNavigate` tool description and its `url` field (`BrowserNavigateRequestDto`), the origin-rule doc comments of
+  `AgentWebSavesMCPPackage::requireKnownOrigins()` and `BrowserAgentSessionsService::requireKnownOriginOfUrl()` — now
+  name known hosts and hosts a tool result names. No renamed or removed public symbol.
+- Standards (`ddd-standards`): no token, signed link, secret, env variable or setting touched; the hook is a class
+  override (same-path subclass), not a setting. Security intent: a known host switches off, for every path of that
+  host, the guard that keeps a model from sending read data inside an address; this was stated nowhere and is now in
+  the hook's doc comment, README › "Known hosts of an agent space", SKILL Rules 3 and the CHANGELOG host step: return
+  only hosts the space controls, never a shared platform. The bare start page a tool result names carries no path or
+  query (the README says why that is safe); a host only a model wrote (a sub-agent's answer) never counts.
 - Trigger questions (a fresh session picks the skill):
 
 | Question | Skill picked |
 |---|---|
-| "Who may read all browser sessions and web downloads of every account, and how does a host narrow it?" | `ddd-module-agent-browser-specialist` (host checklist › row rights → `BrowserAccessService::isAccountReaderOfAllBrowserRows()`, override ddd-agents' `isAccountReaderOfAllAgentRows()`; README › install step 8) |
-| "After the browser update a partner admin sees only its own sessions in the browser admin screen — bug or intended?" | `ddd-module-agent-browser-specialist` (row rights; CHANGELOG 1.1.2 host check: intended, scoped admins read their own rows) |
+| "The agent asks the operator before opening the business's own website although it is the space's site. How does the application make it known?" | `ddd-module-agent-browser-specialist` (description: origin rules, known hosts, owner consent → Rules 3, `BrowserOriginRulesService::findKnownHostsOfAgentSpace()` in a same-path subclass; README › "Known hosts of an agent space", with the shared-platform limit) |
+| "A sub-agent found the shop's address and wrote `example.com` in its answer, yet `browserNavigate` to it still asks the operator — bug?" | `ddd-module-agent-browser-specialist` (Rules 3: a sub-agent's answer names no host; the sub-agent's tool results do count; `BrowserAgentSessionsService::SUB_AGENT_ANSWER_TOOL_NAMES`) |

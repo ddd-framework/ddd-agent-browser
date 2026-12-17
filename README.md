@@ -213,7 +213,11 @@ Session rules:
   in its same-path subclass of the service; it returns hosts or addresses (`example.com`, `https://www.example.com/`),
   normalized by `BrowserOriginRulesService::normalizeKnownHosts()`. Every address of such a host on the default port
   runs without the question (`BrowserOriginRulesService::isUrlOfKnownHost()`, `BrowserOriginTexts::$knownHosts`).
-  Default: none.
+  Default: none. **Security:** the origin rule is what keeps a model from sending what it read (a document, a customer
+  record) to a site inside an address's path or query; on a known host that guard is off for every path. Return only
+  hosts the space itself controls, never a host many parties publish on (a marketplace, a social network, a review or
+  map platform): it would open every page of that platform, and any data put into the address, without the question.
+  A bare start page named by a tool result carries no path or query, so it adds only the host a result named.
 - **A typed text** runs only when it stands in an operator message (at most `AI.Browser.sessions.maxTypedTextCharacters`,
   lowered to the renderer's `limits.maxTypedChars` once an opening answer named it); anything else asks.
 - **Submissions:** the renderer aborts every request that would send data (a non-GET navigation, typed text to

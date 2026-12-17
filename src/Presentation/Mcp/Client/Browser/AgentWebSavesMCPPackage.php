@@ -184,8 +184,9 @@ abstract class AgentWebSavesMCPPackage extends MCPPackage
     }
 
     /**
-     * The origin rule for every address: one the operator gave (or a start page of a named host, or one a result
-     * showed) runs at once; any other asks the operator first.
+     * The origin rule for every address: one on a known host of the agent space, one the operator gave, a start page
+     * of a host the operator or a tool result named, or one a result showed runs at once; any other asks the operator
+     * first ({@see \DDD\Domain\AI\Services\Browser\BrowserOriginRulesService}).
      * @param string[] $urls
      */
     protected function requireKnownOrigins(BrowserAgentSessionsService $browserAgentSessionsService, AgentToolCallProvenance $callProvenance, array $urls, string $toolName): OwnerConsentReservations
