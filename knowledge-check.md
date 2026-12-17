@@ -1,7 +1,7 @@
-# Knowledge check 1.2.1
+# Knowledge check 1.2.2
 
-Version: 1.2.1
-Since: v1.2.0
+Version: 1.2.2
+Since: v1.2.1
 
 ## Changelog entries
 

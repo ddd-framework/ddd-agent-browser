@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.2
+
+- **fix(release): the renderer contract version names the release.** `BrowserRendererContract::CONTRACT_VERSION` still said 1.1.2, so the release checks of 1.2.0 and 1.2.1 refused to publish the npm package and the images (both stand on Packagist only, with contract 1.1.2: they work against renderer 1.1.2). 1.2.2 carries both changes (known hosts of an agent space, the screenshot reminder) with npm package and images. **Hosts:** take 1.2.2 with renderer image 1.2.2.
+
 ## 1.2.1
 
 - **fix(pages), behaviour change: `getWebPageAsScreenshot` no longer refuses the next part by default.** While the
