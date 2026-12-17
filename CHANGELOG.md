@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.0
 
 - **feat(origins): known hosts of an agent space, and bare hosts in tool results.** Saving or opening the business's
   own website asked the operator although it is the space's website and earlier results named it: a result counted
