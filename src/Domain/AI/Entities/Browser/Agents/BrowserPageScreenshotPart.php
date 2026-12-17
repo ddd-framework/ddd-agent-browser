@@ -89,6 +89,12 @@ class BrowserPageScreenshotPart extends ValueObject
      */
     public ?int $picturesKeptInView = null;
 
+    /**
+     * @var bool The tool refuses the next part until this one was written about (the setting
+     * `AI.Browser.screenshots.requireDescriptionBeforeNextPart`); false: the next part is rendered with a reminder
+     */
+    public bool $refusesUndescribedNextPart = false;
+
     public static function partCountForHeight(int $pageHeightPx): int
     {
         return max(1, (int)ceil($pageHeightPx / self::PART_HEIGHT_PX));
@@ -195,8 +201,8 @@ class BrowserPageScreenshotPart extends ValueObject
 
     /**
      * The order for the next step while the budget holds less than two parts and a later part exists: the next message
-     * writes what this part shows and may open the next part after that text; a part opened without it is refused.
-     * Empty otherwise.
+     * writes what this part shows and may open the next part after that text; a part opened without it is refused
+     * while {@see $refusesUndescribedNextPart}. Empty otherwise.
      */
     public function buildDescribeBeforeNextPartText(): string
     {
@@ -204,10 +210,11 @@ class BrowserPageScreenshotPart extends ValueObject
             return '';
         }
         return sprintf(
-            ' Your NEXT message first writes what part %1$d shows; the same message may then open part=%2$d (a part opened without that text is refused). '
+            ' Your NEXT message first writes what part %1$d shows; the same message may then open part=%2$d%3$s. '
             . 'Your descriptions stay your record of each part after its pictures left your view.',
             $this->partNumber,
-            $this->partNumber + 1
+            $this->partNumber + 1,
+            $this->refusesUndescribedNextPart ? ' (a part opened without that text is refused)' : ''
         );
     }
 

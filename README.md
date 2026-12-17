@@ -187,6 +187,11 @@ available while a stateless endpoint is configured (or while an application's su
 "Customising the renderer call"). A page that blocks scrolling is rendered again in an 8,000 px
 window. Captures are cached in memory for ten minutes per URL and viewport.
 
+While the picture budget of the conversation holds less than two parts, a part opened before the model wrote about the
+previous one is rendered with a short reminder to describe the earlier part
+(`AI.Browser.screenshots.requireDescriptionBeforeNextPart`, `config/app/AI/Browser/screenshots.php`, default `false`).
+Set it to `true` to refuse that part instead ("Nothing was rendered: describe part N … first").
+
 **Tool names** are global: `getWebPageAsScreenshot` has the name of ddd-agents' tool (package `agent.webPageScreenshot`,
 skill `Web.PageView`) it replaces, which ddd-agents removes in 0.3.0. Until then both packages exist side by side; a
 host binds only one of them (two loaded packages with one tool name answer "AMBIGUOUS"). There is no Composer

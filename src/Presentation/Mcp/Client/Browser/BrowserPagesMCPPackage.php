@@ -6,6 +6,7 @@ namespace DDD\Presentation\Mcp\Client\Browser;
 
 use DDD\Domain\AI\Entities\Browser\Agents\BrowserPageScreenshotPart;
 use DDD\Domain\AI\Entities\Conversations\Agent\AgentToolCallProvenance;
+use DDD\Domain\AI\Entities\Conversations\Messages\AIConversationMessage;
 use DDD\Domain\AI\Entities\Conversations\Messages\ContextRetentionSettings;
 use DDD\Domain\AI\Entities\Browser\BrowserAccountRights;
 use DDD\Domain\AI\Entities\MCPPackages\MCPPackage;
@@ -81,7 +82,10 @@ class BrowserPagesMCPPackage extends MCPPackage
         BrowserAgentPagesService $browserAgentPagesService,
         AgentToolCallProvenance $callProvenance
     ): MCPToolResponse {
-        static::throwIfThePreviousPartIsNotDescribedYet($callProvenance);
+        $undescribedScreenshotCall = static::findPreviousScreenshotCallNotDescribedYet($callProvenance);
+        if ($undescribedScreenshotCall !== null && $browserAgentPagesService->isDescriptionRequiredBeforeNextPart()) {
+            throw new BadRequestException(BrowserPageScreenshotPartsOfTheCurrentTurn::buildDescribeFirstRefusalText($undescribedScreenshotCall));
+        }
         $pageScreenshotPart = $browserAgentPagesService->capturePagePartForModel(
             $requestDto->url,
             $requestDto->part ?? 1,
@@ -97,6 +101,7 @@ class BrowserPagesMCPPackage extends MCPPackage
             $pageScreenshotPart->device
         );
         $pageScreenshotPart->picturesKeptInView = static::findPicturesKeptInView($callProvenance);
+        $pageScreenshotPart->refusesUndescribedNextPart = $browserAgentPagesService->isDescriptionRequiredBeforeNextPart();
         if ($pageScreenshotPart->base64Images === []) {
             return MCPToolResponse::error(sprintf(
                 'The page %s is %s px tall = %d part(s); part %d does not exist. Open part=1 … part=%d.',
@@ -108,7 +113,10 @@ class BrowserPagesMCPPackage extends MCPPackage
             ));
         }
         $mcpToolResponse = new MCPToolResponse();
-        $mcpToolResponse->addTextContent($pageScreenshotPart->toCoverageText());
+        $mcpToolResponse->addTextContent(
+            $pageScreenshotPart->toCoverageText()
+            . ($undescribedScreenshotCall !== null ? BrowserPageScreenshotPartsOfTheCurrentTurn::buildDescribeEarlierPartHintText($undescribedScreenshotCall) : '')
+        );
         foreach ($pageScreenshotPart->base64Images as $base64Image) {
             $mcpToolResponse->addImageContent($base64Image, 'image/png');
         }
@@ -128,19 +136,29 @@ class BrowserPagesMCPPackage extends MCPPackage
     }
 
     /**
-     * Refuses a part while the pictures of the previous screenshot of the turn were not written about: with the
-     * picture budget smaller than two parts, the next part pushes them out of view unseen. A budget of two parts or
-     * more lets the call through.
+     * The previous screenshot call of the turn whose pictures were not written about, while the picture budget holds
+     * less than two parts (the next part pushes them out of view unseen); null with a budget of two parts or more and
+     * outside the agent loop.
+     */
+    protected static function findPreviousScreenshotCallNotDescribedYet(AgentToolCallProvenance $callProvenance): ?AIConversationMessage
+    {
+        $picturesKeptInView = static::findPicturesKeptInView($callProvenance);
+        if ($picturesKeptInView === null || $picturesKeptInView >= 2 * BrowserPageScreenshotPart::SEGMENTS_PER_PART) {
+            return null;
+        }
+        return BrowserPageScreenshotPartsOfTheCurrentTurn::findUndescribedScreenshotCallOfTurn($callProvenance);
+    }
+
+    /**
+     * Refuses a part while the pictures of the previous screenshot of the turn were not written about (see
+     * {@see findPreviousScreenshotCallNotDescribedYet()}), whatever the setting
+     * `AI.Browser.screenshots.requireDescriptionBeforeNextPart` says; the tool itself refuses only while it is on.
      *
      * @throws BadRequestException
      */
     protected static function throwIfThePreviousPartIsNotDescribedYet(AgentToolCallProvenance $callProvenance): void
     {
-        $picturesKeptInView = static::findPicturesKeptInView($callProvenance);
-        if ($picturesKeptInView === null || $picturesKeptInView >= 2 * BrowserPageScreenshotPart::SEGMENTS_PER_PART) {
-            return;
-        }
-        $undescribedScreenshotCall = BrowserPageScreenshotPartsOfTheCurrentTurn::findUndescribedScreenshotCallOfTurn($callProvenance);
+        $undescribedScreenshotCall = static::findPreviousScreenshotCallNotDescribedYet($callProvenance);
         if ($undescribedScreenshotCall !== null) {
             throw new BadRequestException(BrowserPageScreenshotPartsOfTheCurrentTurn::buildDescribeFirstRefusalText($undescribedScreenshotCall));
         }

@@ -10,6 +10,7 @@ use DDD\Domain\AI\Exceptions\Conversations\AgentToolExecutionTimeoutException;
 use DDD\Domain\AI\Repo\Argus\Browser\Pages\ArgusBrowserPageScreenshot;
 use DDD\Domain\AI\Services\Browser\BrowserRendererService;
 use DDD\Infrastructure\Http\PublicUrlGuard;
+use DDD\Infrastructure\Libs\Config;
 use DDD\Infrastructure\Services\DDDService;
 use DDD\Infrastructure\Services\Service;
 use DDD\Infrastructure\Untrusted\RasterImageDecoder;
@@ -33,6 +34,17 @@ class BrowserAgentPagesService extends Service
     public function isPageRenderingAvailable(): bool
     {
         return $this->getBrowserRendererService()->isPageRenderingAvailable();
+    }
+
+    /**
+     * Whether `getWebPageAsScreenshot` refuses the next part while the model has not written about the previous one
+     * (only while the picture budget holds less than two parts): the setting
+     * `AI.Browser.screenshots.requireDescriptionBeforeNextPart`, default false. Off, the part is rendered and its
+     * answer carries a short reminder to describe the earlier part(s).
+     */
+    public function isDescriptionRequiredBeforeNextPart(): bool
+    {
+        return (bool)(Config::getSetting('AI.Browser.screenshots.requireDescriptionBeforeNextPart') ?? false);
     }
 
     /**

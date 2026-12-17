@@ -110,6 +110,22 @@ class BrowserPageScreenshotPartsOfTheCurrentTurn
     }
 
     /**
+     * The reminder appended to a part rendered while the previous part was not written about (the setting
+     * `AI.Browser.screenshots.requireDescriptionBeforeNextPart` off). English: it is model-facing.
+     */
+    public static function buildDescribeEarlierPartHintText(AIConversationMessage $undescribedScreenshotCall): string
+    {
+        $arguments = $undescribedScreenshotCall->toolCall->arguments ?? [];
+        $url = is_string($arguments['url'] ?? null) ? $arguments['url'] : 'the previous page';
+        $partNumber = max(1, is_numeric($arguments['part'] ?? null) ? (int)$arguments['part'] : 1);
+        return sprintf(
+            ' You did not describe part %d of %s yet: in your next message, write what it and this part show.',
+            $partNumber,
+            $url
+        );
+    }
+
+    /**
      * @return int[] The part numbers of `$url` on `$device` shown in the current turn of `$messages`, the call
      * `$currentToolCallId` left out. Pure.
      */

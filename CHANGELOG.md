@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- **fix(pages), behaviour change: `getWebPageAsScreenshot` no longer refuses the next part by default.** While the
+  picture budget held less than two parts, a part opened before the model wrote about the previous one was refused
+  ("Nothing was rendered: describe part 1 of … first") and blocked the agent. The guard is now the setting
+  `AI.Browser.screenshots.requireDescriptionBeforeNextPart` (`config/app/AI/Browser/screenshots.php`), default
+  `false`: the part is rendered and its answer ends with a short reminder to describe the earlier part
+  (`BrowserPageScreenshotPartsOfTheCurrentTurn::buildDescribeEarlierPartHintText()`; read through
+  `BrowserAgentPagesService::isDescriptionRequiredBeforeNextPart()`). The skill `Agent.Web.Pages` no longer says the
+  part is refused.
+  - **Host step (optional):** to keep the old refusal, add `config/app/AI/Browser/screenshots.php` to the application
+    with `'requireDescriptionBeforeNextPart' => true` (or set it in a stage file). No schema change.
+
 ## 1.2.0
 
 - **feat(origins): known hosts of an agent space, and bare hosts in tool results.** Saving or opening the business's
