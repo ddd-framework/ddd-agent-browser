@@ -8,9 +8,11 @@ use DDD\Domain\AI\Entities\Conversations\Agent\AgentToolCallProvenance;
 use DDD\Domain\AI\Entities\Conversations\Agent\Decisions\OwnerConsent\OwnerConsentRequest;
 use DDD\Domain\AI\Entities\Conversations\Agent\Decisions\OwnerConsent\OwnerConsentReservation;
 use DDD\Domain\AI\Entities\Conversations\AIConversation;
+use DDD\Domain\AI\Entities\Conversations\AIConversations;
 use DDD\Domain\AI\Entities\Conversations\Messages\AIConversationMessages;
 use DDD\Domain\AI\Exceptions\Conversations\OwnerConsentMissingException;
 use DDD\Domain\AI\Services\Conversations\Agent\OwnerConsentsService;
+use DDD\Domain\AI\Services\Conversations\AIConversationsService;
 use DDD\Domain\AI\Entities\Browser\Files\BrowserFileSinkContext;
 use DDD\Domain\AI\Entities\Browser\Origins\BrowserOriginTexts;
 use DDD\Domain\AI\Entities\Browser\Renderer\BrowserRendererContract;
@@ -471,7 +473,23 @@ class BrowserAgentSessionsService extends Service
     }
 
     /**
-     * What the operator wrote and what the conversation's tool results showed.
+     * @var string[] Tools whose result is a sub-agent's own answer (model-written text, not a tool's): ddd-agents'
+     *      `DelegateTool::NAME`, `CheckDelegationsTool::NAME`, `MessageSubAgentTool::NAME` (names, so an older ddd-agents
+     *      without one of the classes loads)
+     */
+    public const array SUB_AGENT_ANSWER_TOOL_NAMES = ['delegate', 'check_delegations', 'message_sub_agent'];
+
+    /** @var int Levels of delegation children whose tool results are read (a child's child is level 2) */
+    public const int MAX_DELEGATION_LEVELS_READ = 3;
+
+    /** @var int Delegation children whose tool results are read at most per call */
+    public const int MAX_DELEGATION_CHILDREN_READ = 50;
+
+    /**
+     * What the operator wrote, what the tool results of the conversation and of its delegation children showed, and
+     * the known hosts of the agent space (the host hook {@see BrowserOriginRulesService::findKnownHostsOfAgentSpace()}).
+     * The results of the sub-agent tools (`delegate`, …) are a model's words: kept apart, a host they merely name does
+     * not count; the sub-agents' own tool results are read instead.
      * @param AgentToolCallProvenance|null $callProvenance
      * @return BrowserOriginTexts
      */
@@ -480,20 +498,94 @@ class BrowserAgentSessionsService extends Service
         $conversationMessages = $this->findLoadedMessagesOfCall($callProvenance);
         $operatorTexts = [];
         $resultTexts = [];
+        $subAgentAnswerTexts = [];
         foreach ($conversationMessages?->getElements() ?? [] as $conversationMessage) {
             if ($conversationMessage->isOwnerText()) {
                 $operatorTexts[] = (string)($conversationMessage->message ?? '');
             }
             if (isset($conversationMessage->toolCall)) {
-                array_push($resultTexts, ...static::readShownTextsOfToolResult((string)($conversationMessage->toolCall->result ?? '')));
+                $shownTexts = static::readShownTextsOfToolResult((string)($conversationMessage->toolCall->result ?? ''));
+                if (in_array((string)($conversationMessage->toolCall->name ?? ''), static::SUB_AGENT_ANSWER_TOOL_NAMES, true)) {
+                    array_push($subAgentAnswerTexts, ...$shownTexts);
+                } else {
+                    array_push($resultTexts, ...$shownTexts);
+                }
             }
         }
+        array_push($resultTexts, ...$this->readToolResultTextsOfDelegationChildren($conversationMessages));
         $browserOriginTexts = BrowserOriginTexts::fromTexts($operatorTexts, $resultTexts);
+        $browserOriginTexts->subAgentAnswerTexts = $subAgentAnswerTexts;
+        $agentSpace = $callProvenance?->agentSpace;
+        if ($agentSpace !== null) {
+            $browserOriginRulesService = $this->getBrowserOriginRulesService();
+            $browserOriginTexts->knownHosts = $browserOriginRulesService->normalizeKnownHosts($browserOriginRulesService->findKnownHostsOfAgentSpace($agentSpace));
+        }
         $conversationId = $callProvenance?->getTreeRootConversationIdForToolCall();
         if ($conversationId !== null) {
             $browserOriginTexts->sessionPageUrl = $this->getBrowserSessionsService()->findOpenSessionOfConversation($conversationId)?->currentUrl;
         }
         return $browserOriginTexts;
+    }
+
+    /**
+     * The tool results of the delegation children the conversation's tool calls started, and of their children (up to
+     * {@see MAX_DELEGATION_LEVELS_READ} levels, {@see MAX_DELEGATION_CHILDREN_READ} children), read under the caller's
+     * rights. A child's own sub-agent answers are left out (model text); its tool results count like the
+     * conversation's own.
+     * @return string[]
+     */
+    protected function readToolResultTextsOfDelegationChildren(?AIConversationMessages $conversationMessages): array
+    {
+        $toolCallMessageIds = $this->collectToolCallMessageIds($conversationMessages);
+        $resultTexts = [];
+        $readChildrenCount = 0;
+        for ($delegationLevel = 1; $delegationLevel <= static::MAX_DELEGATION_LEVELS_READ && $toolCallMessageIds !== []; $delegationLevel++) {
+            $childToolCallMessageIds = [];
+            foreach ($this->findDelegationChildrenOfMessages($toolCallMessageIds)->getElements() as $childConversation) {
+                if ($readChildrenCount++ >= static::MAX_DELEGATION_CHILDREN_READ) {
+                    break 2;
+                }
+                $childMessages = $childConversation->messages ?? null;
+                foreach ($childMessages?->getElements() ?? [] as $childMessage) {
+                    if (!isset($childMessage->toolCall) || in_array((string)($childMessage->toolCall->name ?? ''), static::SUB_AGENT_ANSWER_TOOL_NAMES, true)) {
+                        continue;
+                    }
+                    array_push($resultTexts, ...static::readShownTextsOfToolResult((string)($childMessage->toolCall->result ?? '')));
+                }
+                array_push($childToolCallMessageIds, ...$this->collectToolCallMessageIds($childMessages));
+            }
+            $toolCallMessageIds = $childToolCallMessageIds;
+        }
+        return $resultTexts;
+    }
+
+    /**
+     * The ids of the stored tool-call messages (a delegation child names the message that started it).
+     * @return int[]
+     */
+    protected function collectToolCallMessageIds(?AIConversationMessages $conversationMessages): array
+    {
+        $toolCallMessageIds = [];
+        foreach ($conversationMessages?->getElements() ?? [] as $conversationMessage) {
+            if (isset($conversationMessage->toolCall) && isset($conversationMessage->id)) {
+                $toolCallMessageIds[] = (int)$conversationMessage->id;
+            }
+        }
+        return $toolCallMessageIds;
+    }
+
+    /**
+     * The delegation children the given tool-call messages started (ddd-agents, under the caller's read rights).
+     * @param int[] $toolCallMessageIds
+     */
+    protected function findDelegationChildrenOfMessages(array $toolCallMessageIds): AIConversations
+    {
+        /** @var AIConversationsService $aIConversationsService */
+        $aIConversationsService = DDDService::instance()->getService(AIConversationsService::class);
+        if (!method_exists($aIConversationsService, 'findDelegationChildrenOfMessages')) {
+            return AIConversations::newInstance();
+        }
+        return $aIConversationsService->findDelegationChildrenOfMessages($toolCallMessageIds);
     }
 
     /**

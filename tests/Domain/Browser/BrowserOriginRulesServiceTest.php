@@ -52,4 +52,48 @@ class BrowserOriginRulesServiceTest extends TestCase
         self::assertTrue($browserOriginRulesService->isTextFromOperator('Bonusprogramm 2026', $browserOriginTexts));
         self::assertFalse($browserOriginRulesService->isTextFromOperator('Jane Doe', $browserOriginTexts), 'a result is no origin for typed text');
     }
+
+    public function testTheStartPageOfAHostAResultNamedRunsAndWwwIsTheSameHost(): void
+    {
+        $browserOriginTexts = BrowserOriginTexts::fromTexts(['Save my website'], ['Website: example.com · 4.8 stars', 'Listed at www.example.org']);
+        $browserOriginRulesService = new BrowserOriginRulesService();
+        self::assertTrue($browserOriginRulesService->isUrlOfKnownOrigin('https://example.com', $browserOriginTexts), 'a bare host in a result counts for its https start page');
+        self::assertTrue($browserOriginRulesService->isUrlOfKnownOrigin('https://www.example.com/', $browserOriginTexts), 'www. is the same host');
+        self::assertTrue($browserOriginRulesService->isUrlOfKnownOrigin('https://example.org/', $browserOriginTexts), 'a www. mention counts for the bare host');
+        self::assertFalse($browserOriginRulesService->isUrlOfKnownOrigin('https://example.com/menu', $browserOriginTexts), 'a path on the host still needs a source');
+        self::assertFalse($browserOriginRulesService->isUrlOfKnownOrigin('https://example.com:8443/', $browserOriginTexts), 'another port is another origin');
+        self::assertFalse($browserOriginRulesService->isUrlOfKnownOrigin('https://unrelated.example.net/', $browserOriginTexts), 'an unrelated host still asks');
+    }
+
+    public function testAFullAddressAResultShowedRunsWithOrWithoutWww(): void
+    {
+        $browserOriginTexts = BrowserOriginTexts::fromTexts([], ['see https://www.example.com/menu?lang=en']);
+        $browserOriginRulesService = new BrowserOriginRulesService();
+        self::assertTrue($browserOriginRulesService->isUrlOfKnownOrigin('https://example.com/menu?lang=en', $browserOriginTexts));
+        self::assertFalse($browserOriginRulesService->isUrlOfKnownOrigin('https://example.com/menu?lang=en&leak=1', $browserOriginTexts));
+    }
+
+    public function testAHostASubAgentAnswerOnlyNamesDoesNotCount(): void
+    {
+        $browserOriginTexts = BrowserOriginTexts::fromTexts([], []);
+        $browserOriginTexts->subAgentAnswerTexts = ['I think the site is collector.example.net, also see https://example.org/page'];
+        $browserOriginRulesService = new BrowserOriginRulesService();
+        self::assertFalse($browserOriginRulesService->isUrlOfKnownOrigin('https://collector.example.net/', $browserOriginTexts), 'a model\'s words name no host');
+        self::assertTrue($browserOriginRulesService->isUrlOfKnownOrigin('https://example.org/page', $browserOriginTexts), 'a full address in a sub-agent answer counts as before');
+    }
+
+    public function testTheKnownHostsOfTheAgentSpaceRun(): void
+    {
+        $browserOriginRulesService = new BrowserOriginRulesService();
+        $browserOriginTexts = BrowserOriginTexts::fromTexts([], []);
+        $browserOriginTexts->knownHosts = $browserOriginRulesService->normalizeKnownHosts(['https://www.Example.com/', 'listings.example.org', '', 'https://evil.example\\@example.net/']);
+        self::assertSame(['example.com', 'listings.example.org'], $browserOriginTexts->knownHosts);
+        self::assertTrue($browserOriginRulesService->isUrlOfKnownOrigin('https://example.com', $browserOriginTexts));
+        self::assertTrue($browserOriginRulesService->isUrlOfKnownOrigin('https://www.example.com/about?x=1', $browserOriginTexts), 'every address of a known host');
+        self::assertTrue($browserOriginRulesService->isUrlOfKnownOrigin('https://listings.example.org/place/42', $browserOriginTexts));
+        self::assertFalse($browserOriginRulesService->isUrlOfKnownOrigin('https://example.com:8080/', $browserOriginTexts), 'another port');
+        self::assertFalse($browserOriginRulesService->isUrlOfKnownOrigin('https://shop.example.com/', $browserOriginTexts), 'a subdomain is another host');
+        self::assertFalse($browserOriginRulesService->isUrlOfKnownOrigin('https://unrelated.example.net/', $browserOriginTexts));
+        self::assertSame([], $browserOriginRulesService->normalizeKnownHosts([]), 'default: none');
+    }
 }

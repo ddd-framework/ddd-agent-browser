@@ -4,14 +4,18 @@ declare(strict_types=1);
 
 namespace DDD\Tests\Browser\Domain\Browser;
 
+use DDD\Domain\AI\Entities\AgentSpaces\AgentSpace;
 use DDD\Domain\AI\Entities\Conversations\Agent\AgentToolCallProvenance;
+use DDD\Domain\AI\Entities\Conversations\AIConversation;
 use DDD\Domain\AI\Entities\Conversations\Messages\AIConversationMessage;
 use DDD\Domain\AI\Entities\Conversations\Messages\AIConversationMessages;
+use DDD\Domain\AI\Entities\Conversations\Messages\ToolCall;
 use DDD\Domain\AI\Exceptions\Conversations\OwnerConsentMissingException;
 use DDD\Domain\AI\Entities\Browser\Renderer\BrowserRendererContract;
 use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSession;
 use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSessionAnswer;
 use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSessionRequest;
+use DDD\Tests\Browser\Fakes\KnownHostsBrowserOriginRulesService;
 use DDD\Tests\Browser\Fakes\WiredBrowserAgentSessionsService;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
@@ -102,6 +106,71 @@ class BrowserAgentSessionsServiceTest extends TestCase
         self::assertSame('fedcba9876543210fedcba9876543210', $browserSession->sessionKey, 'the renderer\'s key is kept for the next action');
     }
 
+    public function testTheKnownHostsOfTheAgentSpaceRunWithoutAQuestion(): void
+    {
+        $knownHostsBrowserOriginRulesService = new KnownHostsBrowserOriginRulesService();
+        $knownHostsBrowserOriginRulesService->knownHostsOfAgentSpace = ['https://www.example.com/', 'listings.example.org'];
+        $wiredService = new WiredBrowserAgentSessionsService(browserOriginRulesService: $knownHostsBrowserOriginRulesService);
+        /** @var AgentSpace $agentSpace */
+        $agentSpace = (new ReflectionClass(AgentSpace::class))->newInstanceWithoutConstructor();
+        $agentSpace->id = 31;
+        $provenance = $this->provenanceWithOperatorText('Save my website', [], $agentSpace);
+
+        self::assertNull($wiredService->requireKnownOriginOfUrl($provenance, 'https://example.com', 'saveWebPage'));
+        self::assertNull($wiredService->requireKnownOriginOfUrl($provenance, 'https://listings.example.org/place/42', 'saveWebPage'));
+        self::assertSame([$agentSpace, $agentSpace], $knownHostsBrowserOriginRulesService->askedAgentSpaces, 'the hook is asked for the call\'s space');
+        self::assertSame([], $wiredService->recordingOwnerConsentsService->askedTargetKeys);
+        $this->expectException(OwnerConsentMissingException::class);
+        $wiredService->requireKnownOriginOfUrl($provenance, 'https://unrelated.example.net/', 'saveWebPage');
+    }
+
+    public function testABareHostInAToolResultCountsForItsHttpsStartPage(): void
+    {
+        $wiredService = new WiredBrowserAgentSessionsService();
+        $provenance = $this->provenanceWithOperatorText('Save my website', [
+            $this->toolCallMessage(2, 'getProfileSummary', '{"content":[{"type":"text","text":"Website: example.com"}]}'),
+        ]);
+        self::assertNull($wiredService->requireKnownOriginOfUrl($provenance, 'https://example.com', 'saveWebPage'));
+        self::assertNull($wiredService->requireKnownOriginOfUrl($provenance, 'https://www.example.com/', 'saveWebPage'), 'www. is the same host');
+        $this->expectException(OwnerConsentMissingException::class);
+        $wiredService->requireKnownOriginOfUrl($provenance, 'https://unrelated.example.net/', 'saveWebPage');
+    }
+
+    public function testAToolResultOfADelegationChildCountsAndTheSubAgentsAnswerNamesNoHost(): void
+    {
+        $wiredService = new WiredBrowserAgentSessionsService();
+        $delegateCallMessage = $this->toolCallMessage(2, 'delegate', 'The sub-agent found the website collector.example.net.');
+        /** @var AIConversation $childConversation */
+        $childConversation = (new ReflectionClass(AIConversation::class))->newInstanceWithoutConstructor();
+        $childConversation->id = 8;
+        $childMessages = new AIConversationMessages();
+        $childToolCallMessage = $this->toolCallMessage(3, 'getWebPageAsMarkdown', 'Your website www.example.com shares the café of the street');
+        $childMessages->add($childToolCallMessage);
+        $childConversation->messages = $childMessages;
+        $wiredService->delegationChildrenByMessageId[2] = $childConversation;
+        $provenance = $this->provenanceWithOperatorText('Save my website', [$delegateCallMessage]);
+
+        self::assertNull($wiredService->requireKnownOriginOfUrl($provenance, 'https://example.com', 'saveWebPage'), 'the child\'s tool result counts');
+        $this->expectException(OwnerConsentMissingException::class);
+        $wiredService->requireKnownOriginOfUrl($provenance, 'https://collector.example.net/', 'saveWebPage');
+    }
+
+    protected function toolCallMessage(int $messageId, string $toolName, string $toolResult): AIConversationMessage
+    {
+        /** @var AIConversationMessage $toolCallMessage */
+        $toolCallMessage = (new ReflectionClass(AIConversationMessage::class))->newInstanceWithoutConstructor();
+        $toolCallMessage->id = $messageId;
+        $toolCallMessage->role = AIConversationMessage::ROLE_ASSISTANT;
+        $toolCallMessage->messageType = AIConversationMessage::MESSAGE_TOOL_CALL;
+        $toolCallMessage->indexInConversation = $messageId;
+        /** @var ToolCall $toolCall */
+        $toolCall = (new ReflectionClass(ToolCall::class))->newInstanceWithoutConstructor();
+        $toolCall->name = $toolName;
+        $toolCall->result = $toolResult;
+        $toolCallMessage->toolCall = $toolCall;
+        return $toolCallMessage;
+    }
+
     protected function consentRequiredAnswer(): BrowserSessionAnswer
     {
         $browserSessionAnswer = new BrowserSessionAnswer();
@@ -119,7 +188,8 @@ class BrowserAgentSessionsServiceTest extends TestCase
         return $browserSession;
     }
 
-    protected function provenanceWithOperatorText(string $operatorText): AgentToolCallProvenance
+    /** @param AIConversationMessage[] $furtherMessages */
+    protected function provenanceWithOperatorText(string $operatorText, array $furtherMessages = [], ?AgentSpace $agentSpace = null): AgentToolCallProvenance
     {
         /** @var AIConversationMessage $ownerMessage */
         $ownerMessage = (new ReflectionClass(AIConversationMessage::class))->newInstanceWithoutConstructor();
@@ -130,6 +200,9 @@ class BrowserAgentSessionsServiceTest extends TestCase
         $ownerMessage->indexInConversation = 1;
         $conversationMessages = new AIConversationMessages();
         $conversationMessages->add($ownerMessage);
-        return new AgentToolCallProvenance(sourceUserMessage: $ownerMessage, conversationId: 7, conversationMessages: $conversationMessages);
+        foreach ($furtherMessages as $furtherMessage) {
+            $conversationMessages->add($furtherMessage);
+        }
+        return new AgentToolCallProvenance(sourceUserMessage: $ownerMessage, conversationId: 7, agentSpace: $agentSpace, conversationMessages: $conversationMessages);
     }
 }

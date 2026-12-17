@@ -4,14 +4,16 @@ declare(strict_types=1);
 
 namespace DDD\Domain\AI\Services\Browser;
 
+use DDD\Domain\AI\Entities\AgentSpaces\AgentSpace;
 use DDD\Domain\AI\Entities\Browser\Origins\BrowserOriginTexts;
 use DDD\Infrastructure\Services\Service;
 
 /**
- * Where a URL or a text the model wants to send may come from without the operator's yes. A URL runs when it stands
- * in an operator message, is the bare start page of a host an operator message names, or appeared in full (host, path,
- * query) in a result. A typed text runs when it stands in an operator message. Anything else needs the operator's
- * consent; without an operator (schedule, sub-agent) it is refused.
+ * Where a URL or a text the model wants to send may come from without the operator's yes. A URL runs when its host is a
+ * known host of the agent space ({@see findKnownHostsOfAgentSpace()}, a host hook), it stands in an operator message,
+ * is the bare start page of a host an operator message or a tool result names (`example.com`, `www.example.com`), or
+ * appeared in full (host, path, query; `www.` or not) in a result. A typed text runs when it stands in an operator
+ * message. Anything else needs the operator's consent; without an operator (schedule, sub-agent) it is refused.
  */
 class BrowserOriginRulesService extends Service
 {
@@ -26,6 +28,9 @@ class BrowserOriginRulesService extends Service
         if ($url === '') {
             return false;
         }
+        if ($this->isUrlOfKnownHost($url, $browserOriginTexts)) {
+            return true;
+        }
         $urlForms = $this->buildUrlForms($url);
         foreach ($browserOriginTexts->operatorTexts as $operatorText) {
             if ($this->containsOneOf($operatorText, $urlForms)) {
@@ -34,18 +39,74 @@ class BrowserOriginRulesService extends Service
         }
         if ($this->isBareStartPage($url) && $this->extractPortForm($url) === '') {
             $host = $this->extractHost($url);
-            foreach ($browserOriginTexts->operatorTexts as $operatorText) {
-                if ($host !== null && $this->namesHost($operatorText, $host)) {
+            // the operator's words, or a tool result's (a profile, a search hit, a page naming its site): never a model's
+            foreach (array_merge($browserOriginTexts->operatorTexts, $browserOriginTexts->resultTexts) as $namingText) {
+                if ($host !== null && $this->namesHost($namingText, $host)) {
                     return true;
                 }
             }
         }
-        foreach ($browserOriginTexts->resultTexts as $resultText) {
+        $host = $this->extractHost($url);
+        $pathForm = $this->buildPathForm($url);
+        foreach ($browserOriginTexts->getResultTextsWithSubAgentAnswers() as $resultText) {
             if ($this->containsOneOf($resultText, $urlForms)) {
+                return true;
+            }
+            if ($host !== null && $this->showsPathOfHostInFull($resultText, $host, $this->extractPortForm($url), $pathForm)) {
                 return true;
             }
         }
         return $this->isUrlOfNamedHostSeenOnSessionPage($url, $browserOriginTexts);
+    }
+
+    /**
+     * The host hook: the hosts the application knows as the agent space's own (its website, its listing pages on other
+     * sites). Every address on such a host, on the default port, runs without the operator's question. Entries may be
+     * hosts (`example.com`, `www.example.com`) or addresses (`https://www.example.com/`); the host of each counts,
+     * `www.` or not. Default: none. An application overrides it in its same-path subclass of this service and reads
+     * its own records of the space.
+     * @return string[]
+     */
+    public function findKnownHostsOfAgentSpace(AgentSpace $agentSpace): array
+    {
+        return [];
+    }
+
+    /**
+     * The hosts of the hook's entries, lower case without `www.`; entries without a host a browser reads alike
+     * (a backslash, user info, a control character) are left out.
+     * @param string[] $hostsOrUrls
+     * @return string[]
+     */
+    public function normalizeKnownHosts(array $hostsOrUrls): array
+    {
+        $knownHosts = [];
+        foreach ($hostsOrUrls as $hostOrUrl) {
+            $hostOrUrl = trim((string)$hostOrUrl);
+            if ($hostOrUrl === '') {
+                continue;
+            }
+            $host = $this->extractHost(preg_match('~^[a-z][a-z0-9+.-]*://~i', $hostOrUrl) === 1 ? $hostOrUrl : 'https://' . $hostOrUrl);
+            if ($host !== null) {
+                $knownHosts[$host] = $host;
+            }
+        }
+        return array_values($knownHosts);
+    }
+
+    /** Whether the URL's host is a known host of the agent space (on the default port: none, 80 or 443) */
+    public function isUrlOfKnownHost(string $url, BrowserOriginTexts $browserOriginTexts): bool
+    {
+        $host = $this->extractHost($url);
+        return $host !== null && $this->extractPortForm($url) === '' && in_array($host, $browserOriginTexts->knownHosts, true);
+    }
+
+    /** The path and query of a URL as the rules compare them (`/` for none) */
+    protected function buildPathForm(string $url): string
+    {
+        $path = (string)parse_url($url, PHP_URL_PATH);
+        $query = parse_url($url, PHP_URL_QUERY);
+        return ($path !== '' ? $path : '/') . (is_string($query) && $query !== '' ? '?' . $query : '');
     }
 
     /**
@@ -75,13 +136,11 @@ class BrowserOriginRulesService extends Service
         if (!$isNamedHost) {
             return false;
         }
-        $path = (string)parse_url($url, PHP_URL_PATH);
-        $query = parse_url($url, PHP_URL_QUERY);
-        $pathForm = ($path !== '' ? $path : '/') . (is_string($query) && $query !== '' ? '?' . $query : '');
+        $pathForm = $this->buildPathForm($url);
         if ($pathForm === '/') {
             return false;
         }
-        foreach ($browserOriginTexts->resultTexts as $resultText) {
+        foreach ($browserOriginTexts->getResultTextsWithSubAgentAnswers() as $resultText) {
             if (preg_match('/(?<=[\s(])' . preg_quote($pathForm, '/') . '(?=$|[\s"\'<>)\]},;|]|[.,!?:](?:\s|$))/u', $resultText) === 1) {
                 return true;
             }

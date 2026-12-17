@@ -194,13 +194,26 @@ host binds only one of them (two loaded packages with one tool name answer "AMBI
 
 Session rules:
 
-- **A URL the model writes** runs only when it stands in an operator message, is the bare start page of a host an
-  operator message names, appeared in full in a tool result, or is an address of a host an operator message names
+- **A URL the model writes** runs only when its host is a known host of the agent space (below), it stands in an
+  operator message, is the bare start page of a host an operator message or a tool result names (`example.com` or
+  `www.example.com`; `www.` is the same host), appeared in full in a tool result (`www.` or not), or is an address of a host an operator message names
   that the session's page linked or loaded (a result showed it as the page's own path, `→ /files/price.pdf`, while
   the session is on that host: `BrowserOriginRulesService::isUrlOfNamedHostSeenOnSessionPage()`); following a link by
   ref always runs (also `saveWebFile` with `ref`). Only the operator's question falls away; the address guard checks
   every hop. Anything else
   asks the operator through the ddd-agents owner consent; without an operator it is refused.
+  The tool results read are those of the conversation and of its delegation children (up to
+  `BrowserAgentSessionsService::MAX_DELEGATION_LEVELS_READ` levels, at most
+  `BrowserAgentSessionsService::MAX_DELEGATION_CHILDREN_READ` children); the answer of a sub-agent tool (`delegate`,
+  `check_delegations`, `message_sub_agent`: `BrowserAgentSessionsService::SUB_AGENT_ANSWER_TOOL_NAMES`) is a model's
+  text, kept in `BrowserOriginTexts::$subAgentAnswerTexts`: a full address in it counts
+  (`BrowserOriginTexts::getResultTextsWithSubAgentAnswers()`), a host it merely names does not.
+- **Known hosts of an agent space** (host hook): an application names the hosts the space owns (its website, its
+  listing pages) by overriding `BrowserOriginRulesService::findKnownHostsOfAgentSpace(AgentSpace $agentSpace): array`
+  in its same-path subclass of the service; it returns hosts or addresses (`example.com`, `https://www.example.com/`),
+  normalized by `BrowserOriginRulesService::normalizeKnownHosts()`. Every address of such a host on the default port
+  runs without the question (`BrowserOriginRulesService::isUrlOfKnownHost()`, `BrowserOriginTexts::$knownHosts`).
+  Default: none.
 - **A typed text** runs only when it stands in an operator message (at most `AI.Browser.sessions.maxTypedTextCharacters`,
   lowered to the renderer's `limits.maxTypedChars` once an opening answer named it); anything else asks.
 - **Submissions:** the renderer aborts every request that would send data (a non-GET navigation, typed text to

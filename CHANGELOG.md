@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+- **feat(origins): known hosts of an agent space, and bare hosts in tool results.** Saving or opening the business's
+  own website asked the operator although it is the space's website and earlier results named it: a result counted
+  only when it showed the address in full with the same spelling (`https://example.com`), so a bare `example.com` or
+  `www.example.com` in a profile or a page text never made the start page known, and the tool results of a delegated
+  sub-agent were not read at all (only its answer).
+  - Host hook `BrowserOriginRulesService::findKnownHostsOfAgentSpace(AgentSpace $agentSpace): array` (default none):
+    every address of a host it returns runs without the question (default port only).
+  - The bare start page of a host a tool result names (`example.com`, `www.example.com`) runs, like one an operator
+    message names; a full address a result showed counts with or without `www.`.
+  - The tool results of the conversation's delegation children count (`MAX_DELEGATION_LEVELS_READ` 3,
+    `MAX_DELEGATION_CHILDREN_READ` 50, under the caller's read rights); a sub-agent's answer (`delegate`,
+    `check_delegations`, `message_sub_agent`) is a model's text: its full addresses count as before, a host it merely
+    names does not.
+  - **Host step (optional):** to name the known hosts of an agent space, add a same-path subclass of
+    `DDD\Domain\AI\Services\Browser\BrowserOriginRulesService` in the application and override
+    `findKnownHostsOfAgentSpace()` to return the space's website and listing addresses from the application's own
+    records (hosts or URLs, e.g. `['https://www.example.com/', 'listings.example.org']`). Without it nothing changes but
+    the two result rules above. No schema change.
+
 ## 1.1.2
 
 - **fix(rights), security: who reads every browser row is ddd-agents' reader of every agent row.** The row rights of

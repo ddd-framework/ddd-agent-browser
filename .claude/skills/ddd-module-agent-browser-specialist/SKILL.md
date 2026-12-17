@@ -43,9 +43,12 @@ it). Classes and tables keep the `Browser` prefix.
 1. The contract lives in one place (README + `BrowserRendererContract`). The renderer side (`renderer/`) is owned
    separately: change PHP to match, never edit `renderer/` from the PHP side. Renderer first, PHP second.
 2. A navigation target that is not a public http(s) host is answered `BLOCKED` before any call.
-3. A model-written URL runs only from an operator message, a named host's bare start page, or a result that showed it
-   in full; a typed text only from an operator message. Otherwise `OwnerConsentsService::requireOwnerConsentForStep()`
-   asks (refused without an operator).
+3. A model-written URL runs only from a known host of the agent space (host hook
+   `BrowserOriginRulesService::findKnownHostsOfAgentSpace()`, same-path subclass, default none), an operator message,
+   the bare start page of a host an operator message or a tool result names (`www.` is the same host), or a result that
+   showed it in full; results of delegation children count, a sub-agent's answer names no host
+   (`BrowserAgentSessionsService::SUB_AGENT_ANSWER_TOOL_NAMES`); a typed text only from an operator message. Otherwise
+   `OwnerConsentsService::requireOwnerConsentForStep()` asks (refused without an operator).
 4. `CONSENT_REQUIRED` from `act`: reserve consent bound to method + target + field values (never the token); not
    reserved → `OwnerConsentMissingException` naming target and values; reserved → repeat once with `releaseToken`,
    then `markConsentUsed()`.
