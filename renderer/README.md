@@ -290,6 +290,12 @@ the host's address and port**, and the proxy is not in that path. Refusals: `OWN
 not configured, token invalid, expired or of another purpose, another URL, a host not listed, a host resolving to a
 loopback address), `UNRESOLVABLE` (the host does not resolve).
 
+That egress rule is the pod's, not the render's: WebSockets pass no interceptor, and a host that rebinds to the own
+host's address is checked only after its request has left (above). Every render of the pod — a public page of a
+conversation included — can therefore reach that address and port while no proxy stands in front of it. Turn own pages
+on only behind the egress proxy (other contexts then reach the address only through the proxy, which refuses it), or in
+a stateless deployment of its own that serves only the backend's own pages; never on a `RENDER_ROLE=all` pod.
+
 The derived key, from the backend's `APP_SECURITY_JWT_SIGNING_KEY` (mount it as `RENDER_OWN_PAGE_TOKEN_KEY_FILE`):
 
 ```bash

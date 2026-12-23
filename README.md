@@ -456,7 +456,12 @@ $pageMetrics = $pageScreenshot->getWindowValue();            // third-party data
   connection's address.
 - **Network rule:** the stateless renderer pods must reach the host's address and port (a NetworkPolicy egress rule to
   that address, e.g. the preview service's ClusterIP or pod range and port; the default policy lets out only public
-  ranges on 80 / 443). With the egress proxy the renderer reaches this host directly, not through the proxy.
+  ranges on 80 / 443). With the egress proxy the renderer reaches this host directly, not through the proxy. The rule
+  holds for every render of the pod (WebSockets and rebound hosts are judged by it alone): run own pages behind the
+  egress proxy or on a stateless deployment of their own, never on a `RENDER_ROLE=all` pod (renderer/README.md ›
+  "Screenshot" › Own pages).
+- **Deploy order:** the renderer image first (it names `windowValue` / `ownPageHosts` in `/healthz`), then the PHP
+  release; until the renderer names the features `renderOwnPage()` answers `FEATURE_UNAVAILABLE`.
 - Members: `BrowserPageScreenshot::$windowValueJson`, `BrowserPageScreenshot::$windowValueReason`,
   `BrowserPageScreenshot::$viewportInnerWidth`, `BrowserPageScreenshot::$devicePixelRatio`,
   `BrowserPageScreenshot::getWindowValue()`; the call's optional fields `ArgusBrowserPageScreenshot::$maxPageHeight`,
