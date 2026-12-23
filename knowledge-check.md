@@ -1,49 +1,79 @@
-# Knowledge check 1.2.2
+# Knowledge check 1.3.0
 
-Version: 1.2.2
-Since: v1.2.1
+Version: 1.3.0
+Since: v1.2.2
 
 ## Changelog entries
 
-- **fix(pages), behaviour change: `getWebPageAsScreenshot` no longer refuses the next part by default.** While the picture budget held less than two parts, a part opened before the model wrote about the previous one was refused ("Nothing was rendered: describe part 1 of … first") and blocked the agent. The guard is now the setting `AI.Browser.screenshots.requireDescriptionBeforeNextPart` (`config/app/AI/Browser/screenshots.php`), default `false`: the part is rendered and its answer ends with a short reminder to describe the earlier part (`BrowserPageScreenshotPartsOfTheCurrentTurn::buildDescribeEarlierPartHintText()`; read through `BrowserAgentPagesService::isDescriptionRequiredBeforeNextPart()`). The skill `Agent.Web.Pages` no longer says the part is refused. - **Host step (optional):** to keep the old refusal, add `config/app/AI/Browser/screenshots.php` to the application with `'requireDescriptionBeforeNextPart' => true` (or set it in a stage file). No schema change. — Taught by: CHANGELOG `## Unreleased` (with the optional host step); README › "Agent tools" (the setting, its file, default `false`, what `true` does) and README › "Customising the renderer call" ("Stays with the package": describe-before-next-part, now naming its switch); SKILL `ddd-module-agent-browser-specialist` › Agent side (`BrowserAgentPagesService::isDescriptionRequiredBeforeNextPart()`, `BrowserPageScreenshotPartsOfTheCurrentTurn::buildDescribeEarlierPartHintText()`, `BrowserPageScreenshotPart::$refusesUndescribedNextPart`) and a new Symptom → where row for both answers ("Nothing was rendered: describe part N … first" / "You did not describe part N … yet"); the agent skill `config/app/AI/Skills/Agent/Web/Pages.md` (what the model is told: answer the reminder in the next message, one part per step); the default file `config/app/AI/Browser/screenshots.php` with its comment; doc comments of `BrowserAgentPagesService`, `BrowserPageScreenshotPart`, `BrowserPagesMCPPackage` and `BrowserPageScreenshotPartsOfTheCurrentTurn`.
+- **feat(renderer, pages): a window value and the image of one load, and the backend's own pages on non-public hosts.** A host's backend renders its own draft preview, reads a measurement the page writes into a window property and gets the full-page image of the same load. Additive: no field changes meaning, an older renderer ignores the new fields. - Renderer, stateless route: `readWindowValue` (ONE property name: an identifier of at most 64 characters, no dots, brackets or code; reserved names refused, 400), `readWindowValueTimeoutMs`, `readWindowValueMaxBytes` (never above `RENDER_WINDOW_VALUE_TIMEOUT_MS`, 10 s, ceiling 30 s, and `RENDER_WINDOW_VALUE_MAX_BYTES`, 256 KiB, ceiling 1 MiB). The answer carries `windowValue {name, reason, json, bytes, waitedMs}` — reasons `OK`, `WINDOW_VALUE_NOT_SET`, `WINDOW_VALUE_TOO_LARGE`, `WINDOW_VALUE_NOT_SERIALIZABLE`, `WINDOW_VALUE_TIMEOUT`; the image comes either way — and `viewport {innerWidth, innerHeight, clientWidth, devicePixelRatio}` of the capture (desktop: `innerWidth` is exactly the requested width, tested at 1440 and 390 px; density 1 = 1x). `RENDER_SCREENSHOT_MAX_HEIGHT` is capped at 30,000; a 10,000 px page fits the default 20,000. `/healthz` features `windowValue` and, while configured, `ownPageHosts`; `limits` name `screenshotMaxHeight`, `windowValueTimeoutMs`, `windowValueMaxBytes`. - Renderer, own pages: `ownPageToken` opens ONE non-public host when the deployment's `RENDER_OWN_PAGE_HOSTS` names it and the token (a `JWTPayload` purpose token `agentbrowser.own-page` of the backend, claim `url` = the request URL, ≤ 900 s) verifies with `RENDER_OWN_PAGE_TOKEN_KEY(_FILE)`, the purpose's derived key. The host's addresses are pinned at the start of the render (loopback, link-local and metadata never), the main document stays on the host (`REDIRECT_BLOCKED`), Chrome only. Refusal `OWN_PAGE_REFUSED` with `refusal`. With the egress proxy the context reaches that host directly. - PHP: `BrowserRendererService::renderOwnPage(BrowserOwnPageRenderRequest)` → `BrowserPageScreenshot` with `windowValueJson`, `windowValueReason`, `viewportInnerWidth`, `devicePixelRatio`, `getWindowValue()`; never cached. Setting `AI.Browser.renderer.backendAllowedPrivateHosts` (default `[]`, exact hosts) honoured only there; `ownPageTimeoutSeconds` (90). `getStatelessFeatures()` / `hasStatelessFeature()`; `ArgusBrowserPageScreenshot` sends `maxPageHeight`, `readWindowValue…` and `ownPageToken` only when set. Contract constants `FEATURE_WINDOW_VALUE`, `FEATURE_OWN_PAGE_HOSTS`, the `REASON_WINDOW_VALUE_*` and `REASON_OWN_PAGE_REFUSED`, `OWN_PAGE_TOKEN_PURPOSE`, `isValidWindowValueName()`; `BrowserPageScreenshot::REASON_FEATURE_UNAVAILABLE`. Sessions, page tools, downloads and every URL of a conversation, a tool or a model keep refusing these hosts. - **Host steps (only to use own pages):** list the hosts in `AI.Browser.renderer.backendAllowedPrivateHosts` and in the stateless renderer's `RENDER_OWN_PAGE_HOSTS`; mount the derived key (renderer/README.md › "Screenshot" › Own pages: `openssl dgst -sha256 -hmac "$APP_SECURITY_JWT_SIGNING_KEY"` over `ddd-jwt-purpose:agentbrowser.own-page`) as `RENDER_OWN_PAGE_TOKEN_KEY_FILE`; allow the renderer pods' egress to the host's address and port in the NetworkPolicy. Deploy the renderer image first, then the PHP release. No schema change. — skill `ddd-module-agent-browser-specialist` (row "Own pages (host code)", security rule 2), README.md › "Own pages on non-public hosts" (network rule, deploy order), renderer/README.md › "Security fences" › Own pages and "Screenshot" › Window value / Own pages (token, derived key, `RENDER_OWN_PAGE_HOSTS`, refusals), "Environment" (`RENDER_OWN_PAGE_*`, `RENDER_WINDOW_VALUE_*`, `RENDER_SCREENSHOT_MAX_HEIGHT`), AGENTS.md security rule
 
 ## New symbols
 
 | Symbol | Declared in | Knowledge |
 |---|---|---|
-| `BrowserAgentPagesService::isDescriptionRequiredBeforeNextPart()` | src/Domain/AI/Services/Browser/Agents/BrowserAgentPagesService.php | .claude/skills/ddd-module-agent-browser-specialist/SKILL.md |
-| `BrowserPageScreenshotPart::$refusesUndescribedNextPart` | src/Domain/AI/Entities/Browser/Agents/BrowserPageScreenshotPart.php | .claude/skills/ddd-module-agent-browser-specialist/SKILL.md |
-| `BrowserPageScreenshotPartsOfTheCurrentTurn::buildDescribeEarlierPartHintText()` | src/Presentation/Mcp/Client/Browser/BrowserPageScreenshotPartsOfTheCurrentTurn.php | .claude/skills/ddd-module-agent-browser-specialist/SKILL.md |
+| `ArgusBrowserPageScreenshot::$maxPageHeight` | src/Domain/AI/Repo/Argus/Browser/Pages/ArgusBrowserPageScreenshot.php | README.md |
+| `ArgusBrowserPageScreenshot::$readWindowValue` | src/Domain/AI/Repo/Argus/Browser/Pages/ArgusBrowserPageScreenshot.php | README.md |
+| `ArgusBrowserPageScreenshot::$readWindowValueMaxBytes` | src/Domain/AI/Repo/Argus/Browser/Pages/ArgusBrowserPageScreenshot.php | README.md |
+| `ArgusBrowserPageScreenshot::$readWindowValueTimeoutMilliseconds` | src/Domain/AI/Repo/Argus/Browser/Pages/ArgusBrowserPageScreenshot.php | README.md |
+| `ArgusBrowserPageScreenshot::hasOwnPageToken()` | src/Domain/AI/Repo/Argus/Browser/Pages/ArgusBrowserPageScreenshot.php | README.md |
+| `ArgusBrowserPageScreenshot::setOwnPageToken()` | src/Domain/AI/Repo/Argus/Browser/Pages/ArgusBrowserPageScreenshot.php | README.md |
+| `BrowserOwnPageRenderRequest` | src/Domain/AI/Entities/Browser/Pages/BrowserOwnPageRenderRequest.php | .claude/skills/ddd-module-agent-browser-specialist/SKILL.md |
+| `BrowserPageScreenshot::$devicePixelRatio` | src/Domain/AI/Entities/Browser/Pages/BrowserPageScreenshot.php | README.md |
+| `BrowserPageScreenshot::$viewportInnerWidth` | src/Domain/AI/Entities/Browser/Pages/BrowserPageScreenshot.php | README.md |
+| `BrowserPageScreenshot::$windowValueJson` | src/Domain/AI/Entities/Browser/Pages/BrowserPageScreenshot.php | README.md |
+| `BrowserPageScreenshot::$windowValueReason` | src/Domain/AI/Entities/Browser/Pages/BrowserPageScreenshot.php | README.md |
+| `BrowserPageScreenshot::REASON_FEATURE_UNAVAILABLE` | src/Domain/AI/Entities/Browser/Pages/BrowserPageScreenshot.php | README.md |
+| `BrowserPageScreenshot::WINDOW_VALUE_MAX_DEPTH` | src/Domain/AI/Entities/Browser/Pages/BrowserPageScreenshot.php | README.md |
+| `BrowserPageScreenshot::getWindowValue()` | src/Domain/AI/Entities/Browser/Pages/BrowserPageScreenshot.php | README.md |
+| `BrowserRendererContract::FEATURE_OWN_PAGE_HOSTS` | src/Domain/AI/Entities/Browser/Renderer/BrowserRendererContract.php | README.md |
+| `BrowserRendererContract::FEATURE_WINDOW_VALUE` | src/Domain/AI/Entities/Browser/Renderer/BrowserRendererContract.php | README.md |
+| `BrowserRendererContract::OWN_PAGE_TOKEN_PURPOSE` | src/Domain/AI/Entities/Browser/Renderer/BrowserRendererContract.php | README.md |
+| `BrowserRendererContract::OWN_PAGE_TOKEN_SECONDS` | src/Domain/AI/Entities/Browser/Renderer/BrowserRendererContract.php | README.md |
+| `BrowserRendererContract::REASON_OWN_PAGE_REFUSED` | src/Domain/AI/Entities/Browser/Renderer/BrowserRendererContract.php | README.md |
+| `BrowserRendererContract::REASON_WINDOW_VALUE_NOT_SERIALIZABLE` | src/Domain/AI/Entities/Browser/Renderer/BrowserRendererContract.php | README.md |
+| `BrowserRendererContract::REASON_WINDOW_VALUE_NOT_SET` | src/Domain/AI/Entities/Browser/Renderer/BrowserRendererContract.php | README.md |
+| `BrowserRendererContract::REASON_WINDOW_VALUE_TIMEOUT` | src/Domain/AI/Entities/Browser/Renderer/BrowserRendererContract.php | README.md |
+| `BrowserRendererContract::REASON_WINDOW_VALUE_TOO_LARGE` | src/Domain/AI/Entities/Browser/Renderer/BrowserRendererContract.php | README.md |
+| `BrowserRendererContract::RESERVED_WINDOW_VALUE_NAMES` | src/Domain/AI/Entities/Browser/Renderer/BrowserRendererContract.php | README.md |
+| `BrowserRendererContract::WINDOW_VALUE_NAME_MAX_LENGTH` | src/Domain/AI/Entities/Browser/Renderer/BrowserRendererContract.php | README.md |
+| `BrowserRendererContract::WINDOW_VALUE_NAME_PATTERN` | src/Domain/AI/Entities/Browser/Renderer/BrowserRendererContract.php | README.md |
+| `BrowserRendererContract::isValidWindowValueName()` | src/Domain/AI/Entities/Browser/Renderer/BrowserRendererContract.php | .claude/skills/ddd-module-agent-browser-specialist/SKILL.md |
+| `BrowserRendererService::DEFAULT_OWN_PAGE_TIMEOUT_SECONDS` | src/Domain/AI/Services/Browser/BrowserRendererService.php | README.md |
+| `BrowserRendererService::SETTING_BACKEND_ALLOWED_PRIVATE_HOSTS` | src/Domain/AI/Services/Browser/BrowserRendererService.php | README.md |
+| `BrowserRendererService::SETTING_OWN_PAGE_TIMEOUT_SECONDS` | src/Domain/AI/Services/Browser/BrowserRendererService.php | README.md |
+| `BrowserRendererService::getBackendAllowedPrivateHosts()` | src/Domain/AI/Services/Browser/BrowserRendererService.php | README.md |
+| `BrowserRendererService::getStatelessFeatures()` | src/Domain/AI/Services/Browser/BrowserRendererService.php | README.md |
+| `BrowserRendererService::hasStatelessFeature()` | src/Domain/AI/Services/Browser/BrowserRendererService.php | README.md |
+| `BrowserRendererService::isBackendAllowedPrivateHost()` | src/Domain/AI/Services/Browser/BrowserRendererService.php | README.md |
+| `BrowserRendererService::renderOwnPage()` | src/Domain/AI/Services/Browser/BrowserRendererService.php | .claude/skills/ddd-module-agent-browser-specialist/SKILL.md |
 
 ## Knowledge pass (a fresh session, not the one that built the change)
 
-- Status: done by a session that did not build the change. Review of `v1.2.0..HEAD` (commit 77ad0f2): the tool reads
-  the setting through `BrowserAgentPagesService::isDescriptionRequiredBeforeNextPart()` (`Config::getSetting()`, `null`
-  → false); off, the undescribed earlier call is found as before and the part is rendered with the reminder appended to
-  the coverage text, and `BrowserPageScreenshotPart::buildDescribeBeforeNextPartText()` drops "(a part opened without
-  that text is refused)"; on, the refusal is unchanged. The protected `throwIfThePreviousPartIsNotDescribedYet()` stays
-  for subclasses and refuses whatever the setting says (its doc comment says so). `tests/Presentation/Mcp/BrowserPagesDescribeBeforeNextPartTest.php`
-  covers both settings. `vendor/bin/phpunit`: 343 tests green. `ddd-server-messages build --check`: 12 problems that predate this change (hints under 40 characters, as in 1.2.0); none from this change.
-- Skills new or updated, their `description` triggers: no new skill. `ddd-module-agent-browser-specialist`: Agent side
-  row names the setting and the three new members; a Symptom → where row added in this pass for the refusal and the
-  reminder text. The `description` (1,019 characters, at the 1,024 limit) already carries "page screenshots" and
-  "config AI.Browser.*"; left unchanged. The agent skill `Agent.Web.Pages` no longer tells the model a part is refused.
-- References and READMEs updated: README › "Agent tools" (new paragraph on the setting); README › "Customising the renderer call" › "Stays with the
-  package" list now names the switch of describe-before-next-part (this pass); CHANGELOG. `references/web-tooling.md`
-  and `references/web-downloads.md` do not speak of screenshot parts' refusal.
-- Stale knowledge removed: searched the package (skills, references, README, renderer and egress-proxy READMEs, agent
-  skills, doc comments, tool descriptions) and the installed ddd-agents for text saying a part opened before the
-  previous one was described is refused: the only remaining hits describe the `true` setting (README, SKILL, config
-  comment, `BrowserPageScreenshotPart::$refusesUndescribedNextPart`) or are history (CHANGELOG 0.x entries, ddd-agents'
-  CHANGELOG). The tool description of `getWebPageAsScreenshot` ("Describe each part before you open the next one")
-  is advice, not a refusal, and still holds. No renamed or removed public symbol.
-- Standards (`ddd-standards`): the switch is a setting in `config/app/AI/Browser/screenshots.php` read with
-  `Config::getSetting('AI.Browser.screenshots.requireDescriptionBeforeNextPart')`, no env variable; an application
-  overrides it with its own config file (keeping every key) or a stage file. No token, signed link or secret touched.
-  The owner rule (a guard that blocks agent actions is a switch, default off) is met: default `false`.
-- Trigger questions (a fresh session picks the skill):
-
-| Question | Skill picked |
-|---|---|
-| "The agent keeps getting 'Nothing was rendered: describe part 1 of … first' from getWebPageAsScreenshot and gets stuck. How do we stop that, or bring the refusal back?" | `ddd-module-agent-browser-specialist` (description: page screenshots, config AI.Browser.* → Symptom → where row and Agent side: `AI.Browser.screenshots.requireDescriptionBeforeNextPart`, default false since 1.2.1; README › "Agent tools") |
-| "Since the update a screenshot part ends with 'You did not describe part 2 of … yet' — where does that come from and can the application make it strict?" | `ddd-module-agent-browser-specialist` (`BrowserPageScreenshotPartsOfTheCurrentTurn::buildDescribeEarlierPartHintText()`; set the setting to true in the application's `config/app/AI/Browser/screenshots.php`) |
+- Skills new or updated, their `description` triggers: `ddd-module-agent-browser-specialist` updated — new table row
+  "Own pages (host code)" and security rule 2 (the one exception, never a model URL); description now names
+  `own pages (renderOwnPage)` and the triggers "a draft on an internal host", "a window value" (1021 characters; the
+  trigger "a host writes the sink" was folded into `BrowserFileSink` of "Covers" to stay under 1,024). No new skill.
+- References and READMEs updated: README.md › "Own pages on non-public hosts" (PHP API, setting
+  `AI.Browser.renderer.backendAllowedPrivateHosts`, network rule — added in this pass: the egress rule is the pod's, so
+  own pages only behind the egress proxy or on their own stateless deployment, never `RENDER_ROLE=all`; deploy order
+  renderer first); renderer/README.md › "Security fences" (own pages exception), "Screenshot" (window value, own pages,
+  derived key command, key rotation; added in this pass: the pod-wide reach of the egress rule), "Features", "Limits",
+  "Environment"; AGENTS.md security rule; CHANGELOG `## Unreleased` with host steps and deploy order.
+- Stale knowledge removed (renamed or removed symbols, contradictions, packages that link here): none renamed or
+  removed. Checked against `ddd-standards`: the token is a Core `JWTPayload` purpose token (no own HMAC format, no
+  secret per feature); the renderer holds only the derived key of purpose `agentbrowser.own-page`
+  (`hash_hmac('sha256', 'ddd-jwt-purpose:' . $purpose, APP_SECURITY_JWT_SIGNING_KEY, true)`, matched byte for byte by
+  the documented `openssl dgst -hmac` command and the 64-hex check). The renderer README sentence "the NetworkPolicy
+  (80 / 443, public ranges) fences WebSockets" no longer holds on an own-page pod without the egress proxy: qualified
+  by the added paragraph.
+- Trigger questions (1–2 per feature, a fresh session picks the right skill):
+  - "Our backend renders a draft preview on `preview.internal` and needs the screenshot plus a measurement the page
+    writes into `window.pageMetrics` — how?" → `ddd-module-agent-browser-specialist` (row "Own pages (host code)",
+    README › "Own pages on non-public hosts").
+  - "The renderer answers `OWN_PAGE_REFUSED` / `renderOwnPage()` returns `FEATURE_UNAVAILABLE` — what is missing?" →
+    `ddd-module-agent-browser-specialist` (renderer/README.md › "Screenshot" › Own pages: `RENDER_OWN_PAGE_HOSTS`,
+    `RENDER_OWN_PAGE_TOKEN_KEY_FILE`, `/healthz` features).
+  - "How do I compute `RENDER_OWN_PAGE_TOKEN_KEY` from our JWT signing key?" → `ddd-module-agent-browser-specialist`
+    (renderer/README.md › Own pages, derived key); the purpose-token rule itself → `ddd-standards`.
+  - "`windowValue.reason` is `WINDOW_VALUE_TOO_LARGE` / `NOT_SET`" → `ddd-module-agent-browser-specialist`
+    (renderer/README.md › Window value, `RENDER_WINDOW_VALUE_*`).

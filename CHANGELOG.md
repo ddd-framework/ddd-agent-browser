@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.0 (2026-12-23)
 
 - **feat(renderer, pages): a window value and the image of one load, and the backend's own pages on non-public hosts.**
   A host's backend renders its own draft preview, reads a measurement the page writes into a window property and gets
