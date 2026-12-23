@@ -409,7 +409,70 @@ deployments are still probed (sessions use them). A host that wants a real probe
   cookieBanners?, waitForSelector?}` → `{status: 200, data: {reason, content (base64), format, finalUrl, title,
   statusCode, width, height, truncated, engine, consent}}`. PHP: `ArgusBrowserPageScreenshot`; a reason other than `OK`
   (BLOCKED, UNRESOLVABLE, TIMEOUT, FETCH_FAILED, BOT_CHALLENGE, …) and 429 (`BUSY`) become the tool's failure sentence.
-  PHP waits `AI.Browser.renderer.screenshotTimeoutSeconds` (40).
+  PHP waits `AI.Browser.renderer.screenshotTimeoutSeconds` (40). Optional fields (sent only when set, a renderer
+  before them ignores them): `readWindowValue`, `readWindowValueTimeoutMs`, `readWindowValueMaxBytes` (feature
+  `windowValue`: answer `windowValue {name, reason, json, bytes, waitedMs}` and `viewport {innerWidth, innerHeight,
+  clientWidth, devicePixelRatio}`; reasons `WINDOW_VALUE_NOT_SET`, `WINDOW_VALUE_TOO_LARGE`,
+  `WINDOW_VALUE_NOT_SERIALIZABLE`, `WINDOW_VALUE_TIMEOUT`) and `ownPageToken` (feature `ownPageHosts`; refusal
+  `OWN_PAGE_REFUSED`). Exact JSON: renderer/README.md › "Screenshot"; the PHP side: "Own pages on non-public hosts"
+  below.
+
+### Own pages on non-public hosts (window value and image of one load)
+
+A host's backend renders its OWN page — a draft preview, also on an internal name — reads a measurement the page writes
+into a window property and gets the full-page image of the same load:
+
+```php
+$browserOwnPageRenderRequest = new BrowserOwnPageRenderRequest();
+$browserOwnPageRenderRequest->url = 'https://preview.example.internal/drafts/42';
+$browserOwnPageRenderRequest->viewportWidth = 1440;          // window.innerWidth of the page (desktop, density 1)
+$browserOwnPageRenderRequest->readWindowValue = 'pageMetrics';   // a property NAME, never code
+$pageScreenshot = $browserRendererService->renderOwnPage($browserOwnPageRenderRequest);
+$pageMetrics = $pageScreenshot->getWindowValue();            // third-party data: validate before use
+// $pageScreenshot->content (base64 PNG), ->windowValueReason, ->viewportInnerWidth, ->devicePixelRatio, ->failureReason
+```
+
+- `BrowserRendererService::renderOwnPage(BrowserOwnPageRenderRequest)` → `BrowserPageScreenshot` with
+  `windowValueJson`, `windowValueReason`, `viewportInnerWidth`, `devicePixelRatio`, `getWindowValue()` (decoded, depth
+  `BrowserPageScreenshot::WINDOW_VALUE_MAX_DEPTH`). Never cached. The page reason stays `OK` with the image when the value
+  is missing: `windowValueReason` names why. Failure reasons before any call: `INVALID_OPTION` (no http(s) URL, a name
+  that fails `BrowserRendererContract::isValidWindowValueName()`, a viewport outside 320–1920 px; `BrowserOwnPageRenderRequest::findInvalidOptionMessage()`), `CAPABILITY_OFF`,
+  `BLOCKED` (a non-public host not on the list), `FEATURE_UNAVAILABLE` (`BrowserPageScreenshot::REASON_FEATURE_UNAVAILABLE`:
+  the stateless renderer does not name `windowValue` or `ownPageHosts`, `BrowserRendererService::getStatelessFeatures()` /
+  `hasStatelessFeature()`, probed like the session features).
+- **Non-public hosts, backend path only:** the setting `AI.Browser.renderer.backendAllowedPrivateHosts`
+  (`config/app/AI/Browser/renderer.php`, default `[]`; exact host names or IP literals, a wildcard or a port is left
+  out; `BrowserRendererService::getBackendAllowedPrivateHosts()`, `isBackendAllowedPrivateHost()`). Only
+  `renderOwnPage()` honours it: it signs an own-page token (`JWTPayload` purpose
+  `BrowserRendererContract::OWN_PAGE_TOKEN_PURPOSE`, claim `url`, `BrowserRendererContract::OWN_PAGE_TOKEN_SECONDS`;
+  the protected `createOwnPageToken()`) and sends it as `ownPageToken`. Sessions, the page tools, downloads and every
+  URL of a conversation, a tool argument or a model keep refusing the host (`isPublicHttpUrl()` is unchanged). Never
+  pass such a URL to `renderOwnPage()`.
+- **The renderer side** (renderer/README.md › "Screenshot" › Own pages): the deployment lists the same hosts in
+  `RENDER_OWN_PAGE_HOSTS` and holds the purpose's derived key in `RENDER_OWN_PAGE_TOKEN_KEY_FILE` (64 hex characters:
+  HMAC-SHA256 of `ddd-jwt-purpose:agentbrowser.own-page` keyed with the backend's `APP_SECURITY_JWT_SIGNING_KEY`; it
+  verifies this purpose only and cannot sign anything else of the backend). The renderer pins the host's addresses at
+  the start of the render, refuses loopback and link-local ones, keeps the main document on the host and checks every
+  connection's address.
+- **Network rule:** the stateless renderer pods must reach the host's address and port (a NetworkPolicy egress rule to
+  that address, e.g. the preview service's ClusterIP or pod range and port; the default policy lets out only public
+  ranges on 80 / 443). With the egress proxy the renderer reaches this host directly, not through the proxy.
+- Members: `BrowserPageScreenshot::$windowValueJson`, `BrowserPageScreenshot::$windowValueReason`,
+  `BrowserPageScreenshot::$viewportInnerWidth`, `BrowserPageScreenshot::$devicePixelRatio`,
+  `BrowserPageScreenshot::getWindowValue()`; the call's optional fields `ArgusBrowserPageScreenshot::$maxPageHeight`,
+  `ArgusBrowserPageScreenshot::$readWindowValue`, `ArgusBrowserPageScreenshot::$readWindowValueTimeoutMilliseconds`,
+  `ArgusBrowserPageScreenshot::$readWindowValueMaxBytes`, the token through `ArgusBrowserPageScreenshot::setOwnPageToken()`
+  / `ArgusBrowserPageScreenshot::hasOwnPageToken()` (set only by `renderOwnPage()`); contract
+  `BrowserRendererContract::FEATURE_WINDOW_VALUE`, `BrowserRendererContract::FEATURE_OWN_PAGE_HOSTS`,
+  `BrowserRendererContract::WINDOW_VALUE_NAME_PATTERN`, `BrowserRendererContract::WINDOW_VALUE_NAME_MAX_LENGTH`,
+  `BrowserRendererContract::RESERVED_WINDOW_VALUE_NAMES`, `BrowserRendererContract::REASON_WINDOW_VALUE_NOT_SET`,
+  `BrowserRendererContract::REASON_WINDOW_VALUE_TOO_LARGE`, `BrowserRendererContract::REASON_WINDOW_VALUE_NOT_SERIALIZABLE`,
+  `BrowserRendererContract::REASON_WINDOW_VALUE_TIMEOUT`, `BrowserRendererContract::REASON_OWN_PAGE_REFUSED`; service
+  `BrowserRendererService::hasStatelessFeature()`, `BrowserRendererService::isBackendAllowedPrivateHost()`, the settings'
+  names `BrowserRendererService::SETTING_BACKEND_ALLOWED_PRIVATE_HOSTS`, `BrowserRendererService::SETTING_OWN_PAGE_TIMEOUT_SECONDS`
+  and `BrowserRendererService::DEFAULT_OWN_PAGE_TIMEOUT_SECONDS`.
+- `AI.Browser.renderer.ownPageTimeoutSeconds` (90): how long PHP waits for one render. A page up to
+  `maxPageHeight` (null = 20,000 px; a 10,000 px page is one capture at 1x) is captured whole.
 
 Contract version = the package version; `BrowserRendererContract::CONTRACT_VERSION` (PHP) and
 `renderer/package.json` "version" (the release workflow writes the tag's version into it before the image build). The

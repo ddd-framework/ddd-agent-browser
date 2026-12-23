@@ -7,6 +7,8 @@ namespace DDD\Domain\AI\Services\Browser;
 use DDD\Domain\AI\Entities\Browser\Files\BrowserFetchedFile;
 use DDD\Domain\AI\Entities\Browser\Files\BrowserFetchFailureCause;
 use DDD\Domain\AI\Entities\Browser\Files\BrowserFetchStreamWriter;
+use DDD\Domain\AI\Entities\Browser\Pages\BrowserOwnPageRenderRequest;
+use DDD\Domain\AI\Entities\Browser\Pages\BrowserPageScreenshot;
 use DDD\Domain\AI\Entities\Browser\Renderer\BrowserRendererContract;
 use DDD\Domain\AI\Entities\Browser\Renderer\BrowserRendererDeploymentCheck;
 use DDD\Domain\AI\Entities\Browser\Renderer\BrowserRendererDeploymentChecks;
@@ -16,9 +18,13 @@ use DDD\Domain\AI\Entities\Browser\Sessions\BrowserSessionRequest;
 use DDD\Domain\AI\Repo\Argus\Browser\Pages\ArgusBrowserPageScreenshot;
 use DDD\Domain\AI\Repo\Argus\Browser\Renderer\ArgusBrowserRendererHealth;
 use DDD\Domain\AI\Repo\Argus\Browser\Sessions\ArgusBrowserSessionAnswer;
+use DDD\Domain\Base\Repo\Argus\Utils\ArgusCache;
 use DDD\Infrastructure\Http\PublicUrlGuard;
 use DDD\Infrastructure\Cache\Cache;
+use DDD\Infrastructure\Exceptions\InternalErrorException;
 use DDD\Infrastructure\Libs\Config;
+use DDD\Infrastructure\Libs\JWTPayload;
+use DDD\Infrastructure\Untrusted\RasterImageDecoder;
 use DDD\Infrastructure\Services\Service;
 use Throwable;
 
@@ -316,27 +322,52 @@ class BrowserRendererService extends Service
     public function getSessionFeatures(): array
     {
         $sessionBaseUrl = $this->getSessionBaseUrl();
-        if ($sessionBaseUrl === null) {
-            return [];
-        }
-        if (array_key_exists($sessionBaseUrl, $this->featuresByBaseUrl)) {
-            return $this->featuresByBaseUrl[$sessionBaseUrl];
+        return $sessionBaseUrl === null ? [] : $this->findFeaturesOfDeployment($sessionBaseUrl, true);
+    }
+
+    /**
+     * The features the stateless deployment names in `/healthz` (`windowValue`, `ownPageHosts`), probed once per process
+     * and shared for ten minutes like {@see getSessionFeatures()}; empty when none is configured or it does not answer.
+     * @return string[]
+     */
+    public function getStatelessFeatures(): array
+    {
+        $baseUrl = $this->getBaseUrl();
+        return $baseUrl === null ? [] : $this->findFeaturesOfDeployment($baseUrl, false);
+    }
+
+    public function hasStatelessFeature(string $feature): bool
+    {
+        return in_array($feature, $this->getStatelessFeatures(), true);
+    }
+
+    /**
+     * The `/healthz` features of one deployment: per process, then APCu for ten minutes, then a probe. With
+     * `$rememberSessionLimits` the limits the answer names are kept for the session calls.
+     * @param string $baseUrl
+     * @param bool $rememberSessionLimits
+     * @return string[]
+     */
+    protected function findFeaturesOfDeployment(string $baseUrl, bool $rememberSessionLimits): array
+    {
+        if (array_key_exists($baseUrl, $this->featuresByBaseUrl)) {
+            return $this->featuresByBaseUrl[$baseUrl];
         }
         // shared for ten minutes (APCu): offering a tool must not cost a renderer call per request
         $cache = Cache::instance(Cache::CACHE_GROUP_APC);
-        $cacheKey = 'browser.renderer.features.' . hash('sha256', $sessionBaseUrl);
+        $cacheKey = 'browser.renderer.features.' . hash('sha256', $baseUrl);
         $cachedFeatures = $cache->get($cacheKey);
         if (is_array($cachedFeatures)) {
-            $this->featuresByBaseUrl[$sessionBaseUrl] = $cachedFeatures;
+            $this->featuresByBaseUrl[$baseUrl] = $cachedFeatures;
             return $cachedFeatures;
         }
-        $browserRendererHealth = $this->probeHealth($sessionBaseUrl);
+        $browserRendererHealth = $this->probeHealth($baseUrl);
         if ($browserRendererHealth->httpStatusCode === null) {
             return [];
         }
-        $this->featuresByBaseUrl[$sessionBaseUrl] = $browserRendererHealth->features;
+        $this->featuresByBaseUrl[$baseUrl] = $browserRendererHealth->features;
         $cache->set($cacheKey, $browserRendererHealth->features, Cache::CACHE_TTL_TEN_MINUTES);
-        if ($browserRendererHealth->limits !== null) {
+        if ($rememberSessionLimits && $browserRendererHealth->limits !== null) {
             $browserSessionAnswer = new BrowserSessionAnswer();
             $browserSessionAnswer->sessionLimits = $browserRendererHealth->limits;
             $this->rememberSessionLimits($browserSessionAnswer);
@@ -625,6 +656,163 @@ class BrowserRendererService extends Service
             $browserRendererHealth = $this->probeHealth($baseUrl);
         }
         return $browserRendererHealth;
+    }
+
+    /** @var string The setting of the backend's own non-public hosts (exact host names or IP literals, no wildcards) */
+    public const string SETTING_BACKEND_ALLOWED_PRIVATE_HOSTS = 'AI.Browser.renderer.backendAllowedPrivateHosts';
+
+    /** @var string The setting of how long PHP waits for one own-page render */
+    public const string SETTING_OWN_PAGE_TIMEOUT_SECONDS = 'AI.Browser.renderer.ownPageTimeoutSeconds';
+
+    /** @var int Default of `AI.Browser.renderer.ownPageTimeoutSeconds`: page load, the value's wait and a tall capture */
+    public const int DEFAULT_OWN_PAGE_TIMEOUT_SECONDS = 90;
+
+    /**
+     * The non-public hosts the backend may render its OWN pages on (`AI.Browser.renderer.backendAllowedPrivateHosts`):
+     * exact host names or IP literals, lower case; an entry with a wildcard, a port, a scheme or a path is left out.
+     * Honoured only by {@see renderOwnPage()}; every other path (sessions, page tools, downloads) keeps refusing them.
+     * @return string[]
+     */
+    public function getBackendAllowedPrivateHosts(): array
+    {
+        $configuredHosts = Config::getSetting(static::SETTING_BACKEND_ALLOWED_PRIVATE_HOSTS);
+        $allowedHosts = [];
+        foreach (is_array($configuredHosts) ? $configuredHosts : [] as $configuredHost) {
+            if (!is_string($configuredHost)) {
+                continue;
+            }
+            $host = static::normaliseHost($configuredHost);
+            $isHostName = preg_match('/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/', $host) === 1;
+            if ($host !== '' && ($isHostName || filter_var($host, FILTER_VALIDATE_IP) !== false)) {
+                $allowedHosts[] = $host;
+            }
+        }
+        return array_values(array_unique($allowedHosts));
+    }
+
+    /**
+     * Whether `$url` is http(s) on one of {@see getBackendAllowedPrivateHosts()} (exact host, any case).
+     * @param string $url
+     * @return bool
+     */
+    public function isBackendAllowedPrivateHost(string $url): bool
+    {
+        $scheme = strtolower((string)parse_url($url, PHP_URL_SCHEME));
+        if (!in_array($scheme, ['http', 'https'], true)) {
+            return false;
+        }
+        $host = static::normaliseHost((string)parse_url($url, PHP_URL_HOST));
+        return $host !== '' && in_array($host, $this->getBackendAllowedPrivateHosts(), true);
+    }
+
+    /** A host lower case, without IPv6 brackets and a trailing dot */
+    protected static function normaliseHost(string $host): string
+    {
+        return rtrim(trim(strtolower(trim($host)), '[]'), '.');
+    }
+
+    /**
+     * Renders a page of the host's OWN backend (a draft preview) in ONE load: the full-page PNG and, when
+     * `readWindowValue` names a property, the value the page writes into it (feature `windowValue`), with the
+     * `window.innerWidth` of the capture. For host code only, never for a URL of a conversation, a tool argument or a
+     * model: a host of `AI.Browser.renderer.backendAllowedPrivateHosts` is reached only here, with an own-page token
+     * ({@see createOwnPageToken()}) the renderer checks against its own `RENDER_OWN_PAGE_HOSTS` (feature
+     * `ownPageHosts`); any other host must be public. Never cached (a draft changes between renders).
+     *
+     * Failure reasons: `INVALID_OPTION`, `CAPABILITY_OFF` (no renderer), `BLOCKED` (a private host not listed),
+     * {@see BrowserPageScreenshot::REASON_FEATURE_UNAVAILABLE} (the renderer lacks `windowValue` or `ownPageHosts`), the
+     * renderer's reasons (`OWN_PAGE_REFUSED`, `TIMEOUT`, …).
+     * @param BrowserOwnPageRenderRequest $browserOwnPageRenderRequest
+     * @return BrowserPageScreenshot
+     * @throws InternalErrorException The own-page token cannot be signed (APP_SECURITY_JWT_SIGNING_KEY missing or shorter than 16 characters)
+     */
+    public function renderOwnPage(BrowserOwnPageRenderRequest $browserOwnPageRenderRequest): BrowserPageScreenshot
+    {
+        $pageScreenshot = BrowserPageScreenshot::newInstance();
+        if ($browserOwnPageRenderRequest->findInvalidOptionMessage() !== null) {
+            $pageScreenshot->failureReason = BrowserRendererContract::REASON_INVALID_OPTION;
+            return $pageScreenshot;
+        }
+        $url = trim((string)$browserOwnPageRenderRequest->url);
+        $argusBrowserPageScreenshot = $this->createPageScreenshotLoader();
+        $argusBrowserPageScreenshot->prepareCall(
+            $this->getBaseUrl(),
+            $this->getCallerToken(),
+            max(10, (int)(Config::getSetting(static::SETTING_OWN_PAGE_TIMEOUT_SECONDS) ?? static::DEFAULT_OWN_PAGE_TIMEOUT_SECONDS)),
+            $this->getExtraHeaders()
+        );
+        // nothing of a draft is kept: no cache level, no cached answer
+        $argusBrowserPageScreenshot->getArgusSettings()->argusLoad->cacheLevel = ArgusCache::CACHELEVEL_NONE;
+        if (!$argusBrowserPageScreenshot->isRenderingAvailable()) {
+            $pageScreenshot->failureReason = BrowserPageScreenshot::REASON_CAPABILITY_OFF;
+            return $pageScreenshot;
+        }
+        $isOwnPrivateHost = $this->isBackendAllowedPrivateHost($url);
+        if (!$isOwnPrivateHost && !$this->isPublicHttpUrl($url)) {
+            $pageScreenshot->failureReason = BrowserRendererContract::REASON_BLOCKED;
+            return $pageScreenshot;
+        }
+        if (($isOwnPrivateHost && !$this->hasStatelessFeature(BrowserRendererContract::FEATURE_OWN_PAGE_HOSTS))
+            || ($browserOwnPageRenderRequest->readWindowValue !== null && !$this->hasStatelessFeature(BrowserRendererContract::FEATURE_WINDOW_VALUE))
+        ) {
+            $pageScreenshot->failureReason = BrowserPageScreenshot::REASON_FEATURE_UNAVAILABLE;
+            return $pageScreenshot;
+        }
+        $argusBrowserPageScreenshot->url = $url;
+        $argusBrowserPageScreenshot->viewportWidth = $browserOwnPageRenderRequest->viewportWidth;
+        $argusBrowserPageScreenshot->viewportHeight = $browserOwnPageRenderRequest->viewportHeight;
+        $argusBrowserPageScreenshot->fullPage = $browserOwnPageRenderRequest->fullPage;
+        $argusBrowserPageScreenshot->isMobile = false;
+        $argusBrowserPageScreenshot->maxPageHeight = $browserOwnPageRenderRequest->maxPageHeight;
+        $argusBrowserPageScreenshot->domTimeoutSeconds = $browserOwnPageRenderRequest->domTimeoutSeconds;
+        $argusBrowserPageScreenshot->minWaitSeconds = $browserOwnPageRenderRequest->minWaitSeconds;
+        $argusBrowserPageScreenshot->readWindowValue = $browserOwnPageRenderRequest->readWindowValue;
+        $argusBrowserPageScreenshot->readWindowValueTimeoutMilliseconds = $browserOwnPageRenderRequest->readWindowValueTimeoutMilliseconds;
+        $argusBrowserPageScreenshot->readWindowValueMaxBytes = $browserOwnPageRenderRequest->readWindowValueMaxBytes;
+        $argusBrowserPageScreenshot->setOwnPageToken($isOwnPrivateHost ? $this->createOwnPageToken($url) : null);
+        try {
+            $this->loadOwnPageScreenshotCall($argusBrowserPageScreenshot);
+        } catch (Throwable $throwable) {
+            $pageScreenshot->failureReason = $argusBrowserPageScreenshot::findFailureReasonOfTransportError($throwable);
+            return $pageScreenshot;
+        }
+        $pageScreenshot->content = ($argusBrowserPageScreenshot->content ?? '') !== '' ? $argusBrowserPageScreenshot->content : null;
+        $pageScreenshot->failureReason = $pageScreenshot->content === null
+            ? ($argusBrowserPageScreenshot->failureReason ?? BrowserRendererContract::REASON_FETCH_FAILED)
+            : null;
+        $pageScreenshot->finalUrl = $argusBrowserPageScreenshot->finalUrl;
+        $pageScreenshot->title = $argusBrowserPageScreenshot->title;
+        $pageScreenshot->pageHttpStatusCode = $argusBrowserPageScreenshot->pageHttpStatusCode;
+        $pageScreenshot->windowValueJson = $argusBrowserPageScreenshot->windowValueJson;
+        $pageScreenshot->windowValueReason = $argusBrowserPageScreenshot->windowValueReason;
+        $pageScreenshot->viewportInnerWidth = $argusBrowserPageScreenshot->viewportInnerWidth;
+        $pageScreenshot->devicePixelRatio = $argusBrowserPageScreenshot->devicePixelRatio;
+        // the image is what the renderer sends: a PNG by its magic bytes, else nothing
+        $imageBlob = $pageScreenshot->getImageBlob();
+        if ($pageScreenshot->content !== null && ($imageBlob === null || RasterImageDecoder::detectFormat($imageBlob) !== RasterImageDecoder::FORMAT_PNG)) {
+            $pageScreenshot->content = null;
+            $pageScreenshot->failureReason = BrowserPageScreenshot::REASON_UNSUPPORTED_TYPE;
+        }
+        return $pageScreenshot;
+    }
+
+    /**
+     * The own-page token of one URL: a `JWTPayload` purpose token ({@see BrowserRendererContract::OWN_PAGE_TOKEN_PURPOSE},
+     * claim `url`, {@see BrowserRendererContract::OWN_PAGE_TOKEN_SECONDS} seconds). The renderer verifies it with the
+     * purpose's derived key (`RENDER_OWN_PAGE_TOKEN_KEY`) and opens the URL's host only when its own list names it.
+     * @param string $url
+     * @return string
+     * @throws InternalErrorException APP_SECURITY_JWT_SIGNING_KEY missing or shorter than 16 characters
+     */
+    protected function createOwnPageToken(string $url): string
+    {
+        return JWTPayload::createJWTFromParameters(['url' => $url], BrowserRendererContract::OWN_PAGE_TOKEN_SECONDS, purpose: BrowserRendererContract::OWN_PAGE_TOKEN_PURPOSE);
+    }
+
+    /** The call of an own-page render: never cached (a draft changes between renders) */
+    protected function loadOwnPageScreenshotCall(ArgusBrowserPageScreenshot $argusBrowserPageScreenshot): void
+    {
+        $argusBrowserPageScreenshot->argusLoad(useArgusEntityCache: false, useApiACallCache: false);
     }
 
     /**

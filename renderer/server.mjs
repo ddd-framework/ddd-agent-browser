@@ -52,6 +52,7 @@ import { createMetrics, METRICS_CONTENT_TYPE } from './lib/metrics.mjs';
 import { SETTINGS, settingsView } from './lib/settings.mjs';
 import { CAPTURE_STORE_BYTES } from './lib/session/capture-store.mjs';
 import { DOWNLOAD_REFUSAL_MESSAGES, DOWNLOADS } from './lib/session/downloads.mjs';
+import { ownPageSettingsFromEnv, statelessRouteFeatures } from './lib/own-page.mjs';
 
 /**
  * The session features /healthz names (a caller offers a tool only for a named feature): pageCapture (the capture
@@ -63,6 +64,7 @@ import { DOWNLOAD_REFUSAL_MESSAGES, DOWNLOADS } from './lib/session/downloads.mj
  */
 const SESSION_FEATURES = ['pageCapture', 'pageSnapshot', 'assetList', 'clickDownloads', 'logoCandidates', 'requestCaps', 'fileUploads', 'configurableLimits', 'pictureContext'];
 const UNAVAILABLE_SESSION_FEATURES = DOWNLOADS.directory ? {} : { clickDownloads: DOWNLOADS.reason };
+
 
 const log = (level, message, fields = {}) =>
   process.stdout.write(JSON.stringify({ time: new Date().toISOString(), level, message, ...fields }) + '\n');
@@ -120,6 +122,8 @@ const isChromeSandboxOn = () => chromeSandboxState() === 'on';
  * its redirect hops are judged only after they were sent; the Chrome path checks every hop before.
  */
 const CAMOUFOX_ENABLED = SERVES_SCREENSHOTS && configured(() => camoufoxEnabledFromEnv(process.env));
+/** Own pages of the host on non-public hosts (lib/own-page.mjs), stateless role only: null without RENDER_OWN_PAGE_HOSTS */
+const OWN_PAGE = SERVES_SCREENSHOTS ? configured(() => ownPageSettingsFromEnv(process.env)) : null;
 const METRICS_TOKEN = configured(() => secretFromEnvOrFile(process.env, 'RENDER_METRICS_TOKEN'));
 const metricsAccessAllowed = createMetricsAccess({ token: METRICS_TOKEN });
 /** The pod-wide caps of every renderer (V8 heap and Wasm memory of one isolate; lib/chrome-arguments.mjs) */
@@ -211,6 +215,7 @@ const renderer = new PageRenderer({
   log,
   sandbox: CHROME_SANDBOX,
   camoufoxEnabled: CAMOUFOX_ENABLED,
+  ownPage: OWN_PAGE,
 });
 /** The stand-in "Chrome" of the tests is ready once its start ended (test/fixtures/fake-sessions.mjs). */
 let fakeChromeReady = false;
@@ -336,7 +341,9 @@ const handleScreenshot = async (request, response) => {
     const data = await renderer.render({ ...job, callerClass }, abortController.signal);
     const { content, ...logged } = data;
     sendJson(response, 200, { status: 200, data });
-    log('info', 'rendered', { callerClass, queuedMs, totalMs: Date.now() - startedAt, host: new URL(job.url).hostname, bytes: content ? Math.round(content.length * 0.75) : 0, ...logged, title: undefined });
+    // the value is the page's data: logged by its reason and size only
+    const windowValueLog = logged.windowValue ? { windowValue: { reason: logged.windowValue.reason, bytes: logged.windowValue.bytes ?? null } } : {};
+    log('info', 'rendered', { callerClass, queuedMs, totalMs: Date.now() - startedAt, host: new URL(job.url).hostname, bytes: content ? Math.round(content.length * 0.75) : 0, ...logged, ...windowValueLog, ownPage: job.ownPageToken ? true : undefined, title: undefined });
   } catch (error) {
     const statusCode = abortController.signal.aborted ? 504 : (error.statusCode ?? 500);
     log(statusCode >= 500 ? 'error' : 'warn', 'render failed', { callerClass, statusCode, host: job ? new URL(job.url).hostname : null, error: String(error.message ?? error) });
@@ -731,7 +738,7 @@ const health = () => ({
   contractVersion: CONTRACT_VERSION,
   chromeVersion: FAKE_SESSIONS ? null : (renderer.isReady() ? renderer.chrome.version() : null),
   role: ROLE,
-  features: [...(SERVES_SESSIONS ? SESSION_FEATURES.filter(feature => !(feature in UNAVAILABLE_SESSION_FEATURES)) : []), 'fileFetch'],
+  features: [...(SERVES_SESSIONS ? SESSION_FEATURES.filter(feature => !(feature in UNAVAILABLE_SESSION_FEATURES)) : []), 'fileFetch', ...(SERVES_SCREENSHOTS ? statelessRouteFeatures(OWN_PAGE) : [])],
   ...(SERVES_SESSIONS && Object.keys(UNAVAILABLE_SESSION_FEATURES).length ? { unavailableFeatures: UNAVAILABLE_SESSION_FEATURES } : {}),
   limits: { ...settingsView(), captureStoreBytes: CAPTURE_STORE_BYTES },
   chromeSandbox: isChromeSandboxOn(),
@@ -849,6 +856,7 @@ const listen = (target, port) => new Promise((resolve, reject) => {
     queueMax: QUEUE_MAX,
     chromeSandboxRequired: CHROME_SANDBOX,
     camoufox: SERVES_SCREENSHOTS ? CAMOUFOX_ENABLED : undefined,
+    ownPageHosts: SERVES_SCREENSHOTS ? (OWN_PAGE ? OWN_PAGE.hosts.size : 0) : undefined,
     metricsToken: SERVES_SESSIONS ? (METRICS_TOKEN ? 'on' : 'off (loopback only)') : undefined,
     egressProxy: EGRESS_PROXY ? EGRESS_PROXY.server : 'off',
     rendererHeapBytes: RENDERER_CAPS.heapBytes,

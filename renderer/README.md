@@ -32,6 +32,10 @@ sessions or the pod.
   is refused before any lookup. A cluster whose pod or service range lies outside RFC 1918 (some managed clusters use public-looking
   ranges for services) names it in `RENDER_BLOCKED_ADDRESSES` and in the NetworkPolicy's `except` list: the guard and
   the policy only know the private ranges.
+- **Own pages (the one exception).** A stateless render with a valid `ownPageToken` for a host of
+  `RENDER_OWN_PAGE_HOSTS` opens that host alone, at the addresses pinned at the start of the render and on its own port
+  (Screenshot › Own pages). Loopback, link-local and metadata addresses stay refused for it too; every session, every
+  other host, every render without the token keeps the rules above.
 - **DNS rebinding.** Chrome resolves a host again after the guard did. The verdict on a host holds 30 s
   (`VERDICT_TTL_MS`), then the host is resolved again; and the address each answer came from (`remoteIPAddress`,
   `remotePort` of the response) is checked again (`AddressGuard#checkConnectedEndpoint()`): a non-public one blocks the
@@ -212,8 +216,8 @@ A route of the other role answers `404`. The roles `session` and `all` also open
 | Port | `PORT` (8080) |
 | `GET /healthz` | `200 {"status":"ok","contractVersion":"0.1.0","chromeVersion":"…","role":"session","features":["pageCapture","pageSnapshot","assetList","clickDownloads","logoCandidates","requestCaps","fileFetch"],"limits":{"assetMaxFileBytes":25000000,"captureStoreBytes":96000000,"maxTypedChars":200,"downloadMaxBytes":52428800,"downloadSessionBytes":150000000,"fetchMaxBytes":52428800},"chromeSandbox":false,"chromeSandboxState":"off","chromeSandboxRequired":false,"sessions":{"prod":1},"pod":{"incarnation":"0f1e2d3c4b5a6978"},"caps":{"prod":4},"draining":false,"peerService":null}` once Chrome runs, `503 {"status":"starting",…}` before; no auth. `sessions`, `caps` (they name caller classes), `chromeSandbox`, `chromeSandboxState` (`on` / `off` / `mismatch` / `unknown` as read from Chrome's processes, `null` before Chrome runs: "Security fences") and `chromeSandboxRequired` (the setting) only for a caller with a valid `X-Render-Token`; without one they are left out (with no `RENDER_TOKENS_*` at all every caller counts as `dev` and sees them). `pod`, `caps`, `draining`, `peerService` only in the session roles; with peers also `"peers":{"seen":2,"reachable":2,"checkedAt":"…","drainingPeers":[],"unreachablePeers":[]}` ("Several session pods" › Peer table) and 200 only once the first peer round has ended (whatever it found). It never asks DNS or a peer itself, a lost peer never changes it, and it stays 200 while draining |
 | Contract version | the `version` of `package.json`, which the release workflow sets to the release tag. Within one major the contract only grows |
-| Features | `features` in `/healthz`: `pageCapture` (the `capture` analysis and the `files` action, role `session` or `all`), `pageSnapshot` (the `pageSnapshot` action), `assetList` (`assets`, `saveAssets`, asset ids in text snapshots), `clickDownloads` (`acceptClickDownloads` of `open`, `downloads[]` of `act` and `navigate`), `logoCandidates` (the `logo` action and the rebuilt logo ranking), `requestCaps` (the per-request caps `maxFileBytes`, `maxBytes`, `maxDownloadBytes` and the session's `limits`), `fileFetch` (`POST /browser/fetch`, every role). A caller offers a tool only when the renderer names its feature. A session feature this pod cannot serve is left out and named with its reason in `unavailableFeatures` (`{"clickDownloads": "no downloads directory: …"}`) |
-| Limits | `limits` in `/healthz` (session roles too): the caps of the deployment (`assetMaxFileBytes`, `captureStoreBytes`, `maxTypedChars`, `downloadMaxBytes`, `downloadSessionBytes`, `uploadMaxBytes`, `uploadSessionBytes`, `uploadMaxFilesPerClick`, `maxTabs`, `maxNavigations`, `maxTransferBytes`, `snapshotMaxChars`, `screenshotMaxBytes`, `screenshotFormats`, `filesPacketBytes`; "Environment"). A request may ask for less (never more). Features `fileUploads` and `configurableLimits` name this release |
+| Features | `features` in `/healthz`: `pageCapture` (the `capture` analysis and the `files` action, role `session` or `all`), `pageSnapshot` (the `pageSnapshot` action), `assetList` (`assets`, `saveAssets`, asset ids in text snapshots), `clickDownloads` (`acceptClickDownloads` of `open`, `downloads[]` of `act` and `navigate`), `logoCandidates` (the `logo` action and the rebuilt logo ranking), `requestCaps` (the per-request caps `maxFileBytes`, `maxBytes`, `maxDownloadBytes` and the session's `limits`), `fileFetch` (`POST /browser/fetch`, every role), `windowValue` (`readWindowValue` and `viewport` of the screenshot route, roles `stateless` and `all`), `ownPageHosts` (`ownPageToken` of the screenshot route; only while `RENDER_OWN_PAGE_HOSTS` and `RENDER_OWN_PAGE_TOKEN_KEY` are set; the hosts are never named). A caller offers a tool only when the renderer names its feature. A session feature this pod cannot serve is left out and named with its reason in `unavailableFeatures` (`{"clickDownloads": "no downloads directory: …"}`) |
+| Limits | `limits` in `/healthz` (session roles too): the caps of the deployment (`assetMaxFileBytes`, `captureStoreBytes`, `maxTypedChars`, `downloadMaxBytes`, `downloadSessionBytes`, `uploadMaxBytes`, `uploadSessionBytes`, `uploadMaxFilesPerClick`, `maxTabs`, `maxNavigations`, `maxTransferBytes`, `snapshotMaxChars`, `screenshotMaxBytes`, `screenshotFormats`, `filesPacketBytes`, `screenshotMaxHeight`, `windowValueTimeoutMs`, `windowValueMaxBytes`; "Environment"). A request may ask for less (never more). Features `fileUploads` and `configurableLimits` name this release |
 | Auth | header `X-Render-Token`. Every `RENDER_TOKENS_<CLASS>` variable defines a caller class (comma-separated tokens): `RENDER_TOKENS_PROD`, `RENDER_TOKENS_DEV`, or named callers such as `RENDER_TOKENS_ACME_PROD` (class `acme-prod`). Unknown or missing token: `401`. Without any token variable auth is off and every caller is `dev` (local runs only) |
 | Limits per class | `RENDER_MAX_PAGES_<CLASS>` parallel screenshots, `RENDER_MAX_SESSIONS_<CLASS>` open sessions, `RENDER_MAX_FETCHES_<CLASS>` parallel transfers of `/browser/fetch`. Defaults 2 / 3 / 4 for a class whose name ends in `prod`, 1 / 1 / 2 otherwise. Full: `429` with `Retry-After` |
 | Page outcomes | HTTP 200 `{"status":200,"data":{"reason":"OK"|…}}` |
@@ -229,14 +233,70 @@ A route of the other role answers `404`. The roles `session` and `all` also open
   "fullPage": true, "maxPageHeight": 20000, "format": "png", "quality": 80, "density": 1,
   "waitUntil": "networkidle0", "minWaitSeconds": 2, "domTimeoutSeconds": 30, "javascriptEnabled": true,
   "redirectEnabled": true, "maxRedirectHops": 5, "omitBackground": false, "cookieBanners": "reject",
-  "waitForSelector": null }
+  "waitForSelector": null, "readWindowValue": "pageMetrics", "readWindowValueTimeoutMs": 10000,
+  "readWindowValueMaxBytes": 262144, "ownPageToken": null }
 ```
 
 ```json
 { "status": 200, "data": { "reason": "OK", "content": "<base64>", "format": "png", "finalUrl": "…", "title": "…",
   "statusCode": 200, "width": 1024, "height": 5320, "truncated": false, "engine": "chrome",
-  "consent": { "cmp": "usercentrics-api", "action": "REJECTED" } } }
+  "consent": { "cmp": "usercentrics-api", "action": "REJECTED" },
+  "viewport": { "innerWidth": 1024, "innerHeight": 1400, "clientWidth": 1009, "devicePixelRatio": 1 },
+  "windowValue": { "name": "pageMetrics", "reason": "OK", "json": "{\"heights\":[1200,3400]}", "bytes": 23, "waitedMs": 310 } } }
 ```
+
+`maxPageHeight` (1000 to `RENDER_SCREENSHOT_MAX_HEIGHT`, 20,000 by default, a deployment at most 30,000) caps a full
+page; a 10,000 px page at density 1 is one capture. `viewport` (feature `windowValue`) is the viewport as the page saw it
+at the capture, read in an isolated world the page cannot change: on the `desktop` device `innerWidth` is exactly
+`viewportWidth` (scrollbars included, as media queries count it; `clientWidth` without them), `devicePixelRatio` the
+`density`. On `mobile` the page's viewport meta decides its layout width.
+
+**Window value (`readWindowValue`, feature `windowValue`).** The name of ONE window property (an identifier: letters,
+digits, `_` and `$`, not starting with a digit, at most 64 characters; no dots, brackets or code; `__proto__`,
+`constructor`, `window`, `document` and the other window objects refused: 400). After the page settled (wait condition,
+consent, `minWaitSeconds`, lazy scrolling) the renderer waits until `window[<name>]` is defined — at most
+`readWindowValueTimeoutMs` (default and ceiling `RENDER_WINDOW_VALUE_TIMEOUT_MS`, 10 s) —, reads it as JSON in the page's
+main world and captures the image right after it: value and image are the same load. The page's text is parsed and
+written again by the renderer (a page may replace `JSON.stringify`), its size checked in the page and again here
+(`readWindowValueMaxBytes`, default and ceiling `RENDER_WINDOW_VALUE_MAX_BYTES`, 256 KiB). The value is the page's data:
+logged only by reason and size. `windowValue.reason` (the page `reason` stays `OK` with the image):
+
+| `windowValue.reason` | Meaning |
+|---|---|
+| `OK` | `json` holds the value (`null` included), `bytes` its UTF-8 size |
+| `WINDOW_VALUE_NOT_SET` | still `undefined` when the wait ended (`waitedMs`) |
+| `WINDOW_VALUE_TOO_LARGE` | its JSON text is over the cap (`maxBytes`) |
+| `WINDOW_VALUE_NOT_SERIALIZABLE` | no JSON: a function, a symbol, a cycle, a BigInt, or a page whose JSON text does not parse |
+| `WINDOW_VALUE_TIMEOUT` | the page did not answer an evaluation within 5 s (a blocked main thread) |
+
+**Own pages on non-public hosts (`ownPageToken`, feature `ownPageHosts`).** A host's backend may render its OWN page on
+an internal name (a draft preview) that the address guard would refuse. Both sides must agree:
+
+1. the deployment: `RENDER_OWN_PAGE_HOSTS` names the host (exact host names or IP literals, comma-separated; a wildcard,
+   a port, `localhost` or a loopback / link-local literal stops the start). A caller never sends a list;
+2. the backend: `ownPageToken` is a purpose JWT of mgamadeus/ddd (`JWTPayload`, purpose `agentbrowser.own-page`, HS256,
+   claims `url`, `expiresAt`, `jwtPurpose`) whose `url` is exactly the request's `url` (both normalised as a URL), valid
+   at most 900 s ahead. The renderer verifies it with `RENDER_OWN_PAGE_TOKEN_KEY` — the purpose's derived key, never
+   the backend's signing key — so it can check tokens of this purpose and nothing else. PHP mints one only in
+   `BrowserRendererService::renderOwnPage()`, never for a URL of a conversation, a tool argument or a model.
+
+The grant opens that one host: on the token URL's port (or 80 / 443), at the addresses it resolved to when the render
+started (pinned; an address Chrome connected to that is not among them, or a later answer naming another, is
+`BLOCKED`). Loopback, link-local, unspecified and multicast addresses are never opened (the pod, cloud metadata); every
+other name at the same private address stays refused. The main document never leaves the host (`REDIRECT_BLOCKED`);
+other hosts of the page's resources keep the public rule. Chrome only, never Camoufox. With the egress proxy the
+context reaches the host directly (a proxy bypass for this host only): the pod's **NetworkPolicy must allow egress to
+the host's address and port**, and the proxy is not in that path. Refusals: `OWN_PAGE_REFUSED` with `refusal` (renderer
+not configured, token invalid, expired or of another purpose, another URL, a host not listed, a host resolving to a
+loopback address), `UNRESOLVABLE` (the host does not resolve).
+
+The derived key, from the backend's `APP_SECURITY_JWT_SIGNING_KEY` (mount it as `RENDER_OWN_PAGE_TOKEN_KEY_FILE`):
+
+```bash
+printf 'ddd-jwt-purpose:agentbrowser.own-page' | openssl dgst -sha256 -hmac "$APP_SECURITY_JWT_SIGNING_KEY" -hex | sed 's/^.* //'
+```
+
+Rotating the backend's signing key changes the derived key: update the Secret with it.
 
 | `reason` | Meaning |
 |---|---|
@@ -246,6 +306,7 @@ A route of the other role answers `404`. The roles `session` and `all` also open
 | `UNSUPPORTED_TYPE` | not HTML, or a download |
 | `TOO_LARGE` | image over 15 MB or over 20 MB of transfer |
 | `BOT_CHALLENGE` | `challengeVendor`: cloudflare, datadome, akamai, perimeterx, imperva, kasada or site |
+| `OWN_PAGE_REFUSED` | an `ownPageToken` request the renderer does not open (`refusal` says why) |
 
 Pace: one render per host at a time, at least `RENDER_HOST_GAP_MS` (5000) between two renders of a host; 60 s per
 request (90 s with the Camoufox fallback, `RENDER_CAMOUFOX=1`); `RENDER_QUEUE_MAX` (10) waiting per class. `url` must be
@@ -783,6 +844,10 @@ text of the site.
 | `RENDER_CAMOUFOX` | `0` | `1` switches the Camoufox fallback after a bot challenge on (stateless role; its redirect hops are judged only after they were sent, "Security fences"). Any other value stops the start |
 | `RENDER_METRICS_TOKEN` | — | the token `GET /metrics` needs as `Authorization: Bearer …`; unset: only a request from inside the pod (loopback) |
 | `RENDER_BLOCKED_ADDRESSES` | — | further IPs/CIDRs the guard refuses (the cluster's own public addresses) |
+| `RENDER_OWN_PAGE_HOSTS` | — | the non-public hosts of the backend's own pages (exact names or IP literals, comma-separated, no wildcards; Screenshot › Own pages). Needs `RENDER_OWN_PAGE_TOKEN_KEY`; one without the other stops the start |
+| `RENDER_OWN_PAGE_TOKEN_KEY_FILE` | — | the file of the own-page token's derived key (64 hex characters; Screenshot › Own pages); the variable `RENDER_OWN_PAGE_TOKEN_KEY` works too (warned; refused with the egress proxy, like every secret) |
+| `RENDER_WINDOW_VALUE_TIMEOUT_MS` | 10,000 | the longest wait for a `readWindowValue` (at most 30,000); a request may ask for less |
+| `RENDER_WINDOW_VALUE_MAX_BYTES` | 262,144 | the largest JSON text of a `readWindowValue` (at most 1 MiB); a request may ask for less |
 | `RENDER_MAX_FETCHES_<CLASS>` | 4 (`…prod`), 2 | parallel transfers of `/browser/fetch` per class |
 | `RENDER_CAPTURE_STORE_BYTES` | 96,000,000 | bytes a session's captures hold together for `files` (page capture, snapshot, saves, downloads); `pageSnapshot` `maxBytes` may ask for less |
 | `RENDER_ASSET_MAX_FILE_BYTES` | 25,000,000 | one file of the `assets` export, the logo, a saved asset and the guarded plain fetch; `maxFileBytes` of a request may ask for less |
@@ -820,7 +885,7 @@ transfer 500 MB (was 200 MB), snapshot 60,000 characters (was 20,000).
 | `RENDER_SNAPSHOT_MAX_CHARS` | 60,000 | the longest snapshot page a caller may ask for (`maxChars`) |
 | `RENDER_SNAPSHOT_DEFAULT_CHARS` | 6000 | a snapshot page without `maxChars` |
 | `RENDER_SCREENSHOT_MAX_BYTES` | 15,000,000 | one screenshot (session and stateless; `TOO_LARGE`) |
-| `RENDER_SCREENSHOT_MAX_HEIGHT` | 20,000 | one session screenshot's height and a stateless page's `maxPageHeight` |
+| `RENDER_SCREENSHOT_MAX_HEIGHT` | 20,000 | one session screenshot's height and a stateless page's `maxPageHeight`; a larger value is cut to 30,000 (memory: a 1920 px page that tall is ~230 MB of pixels) |
 | `RENDER_SCREENSHOT_FORMATS` | `png,jpeg` | the formats a screenshot may have (the first is the default) |
 | `RENDER_PAGE_MAX_TRANSFER_BYTES` | 20,000,000 | what one stateless page may load |
 | `RENDER_PAGE_VIEWPORT_MAX_WIDTH` / `_HEIGHT` | 1920 / 8000 | the stateless viewport a caller may ask for |
@@ -994,7 +1059,7 @@ curl -s localhost:18080/healthz
 curl -s localhost:18080/browser/session/navigate -d '{"url":"https://example.com/"}' | jq '.data | {reason, sessionKey, snapshot}'
 
 cd renderer && npm ci && npm test            # unit tests (no browser)
-npm run test:local                            # the picture reader in a local Chrome against the fixture pages (no image)
+npm run test:local                            # the picture reader, window values, innerWidth, a 10,000 px page and own pages in a local Chrome (no image; own pages need a LAN address)
 npm run test:integration                      # the image against fixture pages (Docker)
 RENDER_IMAGE=ddd-browser-renderer:test node --test --test-concurrency=1 test/integration/peers.test.mjs   # three pods in one Docker network
 docker build -t ddd-browser-hardening-proxy:local ../egress-proxy

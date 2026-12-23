@@ -17,11 +17,23 @@ import { detectBotChallenge } from './challenge.mjs';
 import { ConsentHandler } from './consent.mjs';
 import { SETTINGS } from './settings.mjs';
 import { createContextEgress, RENDER_CONTEXT_CREDENTIAL_SECONDS, revokeContextEgress } from './egress-proxy.mjs';
+import { readWindowValue } from './window-value.mjs';
+import { checkOwnPageRequest, hostOfUrl, OWN_PAGE_REFUSED, proxyOptionWithDirectHost, resolveOwnPageAddresses } from './own-page.mjs';
+import dns from 'node:dns/promises';
 
 const MAX_IMAGE_BYTES = SETTINGS.screenshotMaxBytes;
 const MAX_TRANSFER_BYTES = SETTINGS.pageMaxTransferBytes;
 const CONSENT_BUDGET_MS = SETTINGS.consentBudgetMs;
 const NETWORK_IDLE_MS = SETTINGS.networkIdleMs;
+
+/** The host of a request URL, lower case; '' when it is no URL. */
+const hostOfRequestUrl = url => {
+  try {
+    return hostOfUrl(new URL(url));
+  } catch {
+    return '';
+  }
+};
 
 const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 
@@ -98,10 +110,13 @@ export const camoufoxEnabledFromEnv = (env = process.env) => {
 
 export class PageRenderer {
   /**
-   * @param {{log: Function, sandbox: boolean, camoufoxEnabled: boolean}} options
+   * @param {{log: Function, sandbox: boolean, camoufoxEnabled: boolean, ownPage?: {hosts: Set<string>, key: Buffer}|null, lookup?: Function}} options
+   *   ownPage: ownPageSettingsFromEnv() (null: no own pages); lookup: the resolver of the address guard (tests stub it)
    */
-  constructor({ log, sandbox, camoufoxEnabled }) {
+  constructor({ log, sandbox, camoufoxEnabled, ownPage = null, lookup = dns.lookup }) {
     this.log = log;
+    this.ownPage = ownPage;
+    this.lookup = lookup;
     this.sandbox = sandbox;
     this.camoufoxEnabled = camoufoxEnabled;
     this.chrome = null;
@@ -151,6 +166,7 @@ export class PageRenderer {
    * @returns {Promise<object>} The page outcome (reason OK with content, or a failure reason)
    */
   async render(job, signal) {
+    if (job.ownPageToken) return this.renderOwnPage(job, signal);
     if (job.engine === 'camoufox') {
       const camoufox = await this.getCamoufox();
       if (!camoufox) throw Object.assign(new Error('camoufox is disabled'), { statusCode: 400 });
@@ -165,6 +181,22 @@ export class PageRenderer {
     if (!camoufox || signal.aborted) return chromeOutcome;
     const camoufoxOutcome = await this.renderWithEngine('camoufox', camoufox, job, signal);
     return camoufoxOutcome.reason === 'OK' ? camoufoxOutcome : { ...chromeOutcome, fallbackReason: camoufoxOutcome.reason };
+  }
+
+  /**
+   * An own page of the host on a non-public host (lib/own-page.mjs): the token and the deployment's list decide, the
+   * host's addresses are pinned before the load, Chrome only (no Camoufox fallback).
+   *
+   * @param {object} job
+   * @param {AbortSignal} signal
+   */
+  async renderOwnPage(job, signal) {
+    const checked = checkOwnPageRequest(job, this.ownPage);
+    if (checked.refusal) return failure(OWN_PAGE_REFUSED, { refusal: checked.refusal });
+    const resolved = await resolveOwnPageAddresses(checked.host, this.lookup);
+    if (resolved.refusal) return failure(resolved.unresolvable ? 'UNRESOLVABLE' : OWN_PAGE_REFUSED, { refusal: resolved.refusal });
+    const ownPageGrant = { host: checked.host, port: checked.port, addresses: resolved.addresses };
+    return this.renderWithEngine('chrome', this.chrome, { ...job, ownPageGrant }, signal);
   }
 
   /**
@@ -189,14 +221,15 @@ export class PageRenderer {
     if (isMobile) Object.assign(contextOptions, { isMobile: true, hasTouch: true });
     // with the egress proxy (Chrome only; Camoufox does not start with it): the render's own credential, revoked after it
     const egress = engine === 'chrome' ? createContextEgress(job.callerClass ?? 'dev', RENDER_CONTEXT_CREDENTIAL_SECONDS) : null;
-    if (egress) contextOptions.proxy = egress.proxy;
+    // an own page is reached directly: the egress proxy refuses every private address (the NetworkPolicy must let it out)
+    if (egress) contextOptions.proxy = job.ownPageGrant ? proxyOptionWithDirectHost(egress.proxy, job.ownPageGrant.host) : egress.proxy;
     const context = await browser.newContext(contextOptions);
     const state = { blocked: false, unresolvable: false, redirectBlocked: false, tooManyRedirects: false, tooLarge: false, mainDocumentRequests: 0, transferBytes: 0, inflight: 0, lastNetworkActivity: Date.now() };
     const abortRender = () => context.close().catch(() => {});
     signal.addEventListener('abort', abortRender, { once: true });
     try {
       const page = await context.newPage();
-      const guard = new AddressGuard();
+      const guard = new AddressGuard(this.lookup, { ownPageGrant: job.ownPageGrant ?? null });
       this.installPopupGuard(context, page, state);
       if (engine === 'chrome') {
         await this.installChromeGuards(context, page, job, guard, state, isMobile);
@@ -253,6 +286,16 @@ export class PageRenderer {
       const lateReason = this.reasonForState(state);
       if (lateReason) return failure(lateReason, { engine, statusCode, finalUrl: page.url(), title });
 
+      // the value and the image of the same load: the value is read right before the capture (animations disabled)
+      const windowValue = job.readWindowValue
+        ? await readWindowValue((code, argument) => evaluateInMainWorld(page, code, argument), {
+          name: job.readWindowValue, timeoutMs: job.readWindowValueTimeoutMs, maxBytes: job.readWindowValueMaxBytes, signal,
+        })
+        : null;
+      const viewportReason = this.reasonForState(state);
+      if (viewportReason) return failure(viewportReason, { engine, statusCode, finalUrl: page.url(), title });
+      const measuredViewport = await this.measureViewport(page);
+
       const pageHeight = job.fullPage
         ? await page.evaluate(() => Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight ?? 0)).catch(() => job.viewportHeight)
         : job.viewportHeight;
@@ -284,6 +327,8 @@ export class PageRenderer {
         truncated: job.fullPage && pageHeight > job.maxPageHeight,
         engine,
         consent,
+        ...(measuredViewport ? { viewport: measuredViewport } : {}),
+        ...(windowValue ? { windowValue } : {}),
       };
     } catch (error) {
       if (signal.aborted) return failure('TIMEOUT', { engine });
@@ -293,6 +338,29 @@ export class PageRenderer {
       await context.close().catch(() => {});
       revokeContextEgress(egress, this.log);
     }
+  }
+
+  /**
+   * The viewport as the page sees it at the capture, read in Patchright's isolated world (the page cannot replace the
+   * getters there): innerWidth is the requested viewport width (scrollbars included, as media queries count it).
+   *
+   * @returns {Promise<{innerWidth: number, innerHeight: number, clientWidth: number, devicePixelRatio: number}|null>}
+   */
+  async measureViewport(page) {
+    const measured = await page.evaluate(() => ({
+      innerWidth: window.innerWidth,
+      innerHeight: window.innerHeight,
+      clientWidth: document.documentElement.clientWidth,
+      devicePixelRatio: window.devicePixelRatio,
+    })).catch(() => null);
+    if (!measured) return null;
+    const numberOrNull = value => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+    return {
+      innerWidth: numberOrNull(measured.innerWidth),
+      innerHeight: numberOrNull(measured.innerHeight),
+      clientWidth: numberOrNull(measured.clientWidth),
+      devicePixelRatio: numberOrNull(measured.devicePixelRatio),
+    };
   }
 
   reasonForState(state) {
@@ -355,6 +423,10 @@ export class PageRenderer {
             if (verdict === 'BLOCKED') state.blocked = true;
             else state.unresolvable = true;
           }
+        } else if (isMainDocument && job.ownPageGrant && hostOfRequestUrl(event.request.url) !== job.ownPageGrant.host) {
+          // an own page never leaves its host: the main document of another host is refused
+          state.redirectBlocked = true;
+          refusal = 'BlockedByClient';
         } else if (isMainDocument) {
           state.mainDocumentRequests++;
           if (!job.redirectEnabled && state.mainDocumentRequests > 1 && new URL(event.request.url).href !== originalUrl) {

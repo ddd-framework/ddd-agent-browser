@@ -80,6 +80,27 @@ class ArgusBrowserPageScreenshot extends BrowserPageScreenshot
     /** @var int Extra seconds to wait after load before capturing (lets late JavaScript settle) */
     public int $minWaitSeconds = 2;
 
+    /** @var int|null The tallest full page captured in px (`maxPageHeight`); null = the renderer's default (20,000) */
+    public ?int $maxPageHeight = null;
+
+    /**
+     * @var string|null A window property read from the same load as the image (`readWindowValue`, feature
+     * `windowValue`): a property NAME only ({@see BrowserRendererContract::isValidWindowValueName()}); null = none
+     */
+    public ?string $readWindowValue = null;
+
+    /** @var int|null How long the renderer waits for {@see $readWindowValue} in ms; null = the renderer's setting */
+    public ?int $readWindowValueTimeoutMilliseconds = null;
+
+    /** @var int|null The largest JSON text of {@see $readWindowValue} in bytes; null = the renderer's setting */
+    public ?int $readWindowValueMaxBytes = null;
+
+    /**
+     * @var string|null The backend's own-page token (purpose {@see BrowserRendererContract::OWN_PAGE_TOKEN_PURPOSE}),
+     * set only by {@see BrowserRendererService::renderOwnPage()}; never serialised
+     */
+    protected ?string $ownPageToken = null;
+
     /** @var string|null Base URL of the stateless deployment set by {@see prepareCall()}; null = the configured one */
     protected ?string $baseUrl = null;
 
@@ -109,6 +130,23 @@ class ArgusBrowserPageScreenshot extends BrowserPageScreenshot
         // the operations read the settings' timeout (copied from the attribute when the settings were built)
         $argusSettings->timeout = (float)$timeoutSeconds;
         $argusSettings->keepFulfilledCallsWhenOneIsRejected = true;
+    }
+
+    /**
+     * The own-page token of the next call (sent as `ownPageToken`): set only by the backend's own-page call
+     * ({@see BrowserRendererService::renderOwnPage()}), never for a URL of a conversation, a tool or a model.
+     * @param string|null $ownPageToken
+     * @return void
+     */
+    public function setOwnPageToken(?string $ownPageToken): void
+    {
+        $this->ownPageToken = $ownPageToken !== '' ? $ownPageToken : null;
+    }
+
+    /** Whether the next call carries an own-page token */
+    public function hasOwnPageToken(): bool
+    {
+        return $this->ownPageToken !== null;
     }
 
     /**
@@ -207,7 +245,33 @@ class ArgusBrowserPageScreenshot extends BrowserPageScreenshot
             'redirectEnabled' => true,
             // opaque: a description model needs the REAL rendered background
             'omitBackground' => false,
-        ];
+        ] + $this->buildOptionalRendererFields();
+    }
+
+    /**
+     * The fields of the body that are sent only when set (a renderer before them never sees them): `maxPageHeight`,
+     * `readWindowValue` with its wait and size, `ownPageToken`.
+     * @return array<string, mixed>
+     */
+    protected function buildOptionalRendererFields(): array
+    {
+        $optionalFields = [];
+        if ($this->maxPageHeight !== null) {
+            $optionalFields['maxPageHeight'] = $this->maxPageHeight;
+        }
+        if ($this->readWindowValue !== null) {
+            $optionalFields['readWindowValue'] = $this->readWindowValue;
+            if ($this->readWindowValueTimeoutMilliseconds !== null) {
+                $optionalFields['readWindowValueTimeoutMs'] = $this->readWindowValueTimeoutMilliseconds;
+            }
+            if ($this->readWindowValueMaxBytes !== null) {
+                $optionalFields['readWindowValueMaxBytes'] = $this->readWindowValueMaxBytes;
+            }
+        }
+        if ($this->ownPageToken !== null) {
+            $optionalFields['ownPageToken'] = $this->ownPageToken;
+        }
+        return $optionalFields;
     }
 
     /**
@@ -258,6 +322,13 @@ class ArgusBrowserPageScreenshot extends BrowserPageScreenshot
         $consent = is_object($data->consent ?? null) ? $data->consent : null;
         $this->consentPlatform = is_string($consent?->cmp ?? null) && $consent->cmp !== '' ? $consent->cmp : null;
         $this->consentAction = is_string($consent?->action ?? null) && $consent->action !== '' ? $consent->action : null;
+        $viewport = is_object($data->viewport ?? null) ? $data->viewport : null;
+        $this->viewportInnerWidth = is_int($viewport?->innerWidth ?? null) ? $viewport->innerWidth : null;
+        $this->devicePixelRatio = is_int($viewport?->devicePixelRatio ?? null) || is_float($viewport?->devicePixelRatio ?? null) ? (float)$viewport->devicePixelRatio : null;
+        $windowValue = is_object($data->windowValue ?? null) ? $data->windowValue : null;
+        $windowValueReason = $windowValue?->reason ?? null;
+        $this->windowValueReason = is_string($windowValueReason) && preg_match('/^[A-Z][A-Z0-9_]{1,40}$/', $windowValueReason) === 1 ? $windowValueReason : null;
+        $this->windowValueJson = $this->windowValueReason === BrowserRendererContract::REASON_OK && is_string($windowValue?->json ?? null) ? $windowValue->json : null;
     }
 
     /**
@@ -315,6 +386,9 @@ class ArgusBrowserPageScreenshot extends BrowserPageScreenshot
         $this->failureReason = null;
         $this->finalUrl = $this->title = $this->consentPlatform = $this->consentAction = null;
         $this->pageHttpStatusCode = null;
+        $this->windowValueJson = $this->windowValueReason = null;
+        $this->viewportInnerWidth = null;
+        $this->devicePixelRatio = null;
         $this->mapRendererResponse($callResponseData, $apiOperation);
         if (($this->content ?? '') !== '') {
             $this->failureReason = null;
@@ -332,7 +406,10 @@ class ArgusBrowserPageScreenshot extends BrowserPageScreenshot
      */
     public function uniqueKey(): string
     {
-        return self::uniqueKeyStatic(md5(($this->url ?? '') . '|' . $this->viewportWidth . 'x' . $this->viewportHeight . '|' . ($this->isMobile ? 'm' : 'd') . '|' . ($this->fullPage ? 'full' : 'fold')));
+        // a capture with a window value, a height cap or of an own page is another capture than the plain one
+        $extraKey = ($this->readWindowValue ?? '') . '|' . ($this->maxPageHeight ?? '') . '|' . ($this->ownPageToken !== null ? 'own' : '');
+        return self::uniqueKeyStatic(md5(($this->url ?? '') . '|' . $this->viewportWidth . 'x' . $this->viewportHeight . '|' . ($this->isMobile ? 'm' : 'd') . '|' . ($this->fullPage ? 'full' : 'fold')
+            . ($extraKey !== '||' ? '|' . $extraKey : '')));
     }
 
     /**

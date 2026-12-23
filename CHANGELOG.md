@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased
+
+- **feat(renderer, pages): a window value and the image of one load, and the backend's own pages on non-public hosts.**
+  A host's backend renders its own draft preview, reads a measurement the page writes into a window property and gets
+  the full-page image of the same load. Additive: no field changes meaning, an older renderer ignores the new fields.
+  - Renderer, stateless route: `readWindowValue` (ONE property name: an identifier of at most 64 characters, no dots,
+    brackets or code; reserved names refused, 400), `readWindowValueTimeoutMs`, `readWindowValueMaxBytes` (never above
+    `RENDER_WINDOW_VALUE_TIMEOUT_MS`, 10 s, ceiling 30 s, and `RENDER_WINDOW_VALUE_MAX_BYTES`, 256 KiB, ceiling 1 MiB).
+    The answer carries `windowValue {name, reason, json, bytes, waitedMs}` — reasons `OK`, `WINDOW_VALUE_NOT_SET`,
+    `WINDOW_VALUE_TOO_LARGE`, `WINDOW_VALUE_NOT_SERIALIZABLE`, `WINDOW_VALUE_TIMEOUT`; the image comes either way — and
+    `viewport {innerWidth, innerHeight, clientWidth, devicePixelRatio}` of the capture (desktop: `innerWidth` is exactly
+    the requested width, tested at 1440 and 390 px; density 1 = 1x). `RENDER_SCREENSHOT_MAX_HEIGHT` is capped at 30,000;
+    a 10,000 px page fits the default 20,000. `/healthz` features `windowValue` and, while configured, `ownPageHosts`;
+    `limits` name `screenshotMaxHeight`, `windowValueTimeoutMs`, `windowValueMaxBytes`.
+  - Renderer, own pages: `ownPageToken` opens ONE non-public host when the deployment's `RENDER_OWN_PAGE_HOSTS` names
+    it and the token (a `JWTPayload` purpose token `agentbrowser.own-page` of the backend, claim `url` = the request
+    URL, ≤ 900 s) verifies with `RENDER_OWN_PAGE_TOKEN_KEY(_FILE)`, the purpose's derived key. The host's addresses are
+    pinned at the start of the render (loopback, link-local and metadata never), the main document stays on the host
+    (`REDIRECT_BLOCKED`), Chrome only. Refusal `OWN_PAGE_REFUSED` with `refusal`. With the egress proxy the context
+    reaches that host directly.
+  - PHP: `BrowserRendererService::renderOwnPage(BrowserOwnPageRenderRequest)` → `BrowserPageScreenshot` with
+    `windowValueJson`, `windowValueReason`, `viewportInnerWidth`, `devicePixelRatio`, `getWindowValue()`; never cached.
+    Setting `AI.Browser.renderer.backendAllowedPrivateHosts` (default `[]`, exact hosts) honoured only there;
+    `ownPageTimeoutSeconds` (90). `getStatelessFeatures()` / `hasStatelessFeature()`; `ArgusBrowserPageScreenshot`
+    sends `maxPageHeight`, `readWindowValue…` and `ownPageToken` only when set. Contract constants
+    `FEATURE_WINDOW_VALUE`, `FEATURE_OWN_PAGE_HOSTS`, the `REASON_WINDOW_VALUE_*` and `REASON_OWN_PAGE_REFUSED`,
+    `OWN_PAGE_TOKEN_PURPOSE`, `isValidWindowValueName()`; `BrowserPageScreenshot::REASON_FEATURE_UNAVAILABLE`.
+    Sessions, page tools, downloads and every URL of a conversation, a tool or a model keep refusing these hosts.
+  - **Host steps (only to use own pages):** list the hosts in `AI.Browser.renderer.backendAllowedPrivateHosts` and in
+    the stateless renderer's `RENDER_OWN_PAGE_HOSTS`; mount the derived key (renderer/README.md › "Screenshot" › Own
+    pages: `openssl dgst -sha256 -hmac "$APP_SECURITY_JWT_SIGNING_KEY"` over `ddd-jwt-purpose:agentbrowser.own-page`)
+    as `RENDER_OWN_PAGE_TOKEN_KEY_FILE`; allow the renderer pods' egress to the host's address and port in the
+    NetworkPolicy. Deploy the renderer image first, then the PHP release. No schema change.
+
 ## 1.2.2
 
 - **fix(release): the renderer contract version names the release.** `BrowserRendererContract::CONTRACT_VERSION` still said 1.1.2, so the release checks of 1.2.0 and 1.2.1 refused to publish the npm package and the images (both stand on Packagist only, with contract 1.1.2: they work against renderer 1.1.2). 1.2.2 carries both changes (known hosts of an agent space, the screenshot reminder) with npm package and images. **Hosts:** take 1.2.2 with renderer image 1.2.2.

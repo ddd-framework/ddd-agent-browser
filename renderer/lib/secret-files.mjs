@@ -74,13 +74,13 @@ export const secretFromEnvOrFile = (env, name) => {
 
 /**
  * Whether a variable holds a secret or names its file: the caller tokens, the peer and metrics tokens and the egress
- * proxy's key and control token.
+ * proxy's key and control token, the own-page token key.
  *
  * @param {string} name
  * @returns {boolean}
  */
 export const isSecretVariable = name => /^RENDER_TOKENS_/.test(name)
-  || /^(RENDER_PEER_TOKEN|RENDER_METRICS_TOKEN|RENDER_EGRESS_PROXY_KEY|RENDER_EGRESS_PROXY_CONTROL_TOKEN)(_FILE)?$/.test(name);
+  || /^(RENDER_PEER_TOKEN|RENDER_METRICS_TOKEN|RENDER_EGRESS_PROXY_KEY|RENDER_EGRESS_PROXY_CONTROL_TOKEN|RENDER_OWN_PAGE_TOKEN_KEY)(_FILE)?$/.test(name);
 
 /**
  * The secret variables set directly (not as `_FILE`): their values stay in /proc/<pid>/environ for the life of the

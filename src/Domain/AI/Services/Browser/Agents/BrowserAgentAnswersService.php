@@ -74,6 +74,11 @@ class BrowserAgentAnswersService extends Service
             BrowserRendererContract::REASON_TIMEOUT => 'TIMEOUT: the page did not answer in time. Try once more or say it is too slow.',
             BrowserRendererContract::REASON_NOT_LISTED => 'NOT_LISTED: the tab\'s page has no picture list (it navigated since, or none was made). Call browserListPictures without `picture` first, then ask for the picture.',
             BrowserRendererContract::REASON_CONSENT_REQUIRED => $this->buildDroppedSubmissionsText($browserSessionAnswer),
+            // reasons of the stateless route's own-page renders (host code, never a session): named should one reach a session
+            BrowserRendererContract::REASON_WINDOW_VALUE_NOT_SET, BrowserRendererContract::REASON_WINDOW_VALUE_TOO_LARGE,
+            BrowserRendererContract::REASON_WINDOW_VALUE_NOT_SERIALIZABLE, BrowserRendererContract::REASON_WINDOW_VALUE_TIMEOUT
+                => $browserSessionAnswer->reason . ': the page\'s value could not be read. Browser sessions read no page values; describe what the page shows instead.',
+            BrowserRendererContract::REASON_OWN_PAGE_REFUSED => 'OWN_PAGE_REFUSED: the renderer opens this host only for the platform\'s own pages. Nothing was loaded; do not retry it.',
             null => 'The browser renderer answered without an outcome.',
             default => $browserSessionAnswer->reason . ': the action did not complete.',
         };

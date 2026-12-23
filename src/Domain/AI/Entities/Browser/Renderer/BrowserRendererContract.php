@@ -96,6 +96,48 @@ class BrowserRendererContract
      */
     public const string FEATURE_PICTURE_CONTEXT = 'pictureContext';
 
+    /**
+     * @var string Feature of the stateless route: `readWindowValue` (a window property read from the same load as the
+     *      image, answered as `windowValue`) and the `viewport` of the capture
+     */
+    public const string FEATURE_WINDOW_VALUE = 'windowValue';
+
+    /**
+     * @var string Feature of the stateless route: `ownPageToken` opens the host's own pages on the non-public hosts the
+     *      renderer's `RENDER_OWN_PAGE_HOSTS` names (named only while that list and `RENDER_OWN_PAGE_TOKEN_KEY` are set)
+     */
+    public const string FEATURE_OWN_PAGE_HOSTS = 'ownPageHosts';
+
+    /** @var string The pattern of a `readWindowValue` property name: an identifier, no dots, brackets or code */
+    public const string WINDOW_VALUE_NAME_PATTERN = '/^[A-Za-z_$][A-Za-z0-9_$]*$/';
+
+    /** @var int The longest `readWindowValue` property name */
+    public const int WINDOW_VALUE_NAME_MAX_LENGTH = 64;
+
+    /** @var string[] Names the renderer refuses as `readWindowValue` (the prototype chain, the window's own objects) */
+    public const array RESERVED_WINDOW_VALUE_NAMES = ['__proto__', 'prototype', 'constructor', 'window', 'self', 'globalThis', 'top', 'parent', 'frames', 'document', 'opener'];
+
+    /** @var string `windowValue.reason`: the property stayed undefined until the wait ended */
+    public const string REASON_WINDOW_VALUE_NOT_SET = 'WINDOW_VALUE_NOT_SET';
+
+    /** @var string `windowValue.reason`: its JSON text is larger than the cap */
+    public const string REASON_WINDOW_VALUE_TOO_LARGE = 'WINDOW_VALUE_TOO_LARGE';
+
+    /** @var string `windowValue.reason`: no JSON (a function, a symbol, a cycle, a BigInt) */
+    public const string REASON_WINDOW_VALUE_NOT_SERIALIZABLE = 'WINDOW_VALUE_NOT_SERIALIZABLE';
+
+    /** @var string `windowValue.reason`: the page did not answer an evaluation in time (a blocked main thread) */
+    public const string REASON_WINDOW_VALUE_TIMEOUT = 'WINDOW_VALUE_TIMEOUT';
+
+    /** @var string An own-page request the renderer refused (not configured, token invalid or of another URL, host not listed) */
+    public const string REASON_OWN_PAGE_REFUSED = 'OWN_PAGE_REFUSED';
+
+    /** @var string The purpose of the own-page token (`JWTPayload` purpose token; the renderer holds only its derived key) */
+    public const string OWN_PAGE_TOKEN_PURPOSE = 'agentbrowser.own-page';
+
+    /** @var int Seconds an own-page token is valid (the renderer refuses one valid for more than 900 s) */
+    public const int OWN_PAGE_TOKEN_SECONDS = 120;
+
     /** @var string[] The kinds `pictures` reads */
     public const array PICTURE_KINDS = ['image', 'background', 'svg'];
 
@@ -232,6 +274,19 @@ class BrowserRendererContract
     public static function isValidRef(?string $ref): bool
     {
         return $ref !== null && preg_match(static::REF_PATTERN, $ref) === 1;
+    }
+
+    /**
+     * Whether `$name` is a property name the renderer takes as `readWindowValue`: an identifier of at most
+     * {@see WINDOW_VALUE_NAME_MAX_LENGTH} characters, not a reserved name. Never a path or an expression.
+     * @param string|null $name
+     * @return bool
+     */
+    public static function isValidWindowValueName(?string $name): bool
+    {
+        return $name !== null && strlen($name) <= static::WINDOW_VALUE_NAME_MAX_LENGTH
+            && preg_match(static::WINDOW_VALUE_NAME_PATTERN, $name) === 1
+            && !in_array($name, static::RESERVED_WINDOW_VALUE_NAMES, true);
     }
 
     /**

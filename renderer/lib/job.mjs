@@ -1,6 +1,8 @@
 // The render job as the calling application sends it (already validated there); checked again here so a wrong caller
 // gets a 400 instead of a strange render.
 import { SETTINGS } from './settings.mjs';
+import { findWindowValueNameRefusal } from './window-value.mjs';
+import { OWN_PAGE_TOKEN_MAX_LENGTH } from './own-page.mjs';
 
 const badRequest = message => Object.assign(new Error(message), { statusCode: 400 });
 
@@ -64,7 +66,29 @@ export const validateScreenshotJob = body => {
     // measurement only (measure/measure.mjs): auto = Chrome, Camoufox once after a challenge
     engine: choiceField(body, 'engine', 'auto', ['auto', 'chrome', 'camoufox']),
     waitForSelector: null,
+    // a window property read from the same load as the image (lib/window-value.mjs): its name only, never code
+    readWindowValue: null,
+    readWindowValueTimeoutMs: SETTINGS.windowValueTimeoutMs,
+    readWindowValueMaxBytes: SETTINGS.windowValueMaxBytes,
+    // an own page of the host on a non-public host (lib/own-page.mjs): the backend's signed purpose token
+    ownPageToken: null,
   };
+  if (body.readWindowValue !== undefined && body.readWindowValue !== null) {
+    const refusal = findWindowValueNameRefusal(body.readWindowValue);
+    if (refusal !== null) throw badRequest(refusal);
+    job.readWindowValue = body.readWindowValue;
+  }
+  // a caller may ask for less than the deployment's wait and size, never for more
+  job.readWindowValueTimeoutMs = integerInRange(body, 'readWindowValueTimeoutMs', SETTINGS.windowValueTimeoutMs, 100, SETTINGS.windowValueTimeoutMs);
+  job.readWindowValueMaxBytes = integerInRange(body, 'readWindowValueMaxBytes', SETTINGS.windowValueMaxBytes, 1, SETTINGS.windowValueMaxBytes);
+  if (body.ownPageToken !== undefined && body.ownPageToken !== null) {
+    if (typeof body.ownPageToken !== 'string' || body.ownPageToken === '' || body.ownPageToken.length > OWN_PAGE_TOKEN_MAX_LENGTH) {
+      throw badRequest(`ownPageToken must be a token of at most ${OWN_PAGE_TOKEN_MAX_LENGTH} characters`);
+    }
+    job.ownPageToken = body.ownPageToken;
+    // an own page renders in Chrome only (Camoufox has no per-hop guard)
+    if (job.engine === 'camoufox') throw badRequest('ownPageToken renders in Chrome only (engine auto or chrome)');
+  }
   if (body.waitForSelector !== undefined && body.waitForSelector !== null) {
     if (typeof body.waitForSelector !== 'string' || body.waitForSelector.length > 200) throw badRequest('waitForSelector must be a CSS selector of at most 200 characters');
     job.waitForSelector = body.waitForSelector;

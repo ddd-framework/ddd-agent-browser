@@ -49,6 +49,15 @@ export const ACTION_DEADLINE_DEFAULTS_MS = {
   pageSnapshot: 180_000, assets: 60_000, saveAssets: 60_000, logo: 60_000, upload: 30_000, pictures: 60_000, markPictures: 60_000,
 };
 
+/** The tallest page a deployment may set (`RENDER_SCREENSHOT_MAX_HEIGHT`): a 1920 px wide page this tall is ~230 MB of pixels. */
+export const SCREENSHOT_MAX_HEIGHT_CEILING = 30_000;
+
+/** The longest wait for a window value a deployment may set (`RENDER_WINDOW_VALUE_TIMEOUT_MS`). */
+export const WINDOW_VALUE_TIMEOUT_CEILING_MS = 30_000;
+
+/** The largest window value a deployment may set (`RENDER_WINDOW_VALUE_MAX_BYTES`): it travels inside the JSON answer. */
+export const WINDOW_VALUE_MAX_BYTES_CEILING = 1_048_576;
+
 /** Permissions a deployment may grant every session (`RENDER_SESSION_PERMISSIONS`). */
 export const GRANTABLE_PERMISSIONS = ['geolocation', 'notifications', 'clipboard-read', 'clipboard-write'];
 
@@ -115,7 +124,11 @@ export const readSettings = (env = process.env) => ({
   sessionViewportMaxWidth: integerFromEnv('RENDER_SESSION_VIEWPORT_MAX_WIDTH', 1920, env),
   sessionViewportMaxHeight: integerFromEnv('RENDER_SESSION_VIEWPORT_MAX_HEIGHT', 2000, env),
   // the height of one screenshot (session) and of a stateless page (maxPageHeight)
-  screenshotMaxHeight: integerFromEnv('RENDER_SCREENSHOT_MAX_HEIGHT', 20_000, env),
+  screenshotMaxHeight: Math.min(integerFromEnv('RENDER_SCREENSHOT_MAX_HEIGHT', 20_000, env), SCREENSHOT_MAX_HEIGHT_CEILING),
+  // the stateless route's `readWindowValue`: how long the renderer waits for the property, and its largest JSON text
+  // (UTF-8 bytes); a request's readWindowValueTimeoutMs / readWindowValueMaxBytes may ask for less
+  windowValueTimeoutMs: Math.min(integerFromEnv('RENDER_WINDOW_VALUE_TIMEOUT_MS', 10_000, env), WINDOW_VALUE_TIMEOUT_CEILING_MS),
+  windowValueMaxBytes: Math.min(integerFromEnv('RENDER_WINDOW_VALUE_MAX_BYTES', 262_144, env), WINDOW_VALUE_MAX_BYTES_CEILING),
   // the stateless route: viewport and density a caller may ask for
   pageViewportMaxWidth: integerFromEnv('RENDER_PAGE_VIEWPORT_MAX_WIDTH', 1920, env),
   pageViewportMaxHeight: integerFromEnv('RENDER_PAGE_VIEWPORT_MAX_HEIGHT', 8000, env),
@@ -166,6 +179,9 @@ export const settingsView = (settings = SETTINGS) => ({
   screenshotMaxBytes: settings.screenshotMaxBytes,
   screenshotFormats: settings.screenshotFormats,
   filesPacketBytes: settings.filesPacketBytes,
+  screenshotMaxHeight: settings.screenshotMaxHeight,
+  windowValueTimeoutMs: settings.windowValueTimeoutMs,
+  windowValueMaxBytes: settings.windowValueMaxBytes,
 });
 
 /**

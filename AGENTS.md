@@ -28,7 +28,9 @@ Both sides push to `main`: `git fetch && git rebase origin/main` before every pu
   where one differs.
 - **Untrusted input** (Core skill `ddd-untrusted-input-specialist`): every page string is third-party content (wrap it
   in untrusted marks in tool answers); images only through `RasterImageDecoder`; foreign file bytes only through the
-  host's `BrowserFileSink` with the type from the bytes; no navigation to a non-public host; no code from the model
+  host's `BrowserFileSink` with the type from the bytes; no navigation to a non-public host (the one exception: `BrowserRendererService::renderOwnPage()`, the backend's own
+  pages on the hosts of `AI.Browser.renderer.backendAllowedPrivateHosts` with a signed own-page token; never a URL of a
+  conversation, a tool or a model); no code from the model
   (analyses are fixed renderer scripts addressed by name). `tests/UntrustedSinkScanTest.php` enforces the sink rule.
 - **Agent safety:** model-written URLs and typed texts need a known origin or the operator's consent; submissions run
   only after the operator's yes, once, with the renderer's release token; interactive browsing is for staff only.

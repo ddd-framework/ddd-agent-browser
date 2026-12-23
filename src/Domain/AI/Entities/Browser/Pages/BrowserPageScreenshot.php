@@ -42,6 +42,9 @@ class BrowserPageScreenshot extends ValueObject
     /** @var string Page rendering is not available (no renderer configured) */
     public const string REASON_CAPABILITY_OFF = 'CAPABILITY_OFF';
 
+    /** @var string The renderer does not name the feature a call needs (`windowValue`, `ownPageHosts`): deploy a newer renderer or configure it */
+    public const string REASON_FEATURE_UNAVAILABLE = 'FEATURE_UNAVAILABLE';
+
     /** @var string|null base64-encoded image content, exactly as the endpoint delivered it. */
     public ?string $content = null;
 
@@ -66,6 +69,46 @@ class BrowserPageScreenshot extends ValueObject
 
     /** @var string|null What the renderer did with a consent banner (OFF, REJECTED, HIDDEN, NONE); null when not reported */
     public ?string $consentAction = null;
+
+    /**
+     * @var string|null The window property's value as JSON text, read from the same load as the image (`readWindowValue`
+     * of the renderer, feature `windowValue`); third-party data like every page string. Null when none was asked for or
+     * it could not be read ({@see $windowValueReason})
+     */
+    public ?string $windowValueJson = null;
+
+    /**
+     * @var string|null How the window value was read: `OK`, or `WINDOW_VALUE_NOT_SET`, `WINDOW_VALUE_TOO_LARGE`,
+     * `WINDOW_VALUE_NOT_SERIALIZABLE`, `WINDOW_VALUE_TIMEOUT` ({@see \DDD\Domain\AI\Entities\Browser\Renderer\BrowserRendererContract});
+     * null when none was asked for or nothing was captured
+     */
+    public ?string $windowValueReason = null;
+
+    /** @var int|null `window.innerWidth` at the capture (the requested viewport width); null when not reported */
+    public ?int $viewportInnerWidth = null;
+
+    /** @var float|null `window.devicePixelRatio` at the capture (the render's density); null when not reported */
+    public ?float $devicePixelRatio = null;
+
+    /** @var int The deepest nesting {@see getWindowValue()} decodes */
+    public const int WINDOW_VALUE_MAX_DEPTH = 64;
+
+    /**
+     * The window value decoded (arrays for JSON objects); null when there is none, it is the JSON `null`, or it does not
+     * decode within {@see WINDOW_VALUE_MAX_DEPTH} levels. Third-party data: validate every field before use.
+     * @return mixed
+     */
+    public function getWindowValue(): mixed
+    {
+        if ($this->windowValueJson === null || $this->windowValueJson === '') {
+            return null;
+        }
+        try {
+            return json_decode($this->windowValueJson, true, static::WINDOW_VALUE_MAX_DEPTH, JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            return null;
+        }
+    }
 
     /** The raw decoded image bytes, or null when nothing was captured (empty / invalid base64). */
     public function getImageBlob(): ?string

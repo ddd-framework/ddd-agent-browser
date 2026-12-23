@@ -118,6 +118,9 @@ export const isPublicAddress = address => {
   return !blockedRanges.check(address, 'ipv4');
 };
 
+/** An address without brackets, IPv4-mapped IPv6 as IPv4, lower case (the pinned addresses of an own page). */
+const normaliseGuardAddress = address => String(address ?? '').replace(/^\[|\]$/g, '').toLowerCase().replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/, '');
+
 /** The host of a parsed URL without IPv6 brackets and without a trailing dot. */
 const hostOfUrl = parsedUrl => parsedUrl.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '');
 
@@ -131,8 +134,12 @@ export class AddressGuard {
    * @param {{verdictTtlMs?: number, now?: () => number, allowedPorts?: Set<string>|null}} options allowedPorts: null
    *   allows every port (only the unit tests, whose servers listen on a free port)
    */
-  constructor(lookup = dns.lookup, { verdictTtlMs = VERDICT_TTL_MS, now = Date.now, allowedPorts = ALLOWED_PORTS } = {}) {
+  constructor(lookup = dns.lookup, { verdictTtlMs = VERDICT_TTL_MS, now = Date.now, allowedPorts = ALLOWED_PORTS, ownPageGrant = null } = {}) {
     this.lookup = lookup;
+    // an own page of the host (lib/own-page.mjs): ONE host, its port and the addresses pinned when the render started
+    this.ownPageGrant = ownPageGrant
+      ? { host: ownPageGrant.host.toLowerCase(), port: String(ownPageGrant.port ?? ''), addresses: new Set([...ownPageGrant.addresses].map(normaliseGuardAddress)) }
+      : null;
     this.allowedPorts = allowedPorts;
     this.verdictTtlMs = verdictTtlMs;
     this.now = now;
@@ -156,6 +163,7 @@ export class AddressGuard {
     if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') return 'BLOCKED';
     const host = hostOfUrl(parsedUrl);
     if (host === '') return 'BLOCKED';
+    if (this.isOwnPageHost(host)) return this.classifyOwnPageUrl(host, parsedUrl.port);
     const isFixtureHost = FIXTURE_HOSTS.has(host.toLowerCase());
     if (!isFixtureHost && !this.isPortAllowed(parsedUrl.port)) return 'BLOCKED';
     if (this.reboundHosts.has(host.toLowerCase())) return 'BLOCKED';
@@ -164,6 +172,39 @@ export class AddressGuard {
     const verdict = this.classifyHost(host);
     this.verdictsByHost.set(host, { verdict, at: this.now() });
     if (this.verdictsByHost.size > 500) this.verdictsByHost.delete(this.verdictsByHost.keys().next().value);
+    return verdict;
+  }
+
+  /** @param {string} host without brackets */
+  isOwnPageHost(host) {
+    return this.ownPageGrant !== null && host.toLowerCase() === this.ownPageGrant.host;
+  }
+
+  /**
+   * The granted own-page host: its own port (or 80 / 443), and every address it resolves to NOW among the pinned ones
+   * (a host that turns to another address during the render is blocked for the rest of it).
+   *
+   * @param {string} host
+   * @param {string} port
+   * @returns {Promise<'PUBLIC'|'BLOCKED'|'UNRESOLVABLE'>}
+   */
+  async classifyOwnPageUrl(host, port) {
+    const lowerHost = host.toLowerCase();
+    if (this.reboundHosts.has(lowerHost)) return 'BLOCKED';
+    if (!ALLOWED_PORTS.has(String(port ?? '')) && String(port ?? '') !== this.ownPageGrant.port) return 'BLOCKED';
+    if (net.isIP(host)) return this.ownPageGrant.addresses.has(normaliseGuardAddress(host)) ? 'PUBLIC' : 'BLOCKED';
+    const cached = this.verdictsByHost.get(lowerHost);
+    if (cached && this.now() - cached.at < this.verdictTtlMs) return cached.verdict;
+    let verdict;
+    try {
+      const addresses = await this.lookup(host, { all: true, verbatim: true });
+      verdict = Array.isArray(addresses) && addresses.length > 0
+        ? (addresses.every(entry => this.ownPageGrant.addresses.has(normaliseGuardAddress(entry.address))) ? 'PUBLIC' : 'BLOCKED')
+        : 'UNRESOLVABLE';
+    } catch (error) {
+      verdict = error?.code === 'ENOTFOUND' || error?.code === 'ENODATA' ? 'UNRESOLVABLE' : 'BLOCKED';
+    }
+    this.verdictsByHost.set(lowerHost, { verdict, at: this.now() });
     return verdict;
   }
 
@@ -214,6 +255,14 @@ export class AddressGuard {
     const bareAddress = String(address ?? '').replace(/^\[|\]$/g, '');
     if (bareAddress === '' || net.isIP(bareAddress) === 0) return 'UNKNOWN';
     const portText = port === null || port === undefined || port === '' ? '' : String(port);
+    if (this.isOwnPageHost(host)) {
+      // reached directly (never through the egress proxy): only a pinned address on the grant's port or 80 / 443
+      const portAllowed = portText === '' || ALLOWED_PORTS.has(portText) || portText === this.ownPageGrant.port;
+      if (this.ownPageGrant.addresses.has(normaliseGuardAddress(bareAddress)) && portAllowed) return 'PUBLIC';
+      this.reboundHosts.add(host.toLowerCase());
+      this.verdictsByHost.delete(host.toLowerCase());
+      return 'BLOCKED';
+    }
     if (proxyEndpoint.addresses !== null) {
       // through the egress proxy: only the proxy's own endpoint is expected, the proxy judged the real address
       if (proxyEndpoint.addresses.has(bareAddress.toLowerCase()) && portText === proxyEndpoint.port) return 'PUBLIC';
