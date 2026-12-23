@@ -33,9 +33,10 @@ sessions or the pod.
   ranges for services) names it in `RENDER_BLOCKED_ADDRESSES` and in the NetworkPolicy's `except` list: the guard and
   the policy only know the private ranges.
 - **Own pages (the one exception).** A stateless render with a valid `ownPageToken` for a host of
-  `RENDER_OWN_PAGE_HOSTS` opens that host alone, at the addresses pinned at the start of the render and on its own port
-  (Screenshot › Own pages). Loopback, link-local and metadata addresses stay refused for it too; every session, every
-  other host, every render without the token keeps the rules above.
+  `RENDER_OWN_PAGE_HOSTS` opens that host alone, at the addresses pinned at the start of the render and on the ports of
+  its entry (Screenshot › Own pages). Only on a `RENDER_ROLE=stateless` renderer behind the egress proxy (else the start
+  stops). Loopback, link-local, metadata and NAT64 addresses stay refused for it too; every session, every other host,
+  every render without the token keeps the rules above.
 - **DNS rebinding.** Chrome resolves a host again after the guard did. The verdict on a host holds 30 s
   (`VERDICT_TTL_MS`), then the host is resolved again; and the address each answer came from (`remoteIPAddress`,
   `remotePort` of the response) is checked again (`AddressGuard#checkConnectedEndpoint()`): a non-public one blocks the
@@ -272,34 +273,47 @@ logged only by reason and size. `windowValue.reason` (the page `reason` stays `O
 **Own pages on non-public hosts (`ownPageToken`, feature `ownPageHosts`).** A host's backend may render its OWN page on
 an internal name (a draft preview) that the address guard would refuse. Both sides must agree:
 
-1. the deployment: `RENDER_OWN_PAGE_HOSTS` names the host (exact host names or IP literals, comma-separated; a wildcard,
-   a port, `localhost` or a loopback / link-local literal stops the start). A caller never sends a list;
+1. the deployment: `RENDER_OWN_PAGE_HOSTS` names the host (exact host names or IP literals, comma-separated, each with an
+   optional port: `preview.example.internal` opens 80 and 443, `preview.example.internal:8080` or `[fd00::5]:8443` that
+   port alone; a bare IPv6 literal has no port). IP literals are compared in their canonical form (`[FD00:0::05]` is
+   `fd00::5`). A wildcard, a path, a scheme, an invalid port, `localhost` or a loopback / link-local / metadata / NAT64
+   literal stops the start. A caller never sends a list;
 2. the backend: `ownPageToken` is a purpose JWT of mgamadeus/ddd (`JWTPayload`, purpose `agentbrowser.own-page`, HS256,
    claims `url`, `expiresAt`, `jwtPurpose`) whose `url` is exactly the request's `url` (both normalised as a URL), valid
    at most 900 s ahead. The renderer verifies it with `RENDER_OWN_PAGE_TOKEN_KEY` — the purpose's derived key, never
    the backend's signing key — so it can check tokens of this purpose and nothing else. PHP mints one only in
    `BrowserRendererService::renderOwnPage()`, never for a URL of a conversation, a tool argument or a model.
 
-The grant opens that one host: on the token URL's port (or 80 / 443), at the addresses it resolved to when the render
-started (pinned; an address Chrome connected to that is not among them, or a later answer naming another, is
-`BLOCKED`). Loopback, link-local, unspecified and multicast addresses are never opened (the pod, cloud metadata); every
-other name at the same private address stays refused. The main document never leaves the host (`REDIRECT_BLOCKED`);
-other hosts of the page's resources keep the public rule. Chrome only, never Camoufox. With the egress proxy the
-context reaches the host directly (a proxy bypass for this host only): the pod's **NetworkPolicy must allow egress to
-the host's address and port**, and the proxy is not in that path. Refusals: `OWN_PAGE_REFUSED` with `refusal` (renderer
-not configured, token invalid, expired or of another purpose, another URL, a host not listed, a host resolving to a
-loopback address), `UNRESOLVABLE` (the host does not resolve).
+The grant opens that one host: on the ports of its entry (the token URL's port must be one of them, else
+`OWN_PAGE_REFUSED`), at the addresses it resolved to when the render started (pinned; an address Chrome connected to
+that is not among them, or a later answer naming another, is `BLOCKED`). Loopback, link-local, unspecified and
+multicast addresses, cloud metadata (AWS IPv4 and IPv6 `fd00:ec2::254`, Alibaba `100.100.100.200`, Azure
+`168.63.129.16`) and NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`) are never opened; every other name at the same private
+address stays refused. The main document never leaves the host (`REDIRECT_BLOCKED`); other hosts of the page's
+resources keep the public rule. Chrome only, never Camoufox. Refusals: `OWN_PAGE_REFUSED` with `refusal` (renderer not
+configured, token invalid, expired or of another purpose, another URL, a host not listed, a port its entry does not
+name, a host resolving to a loopback address), `UNRESOLVABLE` (the host does not resolve).
 
-That egress rule is the pod's, not the render's: WebSockets pass no interceptor, and a host that rebinds to the own
-host's address is checked only after its request has left (above). Every render of the pod — a public page of a
-conversation included — can therefore reach that address and port while no proxy stands in front of it. Turn own pages
-on only behind the egress proxy (other contexts then reach the address only through the proxy, which refuses it), or in
-a stateless deployment of its own that serves only the backend's own pages; never on a `RENDER_ROLE=all` pod.
+**Where own pages run: a `RENDER_ROLE=stateless` renderer behind the egress proxy, nothing else.** With
+`RENDER_OWN_PAGE_HOSTS` set, the start stops when `RENDER_ROLE` is `all` (or `session`) or `RENDER_EGRESS_PROXY_URL` is
+unset. The reason: the pod's **NetworkPolicy must allow egress to the host's address and port**, and that rule is the
+pod's, not the render's. WebSockets pass no interceptor (CDP Fetch does not pause them, `Network.setBlockedURLs` does not
+stop them), and a host that rebinds to the own host's address is checked only after its request has left (above). Behind
+the egress proxy every context goes through the proxy, which refuses private addresses; an own-page context bypasses it
+for the granted host **on its ports alone** (Chrome's bypass rule `host:port`), so an HTTP request or a WebSocket to
+another host, or to another port of the granted host, goes to the proxy and is refused. What remains is the granted
+host and port itself: a WebSocket to it at a rebound address is judged by the NetworkPolicy alone (that host is the
+backend's own name). A deployment of its own that serves only the backend's own pages keeps conversations' pages off
+that pod altogether.
 
-The derived key, from the backend's `APP_SECURITY_JWT_SIGNING_KEY` (mount it as `RENDER_OWN_PAGE_TOKEN_KEY_FILE`):
+The derived key, from the backend's `APP_SECURITY_JWT_SIGNING_KEY` (mount it as `RENDER_OWN_PAGE_TOKEN_KEY_FILE`). Run it
+where the backend's key already is in the environment (the backend's container); the key never appears on a command
+line (`openssl dgst -hmac <key>` would put it into the process list and the shell history):
 
 ```bash
-printf 'ddd-jwt-purpose:agentbrowser.own-page' | openssl dgst -sha256 -hmac "$APP_SECURITY_JWT_SIGNING_KEY" -hex | sed 's/^.* //'
+umask 077
+php -r 'echo hash_hmac("sha256", "ddd-jwt-purpose:agentbrowser.own-page", (string)getenv("APP_SECURITY_JWT_SIGNING_KEY")), "\n";' > own-page-token-key
+# or: node -e 'process.stdout.write(require("node:crypto").createHmac("sha256", process.env.APP_SECURITY_JWT_SIGNING_KEY).update("ddd-jwt-purpose:agentbrowser.own-page").digest("hex") + "\n")' > own-page-token-key
 ```
 
 Rotating the backend's signing key changes the derived key: update the Secret with it.
@@ -850,7 +864,7 @@ text of the site.
 | `RENDER_CAMOUFOX` | `0` | `1` switches the Camoufox fallback after a bot challenge on (stateless role; its redirect hops are judged only after they were sent, "Security fences"). Any other value stops the start |
 | `RENDER_METRICS_TOKEN` | — | the token `GET /metrics` needs as `Authorization: Bearer …`; unset: only a request from inside the pod (loopback) |
 | `RENDER_BLOCKED_ADDRESSES` | — | further IPs/CIDRs the guard refuses (the cluster's own public addresses) |
-| `RENDER_OWN_PAGE_HOSTS` | — | the non-public hosts of the backend's own pages (exact names or IP literals, comma-separated, no wildcards; Screenshot › Own pages). Needs `RENDER_OWN_PAGE_TOKEN_KEY`; one without the other stops the start |
+| `RENDER_OWN_PAGE_HOSTS` | — | the non-public hosts of the backend's own pages (exact names or IP literals, each with an optional port: `host` = 80 and 443, `host:port` / `[ipv6]:port` = that port alone; comma-separated, no wildcards; Screenshot › Own pages). Needs `RENDER_OWN_PAGE_TOKEN_KEY`, `RENDER_ROLE=stateless` and `RENDER_EGRESS_PROXY_URL`; otherwise the start stops |
 | `RENDER_OWN_PAGE_TOKEN_KEY_FILE` | — | the file of the own-page token's derived key (64 hex characters; Screenshot › Own pages); the variable `RENDER_OWN_PAGE_TOKEN_KEY` works too (warned; refused with the egress proxy, like every secret) |
 | `RENDER_WINDOW_VALUE_TIMEOUT_MS` | 10,000 | the longest wait for a `readWindowValue` (at most 30,000); a request may ask for less |
 | `RENDER_WINDOW_VALUE_MAX_BYTES` | 262,144 | the largest JSON text of a `readWindowValue` (at most 1 MiB); a request may ask for less |

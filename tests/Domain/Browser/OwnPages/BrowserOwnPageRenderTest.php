@@ -35,7 +35,7 @@ class BrowserOwnPageRenderTest extends TestCase
     {
         $this->signingKeyBefore = $_ENV[JWTPayload::ENV_HASH_KEY] ?? null;
         $_ENV[JWTPayload::ENV_HASH_KEY] = static::SIGNING_KEY;
-        Config::overrideSettingForTest(BrowserRendererService::SETTING_BACKEND_ALLOWED_PRIVATE_HOSTS, ['Preview.Example.Internal', '10.20.30.40', '*.example.internal', 'host:8080']);
+        Config::overrideSettingForTest(BrowserRendererService::SETTING_BACKEND_ALLOWED_PRIVATE_HOSTS, ['Preview.Example.Internal', '10.20.30.40', '*.example.internal', 'draft.example.internal:8080', '[FD00:0::05]:8443', 'FD00:0:0::7', 'https://scheme.example.internal', 'port.example.internal:0', 'path.example.internal/x', 'big.example.internal:65536']);
     }
 
     protected function tearDown(): void
@@ -70,10 +70,38 @@ class BrowserOwnPageRenderTest extends TestCase
     public function testTheAllowListHoldsExactHostsOnly(): void
     {
         $browserRendererService = new OwnPageBrowserRendererService();
-        self::assertSame(['preview.example.internal', '10.20.30.40'], $browserRendererService->getBackendAllowedPrivateHosts(), 'lower case; a wildcard or a port is left out');
+        self::assertSame(
+            ['preview.example.internal', '10.20.30.40', 'draft.example.internal:8080', '[fd00::5]:8443', 'fd00::7'],
+            $browserRendererService->getBackendAllowedPrivateHosts(),
+            'canonical forms; a wildcard, a scheme, a path or an invalid port is left out'
+        );
         self::assertTrue($browserRendererService->isBackendAllowedPrivateHost('https://PREVIEW.example.internal./draft'));
         self::assertFalse($browserRendererService->isBackendAllowedPrivateHost('https://other.preview.example.internal/'));
         self::assertFalse($browserRendererService->isBackendAllowedPrivateHost('ftp://10.20.30.40/'));
+    }
+
+    public function testAnEntryWithoutAPortOpens80And443AndAnEntryWithAPortThatPortAlone(): void
+    {
+        $browserRendererService = new OwnPageBrowserRendererService();
+        self::assertTrue($browserRendererService->isBackendAllowedPrivateHost('http://preview.example.internal/draft'));
+        self::assertTrue($browserRendererService->isBackendAllowedPrivateHost('https://preview.example.internal:443/draft'));
+        self::assertTrue($browserRendererService->isBackendAllowedPrivateHost('http://preview.example.internal:443/draft'), '443 is one of the default ports');
+        self::assertFalse($browserRendererService->isBackendAllowedPrivateHost('http://preview.example.internal:8080/draft'), 'a host without a port: 80 and 443 only');
+        self::assertFalse($browserRendererService->isBackendAllowedPrivateHost('http://10.20.30.40:9000/'));
+        self::assertTrue($browserRendererService->isBackendAllowedPrivateHost('http://draft.example.internal:8080/draft'));
+        self::assertFalse($browserRendererService->isBackendAllowedPrivateHost('http://draft.example.internal/draft'), 'an entry with a port: not 80');
+        self::assertFalse($browserRendererService->isBackendAllowedPrivateHost('https://draft.example.internal/draft'), 'nor 443');
+        self::assertFalse($browserRendererService->isBackendAllowedPrivateHost('http://draft.example.internal:8081/draft'));
+    }
+
+    public function testIpv6LiteralsAreComparedInTheirCanonicalForm(): void
+    {
+        $browserRendererService = new OwnPageBrowserRendererService();
+        self::assertTrue($browserRendererService->isBackendAllowedPrivateHost('https://[fd00::5]:8443/draft'));
+        self::assertTrue($browserRendererService->isBackendAllowedPrivateHost('https://[FD00:0000:0:0::5]:8443/draft'), 'another spelling of the same address');
+        self::assertFalse($browserRendererService->isBackendAllowedPrivateHost('https://[fd00::5]/draft'), 'the entry names port 8443 alone');
+        self::assertTrue($browserRendererService->isBackendAllowedPrivateHost('http://[fd00:0::0:7]/draft'));
+        self::assertFalse($browserRendererService->isBackendAllowedPrivateHost('http://[fd00::8]/draft'));
     }
 
     public function testAnAllowedPrivateHostIsRenderedWithASignedTokenOfExactlyItsUrl(): void

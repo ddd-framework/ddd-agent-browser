@@ -7,9 +7,11 @@
 // Guards of a render: Chrome's CDP layer on the page (every request and redirect hop, before it is sent), a context
 // route layer (refuses every request of another page — a popup — and checks the first URL of every request once more),
 // a popup guard (any other page of the context is closed), and the check of the address each answer came from (a page
-// rebound to a private address fails BLOCKED). WebSockets pass no interceptor (CDP Fetch does not pause them, and
-// Patchright's routeWebSocket stalls every socket without calling its handler): the port rule cannot reach them, the
-// NetworkPolicy does (80 / 443, public ranges), and nothing in the pod accepts a WebSocket upgrade on loopback. Camoufox has no CDP: its redirect
+// rebound to a private address fails BLOCKED). WebSockets pass no interceptor (CDP Fetch does not pause them,
+// Network.setBlockedURLs does not stop them, and Patchright's routeWebSocket stalls every socket without calling its
+// handler): the port rule cannot reach them, the NetworkPolicy does (80 / 443, public ranges) or, with the egress proxy,
+// the proxy (an own-page render bypasses it for the granted host on its ports alone), and nothing in the pod accepts a
+// WebSocket upgrade on loopback. Camoufox has no CDP: its redirect
 // hops are judged only after they were sent, which is why it is off by default.
 import { launchChrome, LOCALE, TIMEZONE } from './chrome.mjs';
 import { AddressGuard } from './guard.mjs';
@@ -110,7 +112,7 @@ export const camoufoxEnabledFromEnv = (env = process.env) => {
 
 export class PageRenderer {
   /**
-   * @param {{log: Function, sandbox: boolean, camoufoxEnabled: boolean, ownPage?: {hosts: Set<string>, key: Buffer}|null, lookup?: Function}} options
+   * @param {{log: Function, sandbox: boolean, camoufoxEnabled: boolean, ownPage?: {hosts: Map<string, Set<string>>, key: Buffer}|null, lookup?: Function}} options
    *   ownPage: ownPageSettingsFromEnv() (null: no own pages); lookup: the resolver of the address guard (tests stub it)
    */
   constructor({ log, sandbox, camoufoxEnabled, ownPage = null, lookup = dns.lookup }) {
@@ -195,7 +197,7 @@ export class PageRenderer {
     if (checked.refusal) return failure(OWN_PAGE_REFUSED, { refusal: checked.refusal });
     const resolved = await resolveOwnPageAddresses(checked.host, this.lookup);
     if (resolved.refusal) return failure(resolved.unresolvable ? 'UNRESOLVABLE' : OWN_PAGE_REFUSED, { refusal: resolved.refusal });
-    const ownPageGrant = { host: checked.host, port: checked.port, addresses: resolved.addresses };
+    const ownPageGrant = { host: checked.host, ports: checked.ports, addresses: resolved.addresses };
     return this.renderWithEngine('chrome', this.chrome, { ...job, ownPageGrant }, signal);
   }
 
@@ -222,7 +224,7 @@ export class PageRenderer {
     // with the egress proxy (Chrome only; Camoufox does not start with it): the render's own credential, revoked after it
     const egress = engine === 'chrome' ? createContextEgress(job.callerClass ?? 'dev', RENDER_CONTEXT_CREDENTIAL_SECONDS) : null;
     // an own page is reached directly: the egress proxy refuses every private address (the NetworkPolicy must let it out)
-    if (egress) contextOptions.proxy = job.ownPageGrant ? proxyOptionWithDirectHost(egress.proxy, job.ownPageGrant.host) : egress.proxy;
+    if (egress) contextOptions.proxy = job.ownPageGrant ? proxyOptionWithDirectHost(egress.proxy, job.ownPageGrant.host, job.ownPageGrant.ports) : egress.proxy;
     const context = await browser.newContext(contextOptions);
     const state = { blocked: false, unresolvable: false, redirectBlocked: false, tooManyRedirects: false, tooLarge: false, mainDocumentRequests: 0, transferBytes: 0, inflight: 0, lastNetworkActivity: Date.now() };
     const abortRender = () => context.close().catch(() => {});

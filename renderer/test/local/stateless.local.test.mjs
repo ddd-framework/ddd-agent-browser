@@ -1,7 +1,8 @@
 // The stateless render with `readWindowValue` and an own page, in a real headless Chrome in this process:
 // `npm run test:local` (needs Google Chrome installed; no image, no Xvfb). The page and the image come from ONE load;
 // innerWidth is the requested width; a 10,000 px page is captured whole at 1x. The own-page part needs a private IPv4
-// address of this machine (a LAN address) and is skipped without one.
+// address of this machine (a LAN address) and is skipped without one. The egress-proxy bypass of an own page is checked
+// against a stand-in proxy: only the granted host on its port goes direct, a WebSocket to another port reaches the proxy.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -13,7 +14,7 @@ const { chromium } = await import('patchright');
 const { chromeArguments } = await import('../../lib/chrome-arguments.mjs');
 const { PageRenderer } = await import('../../lib/renderer.mjs');
 const { validateScreenshotJob } = await import('../../lib/job.mjs');
-const { OWN_PAGE_TOKEN_PURPOSE } = await import('../../lib/own-page.mjs');
+const { OWN_PAGE_TOKEN_PURPOSE, proxyOptionWithDirectHost } = await import('../../lib/own-page.mjs');
 
 const OWN_PAGE_HOST = 'preview.example.com';
 const KEY = crypto.createHmac('sha256', 'local-test-base-key-0123456789').update(`ddd-jwt-purpose:${OWN_PAGE_TOKEN_PURPOSE}`).digest();
@@ -67,7 +68,7 @@ before(async () => {
     throw Object.assign(new Error('not found'), { code: 'ENOTFOUND' });
   };
   renderer = new PageRenderer({ log: () => {}, sandbox: true, camoufoxEnabled: false, lookup,
-    ownPage: { hosts: new Set([OWN_PAGE_HOST]), key: KEY } });
+    ownPage: { hosts: new Map([[OWN_PAGE_HOST, new Set([String(port)])]]), key: KEY } });
   await renderer.start(browser);
 });
 
@@ -131,4 +132,40 @@ test('own page: the private host renders with a token of exactly its URL; withou
   const leaveUrl = `http://${OWN_PAGE_HOST}:${port}/leave`;
   const leaving = await render({ ...job, url: leaveUrl, ownPageToken: signToken({ url: leaveUrl, expiresAt, jwtPurpose: OWN_PAGE_TOKEN_PURPOSE }) });
   assert.equal(leaving.reason, 'REDIRECT_BLOCKED', 'the main document never leaves the own host');
+});
+
+test('own page bypass: Chrome reaches the granted host directly on its port alone; HTTP and WebSockets to another port go to the egress proxy', async () => {
+  const seen = [];
+  const upgradeServer = port => {
+    const target = http.createServer((request, response) => { seen.push(`direct ${port()} http ${request.url}`); response.writeHead(200, { 'Content-Type': 'text/html' }); response.end('<!doctype html><p>own</p>'); });
+    target.on('upgrade', (request, socket) => { seen.push(`direct ${port()} ws ${request.url}`); socket.destroy(); });
+    return target;
+  };
+  const granted = upgradeServer(() => 'granted');
+  const other = upgradeServer(() => 'other');
+  const proxy = http.createServer((request, response) => { seen.push(`proxy http ${request.url}`); response.writeHead(403); response.end(); });
+  proxy.on('connect', (request, socket) => { seen.push(`proxy connect ${request.url}`); socket.end('HTTP/1.1 403 Forbidden\r\n\r\n'); });
+  for (const server of [granted, other, proxy]) await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const [grantedPort, otherPort, proxyPort] = [granted, other, proxy].map(server => server.address().port);
+  const proxied = await chromium.launch({ channel: 'chrome', headless: true, args: [`--host-resolver-rules=MAP ${OWN_PAGE_HOST} 127.0.0.1`], proxy: { server: `http://127.0.0.1:${proxyPort}` } });
+  try {
+    const context = await proxied.newContext({ proxy: proxyOptionWithDirectHost({ server: `http://127.0.0.1:${proxyPort}`, bypass: '<-loopback>' }, OWN_PAGE_HOST, [String(grantedPort)]) });
+    const page = await context.newPage();
+    await page.goto(`http://${OWN_PAGE_HOST}:${grantedPort}/draft`);
+    await page.evaluate(async ([host, grantedPort, otherPort]) => {
+      const open = url => new Promise(resolve => { const socket = new WebSocket(url); socket.onerror = socket.onclose = socket.onopen = () => resolve(); setTimeout(resolve, 2000); });
+      await open(`ws://${host}:${grantedPort}/live`);
+      await open(`ws://${host}:${otherPort}/live`);
+      await fetch(`http://${host}:${otherPort}/other`).catch(() => {});
+    }, [OWN_PAGE_HOST, grantedPort, otherPort]);
+  } finally {
+    await proxied.close();
+    for (const server of [granted, other, proxy]) server.close();
+  }
+  const ours = seen.filter(line => line.startsWith('direct') || line.includes(OWN_PAGE_HOST));
+  assert.ok(ours.includes('direct granted http /draft'), JSON.stringify(ours));
+  assert.ok(ours.includes('direct granted ws /live'), 'a WebSocket on the granted port goes direct');
+  assert.ok(ours.includes(`proxy connect ${OWN_PAGE_HOST}:${otherPort}`), 'a WebSocket on another port of the host goes to the proxy');
+  assert.ok(ours.includes(`proxy http http://${OWN_PAGE_HOST}:${otherPort}/other`), 'HTTP on another port goes to the proxy');
+  assert.ok(!ours.some(line => line.startsWith('direct other')), 'nothing reached the other port directly');
 });

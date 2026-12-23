@@ -7,8 +7,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  checkOwnPageRequest, isOpenableOwnPageAddress, statelessRouteFeatures, OWN_PAGE_TOKEN_PURPOSE, ownPageSettingsFromEnv, proxyOptionWithDirectHost,
-  resolveOwnPageAddresses, verifyOwnPageToken,
+  canonicalHost, checkOwnPageRequest, isOpenableOwnPageAddress, normaliseAddress, statelessRouteFeatures, OWN_PAGE_TOKEN_PURPOSE, ownPageSettingsFromEnv,
+  parseOwnPageHostEntry, proxyOptionWithDirectHost, resolveOwnPageAddresses, verifyOwnPageToken,
 } from '../lib/own-page.mjs';
 import { AddressGuard } from '../lib/guard.mjs';
 import { validateScreenshotJob } from '../lib/job.mjs';
@@ -29,26 +29,59 @@ const signToken = (claims, { key = KEY, header = { typ: 'JWT', alg: 'HS256' } } 
 };
 const ownPageClaims = (url, fields = {}) => ({ url, expiresAt: NOW + 120, jwtPurpose: OWN_PAGE_TOKEN_PURPOSE, ...fields });
 
-const SETTINGS = { hosts: new Set(['preview.example.com', '10.20.30.40']), key: KEY };
+const SETTINGS = { hosts: new Map([['preview.example.com', new Set(['80', '443', '8080'])], ['10.20.30.40', new Set(['80', '443'])], ['fd00::5', new Set(['8443'])]]), key: KEY };
 
-test('own page settings: unset is none; half a setting, a wildcard, a port or a loopback entry stop the start; the key from a file', () => {
+/** The environment of a stateless renderer behind the egress proxy (the only place own pages run). */
+const OWN_PAGE_ENV = { RENDER_ROLE: 'stateless', RENDER_EGRESS_PROXY_URL: 'http://egress-proxy:3128' };
+
+test('own page settings: unset is none; half a setting, a wildcard, a bad port or a loopback entry stop the start; the key from a file', () => {
   assert.equal(ownPageSettingsFromEnv({}), null);
-  assert.throws(() => ownPageSettingsFromEnv({ RENDER_OWN_PAGE_HOSTS: 'preview.example.com' }), /without RENDER_OWN_PAGE_TOKEN_KEY/);
-  assert.throws(() => ownPageSettingsFromEnv({ RENDER_OWN_PAGE_TOKEN_KEY: KEY.toString('hex') }), /without RENDER_OWN_PAGE_HOSTS/);
-  assert.throws(() => ownPageSettingsFromEnv({ RENDER_OWN_PAGE_HOSTS: 'preview.example.com', RENDER_OWN_PAGE_TOKEN_KEY: 'short' }), /64 hex/);
   const key = KEY.toString('hex');
-  assert.throws(() => ownPageSettingsFromEnv({ RENDER_OWN_PAGE_HOSTS: '*.example.com', RENDER_OWN_PAGE_TOKEN_KEY: key }), /wildcards/);
-  assert.throws(() => ownPageSettingsFromEnv({ RENDER_OWN_PAGE_HOSTS: 'preview.example.com:8080', RENDER_OWN_PAGE_TOKEN_KEY: key }), /no host name/);
-  assert.throws(() => ownPageSettingsFromEnv({ RENDER_OWN_PAGE_HOSTS: '127.0.0.1', RENDER_OWN_PAGE_TOKEN_KEY: key }), /loopback/);
-  assert.throws(() => ownPageSettingsFromEnv({ RENDER_OWN_PAGE_HOSTS: 'localhost', RENDER_OWN_PAGE_TOKEN_KEY: key }), /no host name/);
-  const settings = ownPageSettingsFromEnv({ RENDER_OWN_PAGE_HOSTS: ' Preview.Example.com , 10.20.30.40 ', RENDER_OWN_PAGE_TOKEN_KEY: key });
-  assert.deepEqual([...settings.hosts], ['preview.example.com', '10.20.30.40']);
+  const env = fields => ({ ...OWN_PAGE_ENV, ...fields });
+  assert.throws(() => ownPageSettingsFromEnv(env({ RENDER_OWN_PAGE_HOSTS: 'preview.example.com' })), /without RENDER_OWN_PAGE_TOKEN_KEY/);
+  assert.throws(() => ownPageSettingsFromEnv(env({ RENDER_OWN_PAGE_TOKEN_KEY: key })), /without RENDER_OWN_PAGE_HOSTS/);
+  assert.throws(() => ownPageSettingsFromEnv(env({ RENDER_OWN_PAGE_HOSTS: 'preview.example.com', RENDER_OWN_PAGE_TOKEN_KEY: 'short' })), /64 hex/);
+  assert.throws(() => ownPageSettingsFromEnv(env({ RENDER_OWN_PAGE_HOSTS: '*.example.com', RENDER_OWN_PAGE_TOKEN_KEY: key })), /wildcards/);
+  for (const badPort of ['preview.example.com:0', 'preview.example.com:65536', 'preview.example.com:', '[fd00::5]:99999']) {
+    assert.throws(() => ownPageSettingsFromEnv(env({ RENDER_OWN_PAGE_HOSTS: badPort, RENDER_OWN_PAGE_TOKEN_KEY: key })), /no valid port/, badPort);
+  }
+  for (const noHost of ['https://preview.example.com', 'preview.example.com/path', 'localhost', '[preview.example.com]:80', 'a:b:c', 'preview.example.com:80a']) {
+    assert.throws(() => ownPageSettingsFromEnv(env({ RENDER_OWN_PAGE_HOSTS: noHost, RENDER_OWN_PAGE_TOKEN_KEY: key })), /no host name/, noHost);
+  }
+  for (const neverOpened of ['127.0.0.1', '[::1]:8080', '169.254.169.254', '[fd00:ec2::254]', '100.100.100.200', '64:ff9b::a14:1e28', '[::ffff:7f00:1]']) {
+    assert.throws(() => ownPageSettingsFromEnv(env({ RENDER_OWN_PAGE_HOSTS: neverOpened, RENDER_OWN_PAGE_TOKEN_KEY: key })), /loopback, link-local, multicast, metadata or NAT64/, neverOpened);
+  }
+  const settings = ownPageSettingsFromEnv(env({ RENDER_OWN_PAGE_HOSTS: ' Preview.Example.com , 10.20.30.40, preview.example.com:8080, [FD00:0:0::05]:8443 ', RENDER_OWN_PAGE_TOKEN_KEY: key }));
+  assert.deepEqual([...settings.hosts.keys()], ['preview.example.com', '10.20.30.40', 'fd00::5'], 'IPv6 in its canonical form');
+  assert.deepEqual([...settings.hosts.get('preview.example.com')], ['80', '443', '8080'], 'a host without a port opens 80 and 443, an entry with one adds that port');
+  assert.deepEqual([...settings.hosts.get('fd00::5')], ['8443']);
   assert.ok(settings.key.equals(KEY));
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'own-page-key-'));
   fs.writeFileSync(path.join(directory, 'key'), `${key}\n`);
-  const fromFile = ownPageSettingsFromEnv({ RENDER_OWN_PAGE_HOSTS: 'preview.example.com', RENDER_OWN_PAGE_TOKEN_KEY_FILE: path.join(directory, 'key') });
+  const fromFile = ownPageSettingsFromEnv(env({ RENDER_OWN_PAGE_HOSTS: 'preview.example.com', RENDER_OWN_PAGE_TOKEN_KEY_FILE: path.join(directory, 'key') }));
   assert.ok(fromFile.key.equals(KEY));
   assert.ok(isSecretVariable('RENDER_OWN_PAGE_TOKEN_KEY') && isSecretVariable('RENDER_OWN_PAGE_TOKEN_KEY_FILE'), 'forgotten after the start like every secret');
+});
+
+test('own page settings: only on a stateless renderer behind the egress proxy; the role all or no proxy stops the start', () => {
+  const settings = { RENDER_OWN_PAGE_HOSTS: 'preview.example.com', RENDER_OWN_PAGE_TOKEN_KEY: KEY.toString('hex') };
+  assert.ok(ownPageSettingsFromEnv({ ...settings, RENDER_EGRESS_PROXY_URL: 'http://egress-proxy:3128' }), 'RENDER_ROLE unset is stateless');
+  assert.throws(() => ownPageSettingsFromEnv({ ...settings, ...OWN_PAGE_ENV, RENDER_ROLE: 'all' }), /needs RENDER_ROLE=stateless, not "all"/);
+  assert.throws(() => ownPageSettingsFromEnv({ ...settings, ...OWN_PAGE_ENV, RENDER_ROLE: 'session' }), /needs RENDER_ROLE=stateless/);
+  assert.throws(() => ownPageSettingsFromEnv({ ...settings, RENDER_ROLE: 'stateless' }), /needs the egress proxy \(RENDER_EGRESS_PROXY_URL\)/);
+  assert.throws(() => ownPageSettingsFromEnv({ ...settings, RENDER_ROLE: 'stateless', RENDER_EGRESS_PROXY_URL: ' ' }), /needs the egress proxy/);
+  assert.equal(ownPageSettingsFromEnv({ RENDER_ROLE: 'all' }), null, 'no own pages: every role and no proxy as before');
+});
+
+test('own page hosts: entries and IP literals compare in their canonical form', () => {
+  assert.deepEqual(parseOwnPageHostEntry('Preview.Example.com.'), { host: 'preview.example.com', ports: ['80', '443'] });
+  assert.deepEqual(parseOwnPageHostEntry('preview.example.com:08080'), { host: 'preview.example.com', ports: ['8080'] });
+  assert.deepEqual(parseOwnPageHostEntry('FD00:0000::0005'), { host: 'fd00::5', ports: ['80', '443'] }, 'a bare IPv6 literal has no port');
+  assert.deepEqual(parseOwnPageHostEntry('[fd00::5]:443'), { host: 'fd00::5', ports: ['443'] });
+  assert.equal(canonicalHost('[2001:DB8:0:0:1:0:0:1]'), '2001:db8::1:0:0:1');
+  assert.equal(canonicalHost('[::ffff:10.20.30.40]'), '::ffff:a14:1e28');
+  assert.equal(normaliseAddress('::ffff:a14:1e28'), '10.20.30.40', 'an IPv4-mapped address is judged as its IPv4 address');
+  assert.equal(normaliseAddress('[::FFFF:10.20.30.40]'), '10.20.30.40');
 });
 
 test('own page token: a token of the backend verifies; another key, purpose, algorithm, expiry or a long life is refused', () => {
@@ -76,8 +109,12 @@ test('own page token: a token of the backend verifies; another key, purpose, alg
 test('own page request: the token must name exactly the request URL on a host of the deployment list', () => {
   const options = { nowSeconds: NOW };
   const job = url => ({ url: new URL(url).href, ownPageToken: signToken(ownPageClaims(url)) });
-  assert.deepEqual(checkOwnPageRequest(job('https://preview.example.com/drafts/7'), SETTINGS, options), { host: 'preview.example.com', port: '', url: 'https://preview.example.com/drafts/7' });
-  assert.deepEqual(checkOwnPageRequest(job('http://preview.example.com:8080/draft'), SETTINGS, options).port, '8080');
+  assert.deepEqual(checkOwnPageRequest(job('https://preview.example.com/drafts/7'), SETTINGS, options), { host: 'preview.example.com', ports: ['80', '443', '8080'], url: 'https://preview.example.com/drafts/7' });
+  assert.equal(checkOwnPageRequest(job('http://preview.example.com:8080/draft'), SETTINGS, options).host, 'preview.example.com');
+  assert.match(checkOwnPageRequest(job('http://preview.example.com:9000/draft'), SETTINGS, options).refusal, /port is not one/, 'a port the entry does not name');
+  assert.match(checkOwnPageRequest(job('http://10.20.30.40:8080/draft'), SETTINGS, options).refusal, /port is not one/, 'a host without a port opens 80 and 443 only');
+  assert.deepEqual(checkOwnPageRequest(job('https://[FD00:0::5]:8443/draft'), SETTINGS, options).ports, ['8443'], 'an IPv6 literal in another spelling is the same host');
+  assert.match(checkOwnPageRequest(job('https://[fd00::5]/draft'), SETTINGS, options).refusal, /port is not one/);
   assert.match(checkOwnPageRequest(job('https://preview.example.com/'), null, options).refusal, /opens no own pages/);
   assert.match(checkOwnPageRequest(job('https://internal.example.com/'), SETTINGS, options).refusal, /not one of this renderer/);
   const otherUrl = { url: 'https://preview.example.com/other', ownPageToken: signToken(ownPageClaims('https://preview.example.com/drafts/7')) };
@@ -97,19 +134,30 @@ test('own page addresses: resolved once and pinned; loopback, link-local and met
   assert.equal(isOpenableOwnPageAddress('::1'), false);
   assert.equal(isOpenableOwnPageAddress('::ffff:127.0.0.1'), false);
   assert.equal(isOpenableOwnPageAddress('fd00::1'), true);
+  for (const metadata of ['fd00:ec2::254', '100.100.100.200', '64:ff9b::a9fe:a9fe', '64:ff9b:1::a00:1', '::ffff:a9fe:a9fe', '168.63.129.16']) {
+    assert.equal(isOpenableOwnPageAddress(metadata), false, metadata);
+  }
+  assert.match((await resolveOwnPageAddresses('preview.example.com', lookupTo(['fd00:ec2::254']))).refusal, /loopback/, 'AWS IPv6 IMDS');
 });
 
-test('guard with an own-page grant: only the granted host at its pinned addresses and port; every other private target stays blocked', async () => {
+test('guard with an own-page grant: only the granted host at its pinned addresses and ports; every other private target stays blocked', async () => {
   const answers = { 'preview.example.com': ['10.1.2.3'], 'other.example.com': ['10.1.2.3'], 'www.example.com': ['93.184.215.14'] };
   const lookup = async host => {
     if (!answers[host]) throw Object.assign(new Error('nx'), { code: 'ENOTFOUND' });
     return answers[host].map(address => ({ address, family: 4 }));
   };
-  const grant = { host: 'preview.example.com', port: '8080', addresses: new Set(['10.1.2.3']) };
+  const grant = { host: 'preview.example.com', ports: ['8080'], addresses: new Set(['10.1.2.3']) };
   const guard = new AddressGuard(lookup, { ownPageGrant: grant });
   assert.equal(await guard.classifyUrl('http://preview.example.com:8080/draft'), 'PUBLIC');
-  assert.equal(await guard.classifyUrl('https://preview.example.com/style.css'), 'PUBLIC');
+  assert.equal(await guard.classifyUrl('https://preview.example.com/style.css'), 'BLOCKED', 'an entry with a port opens that port alone, not 443');
+  assert.equal(await guard.classifyUrl('http://preview.example.com/'), 'BLOCKED', 'nor 80');
   assert.equal(await guard.classifyUrl('http://preview.example.com:9000/'), 'BLOCKED', 'another port of the host');
+  assert.equal(await guard.classifyWebSocketUrl('ws://preview.example.com:8080/live'), 'PUBLIC', 'a WebSocket on the granted port');
+  assert.equal(await guard.classifyWebSocketUrl('ws://preview.example.com:9000/live'), 'BLOCKED', 'a WebSocket on another port');
+  assert.equal(guard.checkConnectedEndpoint({ url: 'http://preview.example.com:8080/', address: '10.1.2.3', port: 443 }), 'BLOCKED', 'connected on a port outside the grant');
+  const defaultPorts = new AddressGuard(lookup, { ownPageGrant: { host: 'preview.example.com', ports: ['80', '443'], addresses: new Set(['10.1.2.3']) } });
+  assert.equal(await defaultPorts.classifyUrl('https://preview.example.com/style.css'), 'PUBLIC');
+  assert.equal(await defaultPorts.classifyUrl('http://preview.example.com:8080/'), 'BLOCKED', 'a host without a port: 80 and 443 only');
   assert.equal(await guard.classifyUrl('http://other.example.com/'), 'BLOCKED', 'another name at the same private address');
   assert.equal(await guard.classifyUrl('http://10.1.2.3:8080/'), 'BLOCKED', 'the address itself is no grant');
   assert.equal(await guard.classifyUrl('https://www.example.com/font.woff2'), 'PUBLIC', 'public resources keep the public rule');
@@ -125,10 +173,11 @@ test('guard with an own-page grant: only the granted host at its pinned addresse
   assert.equal(await new AddressGuard(lookup).classifyUrl('http://preview.example.com/'), 'BLOCKED');
 });
 
-test('own page with the egress proxy: the context reaches the granted host directly, nothing else bypasses the proxy', () => {
-  const option = proxyOptionWithDirectHost({ server: 'http://proxy:3128', username: 'u', password: 'p', bypass: '<-loopback>' }, 'preview.example.com');
-  assert.equal(option.bypass, '<-loopback>,preview.example.com');
-  assert.equal(proxyOptionWithDirectHost({ bypass: '<-loopback>' }, 'fd00::5').bypass, '<-loopback>,[fd00::5]');
+test('own page with the egress proxy: the context reaches the granted host directly on its ports alone, nothing else bypasses the proxy', () => {
+  const option = proxyOptionWithDirectHost({ server: 'http://proxy:3128', username: 'u', password: 'p', bypass: '<-loopback>' }, 'preview.example.com', ['80', '443']);
+  assert.equal(option.bypass, '<-loopback>,preview.example.com:80,preview.example.com:443');
+  assert.equal(option.server, 'http://proxy:3128');
+  assert.equal(proxyOptionWithDirectHost({ bypass: '<-loopback>' }, 'fd00::5', ['8443']).bypass, '<-loopback>,[fd00::5]:8443');
 });
 
 test('screenshot job: readWindowValue takes one property name only; its wait and size never above the deployment; ownPageToken is a bounded string', () => {

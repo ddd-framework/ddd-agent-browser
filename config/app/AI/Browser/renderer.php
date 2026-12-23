@@ -32,7 +32,8 @@ return [
     // seconds the health probe of app:agent-browser:check-renderer may take
     'healthTimeoutSeconds' => 10,
     // non-public hosts of the backend's OWN pages (a draft preview on an internal name), e.g. ['preview.example.internal']:
-    // exact host names or IP literals, no wildcards. Honoured only by BrowserRendererService::renderOwnPage(), which sends
+    // exact host names or IP literals, no wildcards; 'host' is reached on 80 and 443, 'host:port' / '[ipv6]:port' on that
+    // port alone. Honoured only by BrowserRendererService::renderOwnPage(), which sends
     // a signed own-page token; never for a URL of a conversation, a tool argument or a model. The renderer opens a host
     // only when its own RENDER_OWN_PAGE_HOSTS names it too (README › "Own pages on non-public hosts")
     'backendAllowedPrivateHosts' => [],

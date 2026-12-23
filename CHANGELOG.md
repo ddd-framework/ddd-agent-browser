@@ -17,22 +17,30 @@
   - Renderer, own pages: `ownPageToken` opens ONE non-public host when the deployment's `RENDER_OWN_PAGE_HOSTS` names
     it and the token (a `JWTPayload` purpose token `agentbrowser.own-page` of the backend, claim `url` = the request
     URL, ≤ 900 s) verifies with `RENDER_OWN_PAGE_TOKEN_KEY(_FILE)`, the purpose's derived key. The host's addresses are
-    pinned at the start of the render (loopback, link-local and metadata never), the main document stays on the host
-    (`REDIRECT_BLOCKED`), Chrome only. Refusal `OWN_PAGE_REFUSED` with `refusal`. With the egress proxy the context
-    reaches that host directly.
+    pinned at the start of the render (loopback, link-local, metadata — AWS IPv6 `fd00:ec2::254`, Alibaba
+    `100.100.100.200` included — and NAT64 never), the main document stays on the host (`REDIRECT_BLOCKED`), Chrome
+    only. Refusal `OWN_PAGE_REFUSED` with `refusal`. Entries carry an optional port (`host` = 80 and 443, `host:port` /
+    `[ipv6]:port` = that port alone; the token URL's port must match); IP literals compare in their canonical form.
+    Own pages run only on `RENDER_ROLE=stateless` behind the egress proxy: with the role `all` / `session` or without
+    `RENDER_EGRESS_PROXY_URL` the start stops. The own-page context bypasses the proxy for the granted host on its
+    ports alone (Chrome bypass `host:port`), so HTTP and WebSockets to any other host or port go to the proxy, which
+    refuses private addresses.
   - PHP: `BrowserRendererService::renderOwnPage(BrowserOwnPageRenderRequest)` → `BrowserPageScreenshot` with
     `windowValueJson`, `windowValueReason`, `viewportInnerWidth`, `devicePixelRatio`, `getWindowValue()`; never cached.
-    Setting `AI.Browser.renderer.backendAllowedPrivateHosts` (default `[]`, exact hosts) honoured only there;
+    Setting `AI.Browser.renderer.backendAllowedPrivateHosts` (default `[]`, exact hosts with an optional port, the same
+    forms as `RENDER_OWN_PAGE_HOSTS`, `BACKEND_ALLOWED_PRIVATE_HOST_DEFAULT_PORTS`) honoured only there;
     `ownPageTimeoutSeconds` (90). `getStatelessFeatures()` / `hasStatelessFeature()`; `ArgusBrowserPageScreenshot`
     sends `maxPageHeight`, `readWindowValue…` and `ownPageToken` only when set. Contract constants
     `FEATURE_WINDOW_VALUE`, `FEATURE_OWN_PAGE_HOSTS`, the `REASON_WINDOW_VALUE_*` and `REASON_OWN_PAGE_REFUSED`,
     `OWN_PAGE_TOKEN_PURPOSE`, `isValidWindowValueName()`; `BrowserPageScreenshot::REASON_FEATURE_UNAVAILABLE`.
     Sessions, page tools, downloads and every URL of a conversation, a tool or a model keep refusing these hosts.
   - **Host steps (only to use own pages):** list the hosts in `AI.Browser.renderer.backendAllowedPrivateHosts` and in
-    the stateless renderer's `RENDER_OWN_PAGE_HOSTS`; mount the derived key (renderer/README.md › "Screenshot" › Own
-    pages: `openssl dgst -sha256 -hmac "$APP_SECURITY_JWT_SIGNING_KEY"` over `ddd-jwt-purpose:agentbrowser.own-page`)
-    as `RENDER_OWN_PAGE_TOKEN_KEY_FILE`; allow the renderer pods' egress to the host's address and port in the
-    NetworkPolicy. Deploy the renderer image first, then the PHP release. No schema change.
+    the stateless renderer's `RENDER_OWN_PAGE_HOSTS` (with the port when it is not 80 / 443); run that renderer with
+    `RENDER_ROLE=stateless` and the egress proxy; mount the derived key (renderer/README.md › "Screenshot" › Own pages:
+    HMAC-SHA256 of `ddd-jwt-purpose:agentbrowser.own-page` keyed with `APP_SECURITY_JWT_SIGNING_KEY`, computed from the
+    environment, never with the key on a command line) as `RENDER_OWN_PAGE_TOKEN_KEY_FILE`; allow the renderer pods'
+    egress to the host's address and port in the NetworkPolicy. Deploy the renderer image first, then the PHP release.
+    No schema change.
 
 ## 1.2.2
 

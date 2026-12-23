@@ -658,7 +658,7 @@ class BrowserRendererService extends Service
         return $browserRendererHealth;
     }
 
-    /** @var string The setting of the backend's own non-public hosts (exact host names or IP literals, no wildcards) */
+    /** @var string The setting of the backend's own non-public hosts (exact host names or IP literals, optional port, no wildcards) */
     public const string SETTING_BACKEND_ALLOWED_PRIVATE_HOSTS = 'AI.Browser.renderer.backendAllowedPrivateHosts';
 
     /** @var string The setting of how long PHP waits for one own-page render */
@@ -667,9 +667,14 @@ class BrowserRendererService extends Service
     /** @var int Default of `AI.Browser.renderer.ownPageTimeoutSeconds`: page load, the value's wait and a tall capture */
     public const int DEFAULT_OWN_PAGE_TIMEOUT_SECONDS = 90;
 
+    /** @var int[] The ports an allowed private host without a port of its own is reached on */
+    public const array BACKEND_ALLOWED_PRIVATE_HOST_DEFAULT_PORTS = [80, 443];
+
     /**
-     * The non-public hosts the backend may render its OWN pages on (`AI.Browser.renderer.backendAllowedPrivateHosts`):
-     * exact host names or IP literals, lower case; an entry with a wildcard, a port, a scheme or a path is left out.
+     * The non-public hosts the backend may render its OWN pages on (`AI.Browser.renderer.backendAllowedPrivateHosts`),
+     * each in its canonical form: a host name lower case without a trailing dot, an IP literal as `inet_ntop()` writes
+     * it, and an explicit port when the entry names one (`host:port`, `[ipv6]:port`). `host` is reached on 80 and 443,
+     * `host:port` on that port alone. An entry with a wildcard, a scheme, a path or an invalid port is left out.
      * Honoured only by {@see renderOwnPage()}; every other path (sessions, page tools, downloads) keeps refusing them.
      * @return string[]
      */
@@ -678,20 +683,17 @@ class BrowserRendererService extends Service
         $configuredHosts = Config::getSetting(static::SETTING_BACKEND_ALLOWED_PRIVATE_HOSTS);
         $allowedHosts = [];
         foreach (is_array($configuredHosts) ? $configuredHosts : [] as $configuredHost) {
-            if (!is_string($configuredHost)) {
-                continue;
-            }
-            $host = static::normaliseHost($configuredHost);
-            $isHostName = preg_match('/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/', $host) === 1;
-            if ($host !== '' && ($isHostName || filter_var($host, FILTER_VALIDATE_IP) !== false)) {
-                $allowedHosts[] = $host;
+            $allowedHost = is_string($configuredHost) ? static::parseAllowedPrivateHostEntry($configuredHost) : null;
+            if ($allowedHost !== null) {
+                $allowedHosts[] = $allowedHost;
             }
         }
         return array_values(array_unique($allowedHosts));
     }
 
     /**
-     * Whether `$url` is http(s) on one of {@see getBackendAllowedPrivateHosts()} (exact host, any case).
+     * Whether `$url` is http(s) on one of {@see getBackendAllowedPrivateHosts()}: the exact host (any case, an IP
+     * literal in any spelling) on the port of its entry, or on 80 / 443 for an entry without a port.
      * @param string $url
      * @return bool
      */
@@ -702,13 +704,77 @@ class BrowserRendererService extends Service
             return false;
         }
         $host = static::normaliseHost((string)parse_url($url, PHP_URL_HOST));
-        return $host !== '' && in_array($host, $this->getBackendAllowedPrivateHosts(), true);
+        if ($host === '') {
+            return false;
+        }
+        $explicitPort = parse_url($url, PHP_URL_PORT);
+        $port = is_int($explicitPort) ? $explicitPort : ($scheme === 'https' ? 443 : 80);
+        $matchingEntries = [static::formatAllowedPrivateHostEntry($host, $port)];
+        if (in_array($port, static::BACKEND_ALLOWED_PRIVATE_HOST_DEFAULT_PORTS, true)) {
+            $matchingEntries[] = static::formatAllowedPrivateHostEntry($host, null);
+        }
+        return array_intersect($matchingEntries, $this->getBackendAllowedPrivateHosts()) !== [];
     }
 
-    /** A host lower case, without IPv6 brackets and a trailing dot */
+    /**
+     * One entry of `AI.Browser.renderer.backendAllowedPrivateHosts` in its canonical form, else null: `host`,
+     * `host:port`, an IP literal, `[ipv6]:port` (a bare IPv6 literal has no port). The renderer's `RENDER_OWN_PAGE_HOSTS`
+     * reads the same forms.
+     * @param string $entry
+     * @return string|null
+     */
+    protected static function parseAllowedPrivateHostEntry(string $entry): ?string
+    {
+        $text = strtolower(trim($entry));
+        $port = null;
+        if (preg_match('/^\[([^\]]+)\](?::([^:]*))?$/', $text, $bracketedMatch) === 1) {
+            $hostText = $bracketedMatch[1];
+            $portText = $bracketedMatch[2] ?? null;
+            if (filter_var($hostText, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) === false) {
+                return null;
+            }
+        } elseif (filter_var($text, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false) {
+            $hostText = $text;
+            $portText = null;
+        } elseif (preg_match('/^([^:]+)(?::([^:]*))?$/', $text, $hostMatch) === 1) {
+            $hostText = $hostMatch[1];
+            $portText = $hostMatch[2] ?? null;
+        } else {
+            return null;
+        }
+        if ($portText !== null) {
+            if (preg_match('/^\d{1,5}$/', $portText) !== 1 || (int)$portText < 1 || (int)$portText > 65535) {
+                return null;
+            }
+            $port = (int)$portText;
+        }
+        $host = static::normaliseHost($hostText);
+        $isHostName = preg_match('/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/', $host) === 1;
+        if ($host === '' || (!$isHostName && filter_var($host, FILTER_VALIDATE_IP) === false)) {
+            return null;
+        }
+        return static::formatAllowedPrivateHostEntry($host, $port);
+    }
+
+    /** A canonical host with an optional port as an allow-list entry (`host`, `host:port`, `[ipv6]:port`) */
+    protected static function formatAllowedPrivateHostEntry(string $host, ?int $port): string
+    {
+        if ($port === null) {
+            return $host;
+        }
+        return (str_contains($host, ':') ? '[' . $host . ']' : $host) . ':' . $port;
+    }
+
+    /** A host lower case, without IPv6 brackets and a trailing dot; an IP literal in its canonical form (`inet_ntop()`) */
     protected static function normaliseHost(string $host): string
     {
-        return rtrim(trim(strtolower(trim($host)), '[]'), '.');
+        $host = rtrim(trim(strtolower(trim($host)), '[]'), '.');
+        if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
+            $packedAddress = inet_pton($host);
+            $canonicalAddress = $packedAddress === false ? false : inet_ntop($packedAddress);
+            return $canonicalAddress === false ? $host : strtolower($canonicalAddress);
+        }
+        return $host;
     }
 
     /**

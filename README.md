@@ -441,25 +441,27 @@ $pageMetrics = $pageScreenshot->getWindowValue();            // third-party data
   the stateless renderer does not name `windowValue` or `ownPageHosts`, `BrowserRendererService::getStatelessFeatures()` /
   `hasStatelessFeature()`, probed like the session features).
 - **Non-public hosts, backend path only:** the setting `AI.Browser.renderer.backendAllowedPrivateHosts`
-  (`config/app/AI/Browser/renderer.php`, default `[]`; exact host names or IP literals, a wildcard or a port is left
-  out; `BrowserRendererService::getBackendAllowedPrivateHosts()`, `isBackendAllowedPrivateHost()`). Only
+  (`config/app/AI/Browser/renderer.php`, default `[]`; exact host names or IP literals with an optional port:
+  `host` is reached on 80 and 443, `host:port` / `[ipv6]:port` on that port alone, the URL's port must match; IP
+  literals compare in their canonical form; a wildcard, a scheme, a path or an invalid port is left out;
+  `BrowserRendererService::getBackendAllowedPrivateHosts()`, `isBackendAllowedPrivateHost()`,
+  `BrowserRendererService::BACKEND_ALLOWED_PRIVATE_HOST_DEFAULT_PORTS`). Only
   `renderOwnPage()` honours it: it signs an own-page token (`JWTPayload` purpose
   `BrowserRendererContract::OWN_PAGE_TOKEN_PURPOSE`, claim `url`, `BrowserRendererContract::OWN_PAGE_TOKEN_SECONDS`;
   the protected `createOwnPageToken()`) and sends it as `ownPageToken`. Sessions, the page tools, downloads and every
   URL of a conversation, a tool argument or a model keep refusing the host (`isPublicHttpUrl()` is unchanged). Never
   pass such a URL to `renderOwnPage()`.
-- **The renderer side** (renderer/README.md › "Screenshot" › Own pages): the deployment lists the same hosts in
-  `RENDER_OWN_PAGE_HOSTS` and holds the purpose's derived key in `RENDER_OWN_PAGE_TOKEN_KEY_FILE` (64 hex characters:
+- **The renderer side** (renderer/README.md › "Screenshot" › Own pages): the deployment lists the same hosts (and
+  ports) in `RENDER_OWN_PAGE_HOSTS` and holds the purpose's derived key in `RENDER_OWN_PAGE_TOKEN_KEY_FILE` (64 hex characters:
   HMAC-SHA256 of `ddd-jwt-purpose:agentbrowser.own-page` keyed with the backend's `APP_SECURITY_JWT_SIGNING_KEY`; it
   verifies this purpose only and cannot sign anything else of the backend). The renderer pins the host's addresses at
   the start of the render, refuses loopback and link-local ones, keeps the main document on the host and checks every
   connection's address.
 - **Network rule:** the stateless renderer pods must reach the host's address and port (a NetworkPolicy egress rule to
   that address, e.g. the preview service's ClusterIP or pod range and port; the default policy lets out only public
-  ranges on 80 / 443). With the egress proxy the renderer reaches this host directly, not through the proxy. The rule
-  holds for every render of the pod (WebSockets and rebound hosts are judged by it alone): run own pages behind the
-  egress proxy or on a stateless deployment of their own, never on a `RENDER_ROLE=all` pod (renderer/README.md ›
-  "Screenshot" › Own pages).
+  ranges on 80 / 443). The renderer opens own pages only with `RENDER_ROLE=stateless` behind the egress proxy (else it
+  does not start): every other host and port, WebSockets included, goes through the proxy, and only the granted host on
+  its ports is reached directly (renderer/README.md › "Screenshot" › Own pages).
 - **Deploy order:** the renderer image first (it names `windowValue` / `ownPageHosts` in `/healthz`), then the PHP
   release; until the renderer names the features `renderOwnPage()` answers `FEATURE_UNAVAILABLE`.
 - Members: `BrowserPageScreenshot::$windowValueJson`, `BrowserPageScreenshot::$windowValueReason`,

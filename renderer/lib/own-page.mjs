@@ -2,8 +2,9 @@
 // only. The address guard refuses every non-public host; an own-page render opens exactly ONE host more, and only when
 // BOTH sides agree:
 //
-//   1. the deployment: RENDER_OWN_PAGE_HOSTS names the host (exact names or IP literals, comma-separated, no wildcard),
-//      read from the renderer's own environment — a caller never sends an allow-list;
+//   1. the deployment: RENDER_OWN_PAGE_HOSTS names the host (exact names or IP literals, each with an optional port:
+//      `host` opens 80 and 443, `host:port` / `[v6]:port` that port alone; comma-separated, no wildcard), read from the
+//      renderer's own environment — a caller never sends an allow-list;
 //   2. the backend: the request carries `ownPageToken`, a purpose JWT of mgamadeus/ddd (`JWTPayload` with the purpose
 //      OWN_PAGE_TOKEN_PURPOSE, HS256, claim `jwtPurpose`, `expiresAt`) whose claim `url` is exactly the request's URL.
 //      The renderer verifies it with the purpose's derived key (RENDER_OWN_PAGE_TOKEN_KEY[_FILE], 64 hex characters =
@@ -11,12 +12,19 @@
 //      tokens of this one purpose and nothing else. The backend mints the token only in its own-page call, never for
 //      a URL of a conversation, a tool argument or a model.
 //
-// What the grant opens: the token's host, on the token URL's port (or 80 / 443), at the addresses it resolved to when
-// the render started (pinned: a later answer naming another address, a connection to another address, is BLOCKED).
-// Loopback, link-local, unspecified and multicast addresses are never opened (the pod itself, cloud metadata). The main
-// document never leaves the host (a redirect to another host is REDIRECT_BLOCKED); other hosts of the page's resources
-// stay under the public rule. With the egress proxy the context reaches this one host directly (proxy bypass), so the
-// pod's NetworkPolicy must let it reach the host's address and port.
+// Where it runs: only on a renderer of RENDER_ROLE=stateless behind the egress proxy (RENDER_EGRESS_PROXY_URL); any
+// other combination stops the start. The pod's NetworkPolicy has to let the pod reach the own-page host, and it cannot
+// tell one context from another; the egress proxy can: every other context, and every other host and port of the
+// own-page context — WebSockets included, which pass no interceptor — go through the proxy, which refuses private
+// addresses. Only the granted host on its ports bypasses it.
+//
+// What the grant opens: the token's host, on the ports of its RENDER_OWN_PAGE_HOSTS entry (the token URL's port must be
+// one of them), at the addresses it resolved to when the render started (pinned: a later answer naming another
+// address, a connection to another address, is BLOCKED). Loopback, link-local, unspecified, multicast and cloud
+// metadata addresses (AWS IPv6 IMDS, Alibaba, Azure WireServer) and NAT64 are never opened. The main document never
+// leaves the host (a redirect to another host is REDIRECT_BLOCKED); other hosts of the page's resources stay under the
+// public rule. IP literals are compared in their canonical form (WHATWG URL serialisation), so `[FD00:0::5]` and
+// `fd00::5` are the same host.
 import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
 import net from 'node:net';
@@ -39,20 +47,56 @@ export const OWN_PAGE_REFUSED = 'OWN_PAGE_REFUSED';
 
 const HOST_NAME_PATTERN = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
 
+/** The ports a RENDER_OWN_PAGE_HOSTS entry without a port opens. */
+export const DEFAULT_OWN_PAGE_PORTS = Object.freeze(['80', '443']);
+
 const neverOpened = new net.BlockList();
-for (const [network, prefix] of [['0.0.0.0', 8], ['127.0.0.0', 8], ['169.254.0.0', 16], ['224.0.0.0', 4], ['240.0.0.0', 4], ['168.63.129.16', 32]]) {
+// unspecified, loopback, link-local (AWS / GCP / Azure IMDS 169.254.169.254), multicast, class E, Azure WireServer,
+// Alibaba Cloud metadata
+for (const [network, prefix] of [['0.0.0.0', 8], ['127.0.0.0', 8], ['169.254.0.0', 16], ['224.0.0.0', 4], ['240.0.0.0', 4], ['168.63.129.16', 32], ['100.100.100.200', 32]]) {
   neverOpened.addSubnet(network, prefix, 'ipv4');
 }
-for (const [network, prefix] of [['::', 96], ['fe80::', 10], ['ff00::', 8]]) {
+// ::/96 (unspecified, loopback, IPv4-compatible), link-local, multicast, AWS IPv6 IMDS, NAT64 (well-known and local
+// use: they translate to an IPv4 address of any range)
+for (const [network, prefix] of [['::', 96], ['fe80::', 10], ['ff00::', 8], ['fd00:ec2::254', 128], ['64:ff9b::', 96], ['64:ff9b:1::', 48]]) {
   neverOpened.addSubnet(network, prefix, 'ipv6');
 }
 
-/** An address without brackets, IPv4-mapped IPv6 as IPv4, lower case. */
-export const normaliseAddress = address => String(address ?? '').replace(/^\[|\]$/g, '').toLowerCase().replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/, '');
+/**
+ * A host in its canonical form: an IP literal as the WHATWG URL parser writes it (IPv6 compressed, lower case, without
+ * brackets; IPv4 dotted), a name lower case without a trailing dot.
+ *
+ * @param {string} host
+ * @returns {string}
+ */
+export const canonicalHost = host => {
+  const bare = String(host ?? '').trim().replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
+  const family = net.isIP(bare);
+  if (family === 0) return bare;
+  try {
+    return new URL(family === 6 ? `http://[${bare}]/` : `http://${bare}/`).hostname.replace(/^\[|\]$/g, '');
+  } catch {
+    return bare;
+  }
+};
+
+/** An address in its canonical form, an IPv4-mapped IPv6 address (dotted or hex) as its IPv4 address. */
+export const normaliseAddress = address => {
+  const canonical = canonicalHost(address);
+  const mapped = canonical.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (!mapped) return canonical.replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/, '');
+  const high = Number.parseInt(mapped[1], 16);
+  const low = Number.parseInt(mapped[2], 16);
+  return `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
+};
+
+/** The port a URL is reached on: its own, else its scheme's default (http / ws 80, https / wss 443). */
+export const effectivePortOfUrl = parsedUrl => parsedUrl.port || (parsedUrl.protocol === 'https:' || parsedUrl.protocol === 'wss:' ? '443' : '80');
 
 /**
  * @param {string} address
- * @returns {boolean} whether an own page may be reached at this address (not loopback, link-local, unspecified, multicast)
+ * @returns {boolean} whether an own page may be reached at this address (not loopback, link-local, unspecified,
+ *   multicast, cloud metadata or NAT64)
  */
 export const isOpenableOwnPageAddress = address => {
   const bare = normaliseAddress(address);
@@ -62,31 +106,53 @@ export const isOpenableOwnPageAddress = address => {
 };
 
 /**
- * @param {string} entry one entry of RENDER_OWN_PAGE_HOSTS
- * @returns {string} the host, lower case
- * @throws {Error} a wildcard, a port, a path or no host name / IP literal
+ * @param {string} entry one entry of RENDER_OWN_PAGE_HOSTS: `host`, `host:port`, an IP literal, `[ipv6]:port`
+ * @returns {{host: string, ports: string[]}} the canonical host; the entry's port, or 80 and 443 without one
+ * @throws {Error} a wildcard, a path, a scheme, a bad port, a loopback / link-local / metadata address or no host
  */
-export const normaliseOwnPageHostEntry = entry => {
-  const host = String(entry).trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
-  if (host.includes('*')) throw new Error(`RENDER_OWN_PAGE_HOSTS: ${JSON.stringify(entry)} — wildcards are not allowed, name each host`);
+export const parseOwnPageHostEntry = entry => {
+  const text = String(entry).trim().toLowerCase();
+  if (text.includes('*')) throw new Error(`RENDER_OWN_PAGE_HOSTS: ${JSON.stringify(entry)} — wildcards are not allowed, name each host`);
+  const noHost = () => new Error(`RENDER_OWN_PAGE_HOSTS: ${JSON.stringify(entry)} is no host name or IP literal with an optional port (no path or scheme; an IPv6 address with a port in brackets)`);
+  let hostText;
+  let portText = null;
+  const bracketed = text.match(/^\[([^\]]+)\](?::([^:]*))?$/);
+  if (bracketed) {
+    [, hostText, portText = null] = bracketed;
+    if (net.isIP(hostText) !== 6) throw noHost();
+  } else if (net.isIP(text) === 6) {
+    hostText = text;
+  } else {
+    const withPort = text.match(/^([^:]+)(?::([^:]*))?$/);
+    if (!withPort) throw noHost();
+    [, hostText, portText = null] = withPort;
+  }
+  let ports = [...DEFAULT_OWN_PAGE_PORTS];
+  if (portText !== null) {
+    if (!/^\d*$/.test(portText)) throw noHost();
+    const port = /^\d{1,5}$/.test(portText) ? Number(portText) : 0;
+    if (port < 1 || port > 65535) throw new Error(`RENDER_OWN_PAGE_HOSTS: ${JSON.stringify(entry)} has no valid port (1-65535)`);
+    ports = [String(port)];
+  }
+  const host = canonicalHost(hostText);
   if (net.isIP(host) !== 0) {
-    if (!isOpenableOwnPageAddress(host)) throw new Error(`RENDER_OWN_PAGE_HOSTS: ${JSON.stringify(entry)} is a loopback, link-local or multicast address`);
-    return host;
+    if (!isOpenableOwnPageAddress(host)) throw new Error(`RENDER_OWN_PAGE_HOSTS: ${JSON.stringify(entry)} is a loopback, link-local, multicast, metadata or NAT64 address`);
+    return { host, ports };
   }
-  if (!HOST_NAME_PATTERN.test(host) || host === 'localhost' || host.endsWith('.localhost')) {
-    throw new Error(`RENDER_OWN_PAGE_HOSTS: ${JSON.stringify(entry)} is no host name (no port, path or scheme)`);
-  }
-  return host;
+  if (!HOST_NAME_PATTERN.test(host) || host === 'localhost' || host.endsWith('.localhost')) throw noHost();
+  return { host, ports };
 };
 
 /**
  * The own-page settings of this process: null when neither RENDER_OWN_PAGE_HOSTS nor the key is set. One without the
  * other is a start error (a list without a key would open nothing, a key without a list nothing either: both are a
- * forgotten half).
+ * forgotten half). Own pages run only on a renderer of RENDER_ROLE=stateless behind the egress proxy: with the
+ * role `all` (sessions in the same pod would share its NetworkPolicy egress to the own-page host) or without
+ * RENDER_EGRESS_PROXY_URL (every context and every WebSocket of the pod could reach that host) the start stops.
  *
  * @param {Record<string, string|undefined>} env
- * @returns {{hosts: Set<string>, key: Buffer}|null}
- * @throws {Error} half a setting, a malformed host or key
+ * @returns {{hosts: Map<string, Set<string>>, key: Buffer}|null} hosts: canonical host => the ports it is opened on
+ * @throws {Error} half a setting, a malformed host or key, another role, no egress proxy
  */
 export const ownPageSettingsFromEnv = (env = process.env) => {
   const rawHosts = String(env.RENDER_OWN_PAGE_HOSTS ?? '').trim();
@@ -95,7 +161,20 @@ export const ownPageSettingsFromEnv = (env = process.env) => {
   if (rawHosts === '') throw new Error('RENDER_OWN_PAGE_TOKEN_KEY is set without RENDER_OWN_PAGE_HOSTS: name the hosts of the own pages');
   if (rawKey === '') throw new Error('RENDER_OWN_PAGE_HOSTS is set without RENDER_OWN_PAGE_TOKEN_KEY (or _FILE): the own-page token cannot be checked');
   if (!/^[0-9a-fA-F]{64}$/.test(rawKey)) throw new Error('RENDER_OWN_PAGE_TOKEN_KEY must be the 64 hex characters of the derived purpose key');
-  const hosts = new Set(rawHosts.split(',').map(entry => entry.trim()).filter(Boolean).map(normaliseOwnPageHostEntry));
+  const role = String(env.RENDER_ROLE ?? 'stateless').trim();
+  if (role !== 'stateless') {
+    throw new Error(`RENDER_OWN_PAGE_HOSTS needs RENDER_ROLE=stateless, not ${JSON.stringify(role)}: own pages run on a stateless renderer of their own, never in a pod that also serves sessions`);
+  }
+  if (String(env.RENDER_EGRESS_PROXY_URL ?? '').trim() === '') {
+    throw new Error('RENDER_OWN_PAGE_HOSTS needs the egress proxy (RENDER_EGRESS_PROXY_URL): without it every context and every WebSocket of the pod could reach the own-page host the NetworkPolicy opens');
+  }
+  const hosts = new Map();
+  for (const entry of rawHosts.split(',').map(value => value.trim()).filter(Boolean)) {
+    const { host, ports } = parseOwnPageHostEntry(entry);
+    const knownPorts = hosts.get(host) ?? new Set();
+    for (const port of ports) knownPorts.add(port);
+    hosts.set(host, knownPorts);
+  }
   return { hosts, key: Buffer.from(rawKey, 'hex') };
 };
 
@@ -143,16 +222,17 @@ export const verifyOwnPageToken = (token, key, { nowSeconds = Math.floor(Date.no
   return { url: claims.url, expiresAt: claims.expiresAt };
 };
 
-/** The host of a parsed URL without IPv6 brackets and without a trailing dot, lower case. */
-export const hostOfUrl = parsedUrl => parsedUrl.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
+/** The host of a parsed URL in its canonical form (canonicalHost()). */
+export const hostOfUrl = parsedUrl => canonicalHost(parsedUrl.hostname);
 
 /**
  * Whether a request asks for an own page, and the refusal when it may not have one.
  *
  * @param {{url: string, ownPageToken: string|null}} job
- * @param {{hosts: Set<string>, key: Buffer}|null} settings
+ * @param {{hosts: Map<string, Set<string>>, key: Buffer}|null} settings
  * @param {{nowSeconds?: number}} options
- * @returns {{host: string, port: string, url: string}|{refusal: string}} the grant (not yet resolved) or the refusal
+ * @returns {{host: string, ports: string[], url: string}|{refusal: string}} the grant (not yet resolved: the host and the
+ *   ports its entry opens) or the refusal
  */
 export const checkOwnPageRequest = (job, settings, options = {}) => {
   if (settings === null) return { refusal: 'this renderer opens no own pages (RENDER_OWN_PAGE_HOSTS unset)' };
@@ -166,8 +246,10 @@ export const checkOwnPageRequest = (job, settings, options = {}) => {
   }
   if (tokenUrl.href !== job.url) return { refusal: 'the own-page token names another URL' };
   const host = hostOfUrl(tokenUrl);
-  if (!settings.hosts.has(host)) return { refusal: 'the host is not one of this renderer\'s own-page hosts' };
-  return { host, port: tokenUrl.port, url: tokenUrl.href };
+  const ports = settings.hosts.get(host);
+  if (!ports) return { refusal: 'the host is not one of this renderer\'s own-page hosts' };
+  if (!ports.has(effectivePortOfUrl(tokenUrl))) return { refusal: 'the port is not one this renderer opens for the own-page host' };
+  return { host, ports: [...ports], url: tokenUrl.href };
 };
 
 /**
@@ -196,19 +278,25 @@ export const resolveOwnPageAddresses = async (host, lookup = dns.lookup) => {
 };
 
 /**
- * The context's proxy option with the granted host reached directly (the egress proxy refuses every private address).
+ * The context's proxy option with the granted host reached directly on its ports alone (the egress proxy refuses every
+ * private address): Chrome's bypass rule `host:port` matches that port only, so another port of the host — an HTTP
+ * request or a WebSocket — still goes to the proxy and is refused there.
  *
  * @param {{bypass: string}} proxyOption contextProxyOption()
- * @param {string} host
+ * @param {string} host canonical
+ * @param {string[]} ports the grant's ports
  */
-export const proxyOptionWithDirectHost = (proxyOption, host) => ({ ...proxyOption, bypass: `${proxyOption.bypass},${host.includes(':') ? `[${host}]` : host}` });
+export const proxyOptionWithDirectHost = (proxyOption, host, ports) => {
+  const bypassHost = host.includes(':') ? `[${host}]` : host;
+  return { ...proxyOption, bypass: [proxyOption.bypass, ...ports.map(port => `${bypassHost}:${port}`)].join(',') };
+};
 
 /**
  * The /healthz features of the stateless route: `windowValue` (`readWindowValue`: a window property read from the same
  * load as the image, with the `viewport` of the capture), `ownPageHosts` (`ownPageToken`: own pages on the hosts of
  * RENDER_OWN_PAGE_HOSTS; only while it and the token key are set). The hosts themselves are never named there.
  *
- * @param {{hosts: Set<string>}|null} ownPage
+ * @param {{hosts: Map<string, Set<string>>}|null} ownPage
  * @returns {string[]}
  */
 export const statelessRouteFeatures = ownPage => ['windowValue', ...(ownPage ? ['ownPageHosts'] : [])];
