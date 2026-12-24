@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.1 (2026-12-25)
 
 - **fix(renderer, own pages): an own page over http on a private host loads its own stylesheets, scripts, fonts and
   pictures.** On 1.3.0 such a render answered `OK` with status 200, but Chrome's Local Network Access check refused every

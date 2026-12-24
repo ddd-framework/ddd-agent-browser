@@ -3,7 +3,7 @@ name: ddd-module-agent-browser-specialist
 description: "Builds mgamadeus/ddd-agent-browser: sessions (navigate, refs, act, tabs, uploads), design reading (browserExtractDesign, browserInspect, browserExportAssets), page screenshots, own pages (renderOwnPage), page reader (WebPageTextSource, PDF), downloads into the drive (saveWebPage, saveWebSite, saveWebFile, getWebDownload, browserSavePageSnapshot, browserListAssets, browserSaveAssets, browserListPictures, browserFindLogo, click downloads). Covers renderer contract, limits, security (RENDER_*, egress proxy), check-renderer, admin screens, origin rules, known hosts, owner consent, rights useBrowser/useWeb, BrowserFileSink, config AI.Browser.*. Use when installing, saving a page, site, file, logo or named pictures, a download STALLED or FAILED, saveWebPage holds the turn, a file fails TLS_INVALID or stays locked, download lifetimes, renderer image mismatch, a session tool refuses (SESSION_GONE, STALE_REF, BUSY, CONSENT_REQUIRED, UPLOADS_OFF), a draft on an internal host, a window value, or no web outcome shown."
 metadata:
   author: mgamadeus
-  version: "1.3.0"
+  version: "1.3.1"
   framework: mgamadeus/ddd
 ---
 
