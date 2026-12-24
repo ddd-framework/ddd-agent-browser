@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **fix(renderer, own pages): an own page over http on a private host loads its own stylesheets, scripts, fonts and
+  pictures.** On 1.3.0 such a render answered `OK` with status 200, but Chrome's Local Network Access check refused every
+  subresource of the page's own origin (the page is no secure context, its resources lie in a more private address
+  space), so the image showed the bare page. Chrome now starts with `--unsafely-treat-insecure-origin-as-secure` for
+  the http origins of `RENDER_OWN_PAGE_HOSTS` (`ownPageSecureOriginsOf()`); every other page keeps the check. Renderer
+  image only: no PHP change, no setting. Host step: deploy the renderer image of this release on the own-page
+  deployment.
+
 ## 1.3.0 (2026-12-23)
 
 - **feat(renderer, pages): a window value and the image of one load, and the backend's own pages on non-public hosts.**

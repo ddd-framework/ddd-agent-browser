@@ -294,6 +294,13 @@ resources keep the public rule. Chrome only, never Camoufox. Refusals: `OWN_PAGE
 configured, token invalid, expired or of another purpose, another URL, a host not listed, a port its entry does not
 name, a host resolving to a loopback address), `UNRESOLVABLE` (the host does not resolve).
 
+Chrome starts with `--unsafely-treat-insecure-origin-as-secure` naming the http origin of every entry
+(`http://<host>` for port 80, `http://<host>:<port>` for every other port; `ownPageSecureOriginsOf()`). Without it an
+own page over plain http is no secure context, and Chrome's Local Network Access check refuses its own stylesheets,
+scripts, fonts and pictures on the private host while the page itself answers 200 (renderer 1.3.0, Chrome 159). Every
+other page keeps the check. An https own page is a secure context already. The page's own WebSocket (a dev server's
+hot reload) still fails; a capture does not need it.
+
 **Where own pages run: a `RENDER_ROLE=stateless` renderer behind the egress proxy, nothing else.** With
 `RENDER_OWN_PAGE_HOSTS` set, the start stops when `RENDER_ROLE` is `all` (or `session`) or `RENDER_EGRESS_PROXY_URL` is
 unset. The reason: the pod's **NetworkPolicy must allow egress to the host's address and port**, and that rule is the

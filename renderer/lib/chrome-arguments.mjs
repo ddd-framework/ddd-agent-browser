@@ -81,10 +81,17 @@ export const rendererCapsJsFlags = ({ heapBytes, wasmBytes }) =>
  *
  * The renderer caps (rendererCapsFromEnv()) are one `--js-flags`.
  *
- * @param {{sandbox: boolean, rendererCaps?: {heapBytes: number, wasmBytes: number}|null}} options
+ * `insecureOriginsTreatedAsSecure`: the http origins of the own pages (ownPageSecureOriginsOf() in own-page.mjs), one
+ * `--unsafely-treat-insecure-origin-as-secure`. Chrome's Local Network Access check refuses every subresource of a
+ * page that is no secure context when the resource lies in a more private address space; under the renderer's request
+ * interception the main document of an own page on a private host counts as public, so its own stylesheets, scripts,
+ * fonts and pictures failed (measured, Chrome 159). Only these origins are treated as secure; the check stays on for
+ * every other page. Empty: no switch.
+ *
+ * @param {{sandbox: boolean, rendererCaps?: {heapBytes: number, wasmBytes: number}|null, insecureOriginsTreatedAsSecure?: string[]}} options
  * @returns {string[]}
  */
-export const chromeArguments = ({ sandbox, rendererCaps = null }) => {
+export const chromeArguments = ({ sandbox, rendererCaps = null, insecureOriginsTreatedAsSecure = [] }) => {
   const args = [
     `--lang=${LOCALE}`,
     '--window-size=1920,1080',
@@ -103,6 +110,9 @@ export const chromeArguments = ({ sandbox, rendererCaps = null }) => {
     '--disable-features=IsolateOrigins,site-per-process,BackForwardCache',
   ];
   if (rendererCaps) args.push(rendererCapsJsFlags(rendererCaps));
+  if (insecureOriginsTreatedAsSecure.length > 0) {
+    args.push(`--unsafely-treat-insecure-origin-as-secure=${insecureOriginsTreatedAsSecure.join(',')}`);
+  }
   if (!sandbox) args.push('--no-sandbox');
   return args;
 };

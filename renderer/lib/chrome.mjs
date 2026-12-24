@@ -43,18 +43,19 @@ export const chromeSandboxStateOf = browser => (browser ? sandboxStates.get(brow
  * `env`: Chrome's own minimal environment (chromeEnvironment()). `rendererCaps`: the pod-wide heap and Wasm caps of
  * every renderer. `proxyServer`: with the egress proxy, the proxy of every request outside a context with a proxy of
  * its own (no credential: the proxy answers 407, so such a request fails), loopback and link-local not bypassed.
+ * `insecureOriginsTreatedAsSecure`: the http origins of the own pages (chromeArguments()).
  *
- * @param {{sandbox: boolean, headless: boolean, rendererCaps?: {heapBytes: number, wasmBytes: number}|null, proxyServer?: string|null, env?: Record<string, string>}} options
+ * @param {{sandbox: boolean, headless: boolean, rendererCaps?: {heapBytes: number, wasmBytes: number}|null, proxyServer?: string|null, insecureOriginsTreatedAsSecure?: string[], env?: Record<string, string>}} options
  * @returns {object}
  */
-export const chromeLaunchOptions = ({ sandbox, headless, rendererCaps = null, proxyServer = null, env = chromeEnvironment() }) => ({
+export const chromeLaunchOptions = ({ sandbox, headless, rendererCaps = null, proxyServer = null, insecureOriginsTreatedAsSecure = [], env = chromeEnvironment() }) => ({
   channel: 'chrome',
   headless,
   chromiumSandbox: sandbox,
   env,
   ...(DOWNLOADS.directory ? { downloadsPath: DOWNLOADS.directory } : {}),
   ...(proxyServer ? { proxy: { server: proxyServer, bypass: PROXY_BYPASS } } : {}),
-  args: chromeArguments({ sandbox, rendererCaps }),
+  args: chromeArguments({ sandbox, rendererCaps, insecureOriginsTreatedAsSecure }),
   handleSIGINT: false,
   handleSIGTERM: false,
   handleSIGHUP: false,
@@ -71,8 +72,8 @@ export const chromeLaunchOptions = ({ sandbox, headless, rendererCaps = null, pr
  * and any other state than `on` the launch fails as well, and Chrome is closed: the renderer never runs a Chrome it
  * would report as sandboxed while it is not.
  *
- * @param {{sandbox: boolean, headless?: boolean, rendererCaps?: object|null, proxyServer?: string|null, launch?: Function, inspectSandbox?: Function}} options
- *   headless only for local runs without a display; rendererCaps, proxyServer: chromeLaunchOptions(); launch: the
+ * @param {{sandbox: boolean, headless?: boolean, rendererCaps?: object|null, proxyServer?: string|null, insecureOriginsTreatedAsSecure?: string[], launch?: Function, inspectSandbox?: Function}} options
+ *   headless only for local runs without a display; rendererCaps, proxyServer, insecureOriginsTreatedAsSecure: chromeLaunchOptions(); launch: the
  *   browser launch, inspectSandbox: the process check (tests stub both)
  * @returns {Promise<import('playwright-core').Browser>}
  */
@@ -81,12 +82,13 @@ export const launchChrome = async ({
   headless = process.env.RENDER_HEADLESS === '1',
   rendererCaps = null,
   proxyServer = null,
+  insecureOriginsTreatedAsSecure = [],
   launch = options => chromium.launch(options),
   inspectSandbox = browser => inspectChromeSandbox(browser),
 }) => {
   let browser;
   try {
-    browser = await launch(chromeLaunchOptions({ sandbox, headless, rendererCaps, proxyServer }));
+    browser = await launch(chromeLaunchOptions({ sandbox, headless, rendererCaps, proxyServer, insecureOriginsTreatedAsSecure }));
   } catch (error) {
     if (!sandbox) throw error;
     throw new Error(`Chrome did not start with its sandbox (RENDER_CHROME_SANDBOX=1); the renderer never falls back to --no-sandbox. Run the pod under a runtime that allows Chrome's sandbox (gVisor) or set RENDER_CHROME_SANDBOX=0. Cause: ${String(error?.message ?? error).split('\n')[0]}`);

@@ -178,6 +178,28 @@ export const ownPageSettingsFromEnv = (env = process.env) => {
   return { hosts, key: Buffer.from(rawKey, 'hex') };
 };
 
+/**
+ * The http origins of the own-page hosts, for Chrome's `--unsafely-treat-insecure-origin-as-secure` (chromeArguments()):
+ * `http://<host>` for port 80, `http://<host>:<port>` for every other granted port, an IPv6 host in brackets. Without
+ * them an own page over plain http is no secure context, and Chrome's Local Network Access check refuses its own
+ * stylesheets, scripts, fonts and pictures on the private host (the page itself answers 200). An https own page is a
+ * secure context already. Only the granted origins: every other page keeps the check.
+ *
+ * @param {{hosts: Map<string, Set<string>>}|null} ownPage ownPageSettingsFromEnv()
+ * @returns {string[]}
+ */
+export const ownPageSecureOriginsOf = ownPage => {
+  if (!ownPage) return [];
+  const origins = [];
+  for (const [host, ports] of ownPage.hosts) {
+    const hostInUrl = net.isIP(host) === 6 ? `[${host}]` : host;
+    for (const port of [...ports].sort((first, second) => Number(first) - Number(second))) {
+      origins.push(port === '80' ? `http://${hostInUrl}` : `http://${hostInUrl}:${port}`);
+    }
+  }
+  return origins;
+};
+
 const base64UrlDecode = segment => {
   if (!/^[A-Za-z0-9_-]*$/.test(segment)) return null;
   return Buffer.from(segment, 'base64url');

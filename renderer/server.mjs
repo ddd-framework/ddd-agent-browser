@@ -52,7 +52,7 @@ import { createMetrics, METRICS_CONTENT_TYPE } from './lib/metrics.mjs';
 import { SETTINGS, settingsView } from './lib/settings.mjs';
 import { CAPTURE_STORE_BYTES } from './lib/session/capture-store.mjs';
 import { DOWNLOAD_REFUSAL_MESSAGES, DOWNLOADS } from './lib/session/downloads.mjs';
-import { ownPageSettingsFromEnv, statelessRouteFeatures } from './lib/own-page.mjs';
+import { ownPageSecureOriginsOf, ownPageSettingsFromEnv, statelessRouteFeatures } from './lib/own-page.mjs';
 
 /**
  * The session features /healthz names (a caller offers a tool only for a named feature): pageCapture (the capture
@@ -879,7 +879,7 @@ const listen = (target, port) => new Promise((resolve, reject) => {
       setActiveEgressProxy(EGRESS_PROXY);
       setEgressFetchAgents(new EgressFetchAgents(EGRESS_PROXY));
     }
-    const launched = await launchChrome({ sandbox: CHROME_SANDBOX, rendererCaps: RENDERER_CAPS, proxyServer: EGRESS_PROXY?.server ?? null });
+    const launched = await launchChrome({ sandbox: CHROME_SANDBOX, rendererCaps: RENDERER_CAPS, proxyServer: EGRESS_PROXY?.server ?? null, insecureOriginsTreatedAsSecure: ownPageSecureOriginsOf(OWN_PAGE) });
     if (closing) return;
     if (EGRESS_PROXY) {
       // a site's own login challenge never gets the proxy credential; then the proxy must refuse a forged credential,

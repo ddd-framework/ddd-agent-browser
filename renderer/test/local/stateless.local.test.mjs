@@ -14,7 +14,7 @@ const { chromium } = await import('patchright');
 const { chromeArguments } = await import('../../lib/chrome-arguments.mjs');
 const { PageRenderer } = await import('../../lib/renderer.mjs');
 const { validateScreenshotJob } = await import('../../lib/job.mjs');
-const { OWN_PAGE_TOKEN_PURPOSE, proxyOptionWithDirectHost } = await import('../../lib/own-page.mjs');
+const { OWN_PAGE_TOKEN_PURPOSE, ownPageSecureOriginsOf, proxyOptionWithDirectHost } = await import('../../lib/own-page.mjs');
 
 const OWN_PAGE_HOST = 'preview.example.com';
 const KEY = crypto.createHmac('sha256', 'local-test-base-key-0123456789').update(`ddd-jwt-purpose:${OWN_PAGE_TOKEN_PURPOSE}`).digest();
@@ -39,6 +39,19 @@ const PAGES = {
   '/never': () => '<!doctype html><html><body><p>no metrics</p></body></html>',
   '/big': () => `<!doctype html><html><body><script>window.pageMetrics = 'x'.repeat(5000);</script></body></html>`,
   '/function': () => '<!doctype html><html><body><script>window.pageMetrics = function () {};</script></body></html>',
+  // an own page with a stylesheet and a picture of its own origin: the page reports whether both loaded
+  '/styled': () => `<!doctype html><html><head><link rel="stylesheet" href="/styled.css"></head><body>
+<p id="mark">styled</p><img id="dot" src="/dot.png"><script>
+window.addEventListener('load', () => { window.pageMetrics = {
+  stylesheetApplied: getComputedStyle(document.getElementById('mark')).color === 'rgb(255, 0, 0)',
+  pictureWidth: document.getElementById('dot').naturalWidth,
+}; });
+</script></body></html>`,
+};
+/** Subresources of the own page: a stylesheet and a 1x1 PNG. */
+const ASSETS = {
+  '/styled.css': ['text/css', '#mark { color: rgb(255, 0, 0); }'],
+  '/dot.png': ['image/png', Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')],
 };
 
 let server;
@@ -53,13 +66,19 @@ before(async () => {
       response.writeHead(302, { Location: `http://fixtures.test:${port}/metrics` });
       return response.end();
     }
+    const asset = ASSETS[url.pathname];
+    if (asset) {
+      response.writeHead(200, { 'Content-Type': asset[0] });
+      return response.end(asset[1]);
+    }
     const page = PAGES[url.pathname];
     response.writeHead(page ? 200 : 404, { 'Content-Type': 'text/html; charset=utf-8' });
     response.end(page ? page() : 'not found');
   });
   await new Promise(resolve => server.listen(0, '0.0.0.0', resolve));
   port = server.address().port;
-  const args = chromeArguments({ sandbox: true });
+  // the own page's origin is treated as secure, as server.mjs launches Chrome (ownPageSecureOriginsOf())
+  const args = chromeArguments({ sandbox: true, insecureOriginsTreatedAsSecure: privateAddress ? ownPageSecureOriginsOf({ hosts: new Map([[OWN_PAGE_HOST, new Set([String(port)])]]) }) : [] });
   args.push(`--host-resolver-rules=MAP fixtures.test 127.0.0.1${privateAddress ? `,MAP ${OWN_PAGE_HOST} ${privateAddress}` : ''}`);
   browser = await chromium.launch({ channel: 'chrome', headless: true, chromiumSandbox: true, args });
   // the guard's resolver: the own-page host at this machine's private address (as Chrome's rule maps it)
@@ -132,6 +151,15 @@ test('own page: the private host renders with a token of exactly its URL; withou
   const leaveUrl = `http://${OWN_PAGE_HOST}:${port}/leave`;
   const leaving = await render({ ...job, url: leaveUrl, ownPageToken: signToken({ url: leaveUrl, expiresAt, jwtPurpose: OWN_PAGE_TOKEN_PURPOSE }) });
   assert.equal(leaving.reason, 'REDIRECT_BLOCKED', 'the main document never leaves the own host');
+});
+
+test('own page over http on a private host: its own stylesheet and picture load (Local Network Access)', { skip: privateAddress ? false : 'no private IPv4 address on this machine' }, async () => {
+  const url = `http://${OWN_PAGE_HOST}:${port}/styled`;
+  const token = signToken({ url, expiresAt: Math.floor(Date.now() / 1000) + 120, jwtPurpose: OWN_PAGE_TOKEN_PURPOSE });
+  const outcome = await render({ url, fullPage: true, viewportWidth: 1024, viewportHeight: 900, minWaitSeconds: 0, readWindowValue: 'pageMetrics', ownPageToken: token });
+  assert.equal(outcome.reason, 'OK', JSON.stringify({ ...outcome, content: undefined }));
+  assert.equal(outcome.windowValue.reason, 'OK');
+  assert.deepEqual(JSON.parse(outcome.windowValue.json), { stylesheetApplied: true, pictureWidth: 1 }, 'the stylesheet and the picture of the own origin loaded');
 });
 
 test('own page bypass: Chrome reaches the granted host directly on its port alone; HTTP and WebSockets to another port go to the egress proxy', async () => {

@@ -202,3 +202,28 @@ test('healthz features of the stateless route: windowValue always, ownPageHosts 
   assert.deepEqual(statelessRouteFeatures(null), ['windowValue']);
   assert.deepEqual(statelessRouteFeatures(SETTINGS), ['windowValue', 'ownPageHosts']);
 });
+
+test('own-page origins for Chrome: http origins of the granted hosts and ports alone, IPv6 in brackets, none without own pages', async () => {
+  const { ownPageSecureOriginsOf } = await import('../lib/own-page.mjs');
+  assert.deepEqual(ownPageSecureOriginsOf(null), []);
+  const hosts = new Map([
+    ['website.dev.svc.cluster.local', new Set(['3000'])],
+    ['preview.internal', new Set(['443', '80'])],
+    ['fd00::5', new Set(['8080'])],
+  ]);
+  assert.deepEqual(ownPageSecureOriginsOf({ hosts }), [
+    'http://website.dev.svc.cluster.local:3000',
+    'http://preview.internal',
+    'http://preview.internal:443',
+    'http://[fd00::5]:8080',
+  ]);
+});
+
+test('chrome flags: the own-page origins are one --unsafely-treat-insecure-origin-as-secure, absent without own pages', async () => {
+  const { chromeArguments } = await import('../lib/chrome-arguments.mjs');
+  assert.ok(!chromeArguments({ sandbox: false }).some(arg => arg.startsWith('--unsafely-treat-insecure-origin-as-secure')));
+  const args = chromeArguments({ sandbox: false, insecureOriginsTreatedAsSecure: ['http://a.internal:3000', 'http://b.internal'] });
+  assert.deepEqual(args.filter(arg => arg.startsWith('--unsafely-treat-insecure-origin-as-secure')), ['--unsafely-treat-insecure-origin-as-secure=http://a.internal:3000,http://b.internal']);
+  assert.equal(args.filter(arg => arg.startsWith('--disable-features=')).length, 1, 'the Local Network Access check itself stays on');
+  assert.ok(!args.some(arg => arg.includes('LocalNetworkAccessChecks')));
+});
