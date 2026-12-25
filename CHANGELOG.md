@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.2 (2026-12-25)
 
 - **fix(renderer, screenshots): a tall page is captured at the full `viewportWidth` on the stateless route.** Chrome
   runs headed in Xvfb and drew a classic 15 px scrollbar: the page was laid out at `viewportWidth` − 15 for
