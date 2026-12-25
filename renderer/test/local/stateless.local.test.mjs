@@ -48,6 +48,15 @@ window.addEventListener('load', () => { window.pageMetrics = {
 }; });
 </script></body></html>`,
 };
+// a page with a classic 15 px scrollbar (a styled ::-webkit-scrollbar is never an overlay scrollbar, also on macOS): its
+// own clientWidth and a centred block's position say at which width it was laid out
+PAGES['/scrollbar'] = () => `<!doctype html><html><head><meta name="viewport" content="width=device-width"><style>
+::-webkit-scrollbar { width: 15px; background: #ccc } body { margin: 0 } .tall { height: 3000px }
+#centre { width: 100px; height: 40px; margin: 0 auto; background: #c00 }</style></head>
+<body><div id="centre"></div><div class="tall"></div><script>
+window.addEventListener('load', () => { const box = document.getElementById('centre').getBoundingClientRect();
+  window.pageMetrics = { clientWidth: document.documentElement.clientWidth, centreX: box.left + box.width / 2 }; });
+</script></body></html>`;
 /** Subresources of the own page: a stylesheet and a 1x1 PNG. */
 const ASSETS = {
   '/styled.css': ['text/css', '#mark { color: rgb(255, 0, 0); }'],
@@ -80,7 +89,8 @@ before(async () => {
   // the own page's origin is treated as secure, as server.mjs launches Chrome (ownPageSecureOriginsOf())
   const args = chromeArguments({ sandbox: true, insecureOriginsTreatedAsSecure: privateAddress ? ownPageSecureOriginsOf({ hosts: new Map([[OWN_PAGE_HOST, new Set([String(port)])]]) }) : [] });
   args.push(`--host-resolver-rules=MAP fixtures.test 127.0.0.1${privateAddress ? `,MAP ${OWN_PAGE_HOST} ${privateAddress}` : ''}`);
-  browser = await chromium.launch({ channel: 'chrome', headless: true, chromiumSandbox: true, args });
+  // headless Playwright adds --hide-scrollbars; the image runs Chrome headed in Xvfb, which draws scrollbars: leave it out
+  browser = await chromium.launch({ channel: 'chrome', headless: true, chromiumSandbox: true, args, ignoreDefaultArgs: ['--hide-scrollbars'] });
   // the guard's resolver: the own-page host at this machine's private address (as Chrome's rule maps it)
   const lookup = async host => {
     if (host === OWN_PAGE_HOST && privateAddress) return [{ address: privateAddress, family: 4 }];
@@ -114,6 +124,17 @@ for (const width of [1440, 390]) {
     assert.equal(metrics.innerWidth, width, 'the page measured the requested width');
     assert.equal(metrics.label, 'Entwurf €');
     assert.deepEqual(pngSize(outcome.content), { width, height: metrics.scrollHeight }, 'the image is the measured page at 1x');
+  });
+}
+
+for (const width of [390, 1440]) {
+  test(`a page with a classic scrollbar: no scrollbar on the stateless route, the image and the page's measurement are ${width} px wide`, async () => {
+    const outcome = await render({ ...baseJob('/scrollbar'), viewportWidth: width, readWindowValue: 'pageMetrics' });
+    assert.equal(outcome.reason, 'OK', JSON.stringify({ ...outcome, content: undefined }));
+    assert.equal(outcome.viewport.clientWidth, width, 'no scrollbar takes width from the layout');
+    const metrics = JSON.parse(outcome.windowValue.json);
+    assert.deepEqual(metrics, { clientWidth: width, centreX: width / 2 }, 'the page was laid out at the requested width');
+    assert.equal(pngSize(outcome.content).width, width, 'the image is the requested width, nothing cut on the right');
   });
 }
 

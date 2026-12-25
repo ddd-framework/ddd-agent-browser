@@ -242,15 +242,18 @@ A route of the other role answers `404`. The roles `session` and `all` also open
 { "status": 200, "data": { "reason": "OK", "content": "<base64>", "format": "png", "finalUrl": "…", "title": "…",
   "statusCode": 200, "width": 1024, "height": 5320, "truncated": false, "engine": "chrome",
   "consent": { "cmp": "usercentrics-api", "action": "REJECTED" },
-  "viewport": { "innerWidth": 1024, "innerHeight": 1400, "clientWidth": 1009, "devicePixelRatio": 1 },
+  "viewport": { "innerWidth": 1024, "innerHeight": 1400, "clientWidth": 1024, "devicePixelRatio": 1 },
   "windowValue": { "name": "pageMetrics", "reason": "OK", "json": "{\"heights\":[1200,3400]}", "bytes": 23, "waitedMs": 310 } } }
 ```
 
 `maxPageHeight` (1000 to `RENDER_SCREENSHOT_MAX_HEIGHT`, 20,000 by default, a deployment at most 30,000) caps a full
 page; a 10,000 px page at density 1 is one capture. `viewport` (feature `windowValue`) is the viewport as the page saw it
 at the capture, read in an isolated world the page cannot change: on the `desktop` device `innerWidth` is exactly
-`viewportWidth` (scrollbars included, as media queries count it; `clientWidth` without them), `devicePixelRatio` the
-`density`. On `mobile` the page's viewport meta decides its layout width.
+`viewportWidth`, `devicePixelRatio` the `density`. On `mobile` the page's viewport meta decides its layout width. The
+stateless route renders without scrollbars (CDP `Emulation.setScrollbarsHidden`): a tall page is laid out at the full
+`viewportWidth` (`clientWidth` = `innerWidth`), so a window value and the full-page image see the same width and the
+image is `viewportWidth` wide (1.3.1 and older: Chrome in Xvfb drew a 15 px scrollbar, the page was measured at
+`viewportWidth` − 15 and the image lost 15 px on the right).
 
 **Window value (`readWindowValue`, feature `windowValue`).** The name of ONE window property (an identifier: letters,
 digits, `_` and `$`, not starting with a digit, at most 64 characters; no dots, brackets or code; `__proto__`,
@@ -1086,7 +1089,7 @@ curl -s localhost:18080/healthz
 curl -s localhost:18080/browser/session/navigate -d '{"url":"https://example.com/"}' | jq '.data | {reason, sessionKey, snapshot}'
 
 cd renderer && npm ci && npm test            # unit tests (no browser)
-npm run test:local                            # the picture reader, window values, innerWidth, a 10,000 px page and own pages in a local Chrome (no image; own pages need a LAN address)
+npm run test:local                            # the picture reader, window values, innerWidth, a page with a scrollbar, a 10,000 px page and own pages in a local Chrome (no image; own pages need a LAN address)
 npm run test:integration                      # the image against fixture pages (Docker)
 RENDER_IMAGE=ddd-browser-renderer:test node --test --test-concurrency=1 test/integration/peers.test.mjs   # three pods in one Docker network
 docker build -t ddd-browser-hardening-proxy:local ../egress-proxy

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **fix(renderer, screenshots): a tall page is captured at the full `viewportWidth` on the stateless route.** Chrome
+  runs headed in Xvfb and drew a classic 15 px scrollbar: the page was laid out at `viewportWidth` − 15 for
+  `clientWidth` and the window value, the full-page capture laid it out again without the scrollbar and cut the image
+  to the narrower document (a 390 px render gave a 375 px PNG, 15 px of content missing on the right). The stateless
+  route now hides scrollbars (`Emulation.setScrollbarsHidden`): `clientWidth` = `innerWidth` = `viewportWidth`, the
+  value and the image see the same layout, the PNG is `viewportWidth` × density wide. Sessions keep their scrollbars.
+  Renderer image only. Host step: deploy the renderer image of this release on the stateless deployment.
+
 ## 1.3.1 (2026-12-25)
 
 - **fix(renderer, own pages): an own page over http on a private host loads its own stylesheets, scripts, fonts and

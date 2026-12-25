@@ -396,6 +396,12 @@ export class PageRenderer {
       await cdpSession.send('Network.setUserAgentOverride', buildMobileUserAgent(this.chrome.version()));
     }
     await cdpSession.send('Network.enable');
+    // no scrollbars on the stateless route: Chrome runs headed in Xvfb and draws classic 15 px scrollbars, so a tall
+    // page was laid out at viewportWidth - 15 (clientWidth, the window value) while the full-page capture dropped the
+    // scrollbar, laid it out again at viewportWidth and cut the image to the narrower document (15 px missing on the
+    // right). Hidden, the page is laid out at viewportWidth (clientWidth = innerWidth) for the value and the image alike.
+    // The override lives as long as this CDP session, which stays attached until the context closes.
+    await cdpSession.send('Emulation.setScrollbarsHidden', { hidden: true });
     cdpSession.on('Network.dataReceived', event => {
       state.transferBytes += event.encodedDataLength ?? 0;
       if (state.transferBytes > MAX_TRANSFER_BYTES && !state.tooLarge) {
